@@ -6,3 +6,4 @@ __pycache__/
 *.log
 cookies.txt
 .bot_status.json
+.briefing_config.json

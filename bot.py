@@ -1932,6 +1932,517 @@ def format_environment_text() -> str:
     return f"Python {platform.python_version()} · discord.py {discord.__version__}"
 
 
+# ---------------------------------------------------------------------------
+# 아침 브리핑 (?브리핑) — 춘천 날씨·미세먼지·강원중 급식
+# ---------------------------------------------------------------------------
+BRIEFING_CONFIG_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), ".briefing_config.json"
+)
+BRIEFING_CHECK_INTERVAL_SECONDS = 30.0  # 스케줄 확인 주기(초)
+BRIEFING_WINDOW_MINUTES = 5             # 정각을 놓쳐도 이 시간 안에 켜지면 한 번 보냄
+BRIEFING_TIMEOUT_SECONDS = 15.0
+
+
+def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    if value < minimum or value > maximum:
+        return default
+    return value
+
+
+NEIS_OFFICE_CODE = (os.getenv("NEIS_OFFICE_CODE") or "K10").strip() or "K10"
+NEIS_SCHOOL_CODE = (os.getenv("NEIS_SCHOOL_CODE") or "7812108").strip() or "7812108"
+WEATHER_CITY_NAME = (os.getenv("WEATHER_CITY_NAME") or "춘천").strip() or "춘천"
+BRIEFING_HOUR = _env_int("BRIEFING_HOUR", 7, 0, 23)
+BRIEFING_MINUTE = _env_int("BRIEFING_MINUTE", 0, 0, 59)
+BRIEFING_CHANNEL_ID = (os.getenv("BRIEFING_CHANNEL_ID") or "").strip()
+
+WEATHER_LATITUDE = 37.8813
+WEATHER_LONGITUDE = 127.7298
+OPEN_METEO_WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+OPEN_METEO_AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+NEIS_MEAL_URL = "https://open.neis.go.kr/hub/mealServiceDietInfo"
+
+BRIEFING_MEAL_EMPTY_MESSAGE = "오늘은 등록된 급식이 없어요. (주말·방학·휴교일)"
+BRIEFING_WEATHER_ERROR_MESSAGE = "날씨 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
+BRIEFING_AIR_ERROR_MESSAGE = "미세먼지 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
+BRIEFING_MEAL_ERROR_MESSAGE = "급식 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
+BRIEFING_GENERIC_ERROR_MESSAGE = "브리핑을 불러오는 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
+
+KOREAN_WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
+
+# WMO 날씨 코드 → 한국어 설명
+WMO_WEATHER_CODES: Dict[int, str] = {
+    0: "맑음",
+    1: "대체로 맑음",
+    2: "구름 많음",
+    3: "흐림",
+    45: "안개",
+    48: "안개",
+    51: "이슬비",
+    53: "이슬비",
+    55: "이슬비",
+    56: "어는 이슬비",
+    57: "어는 이슬비",
+    61: "비",
+    63: "비",
+    65: "비",
+    66: "어는 비",
+    67: "어는 비",
+    71: "눈",
+    73: "눈",
+    75: "눈",
+    77: "눈",
+    80: "소나기",
+    81: "소나기",
+    82: "소나기",
+    85: "눈 소나기",
+    86: "눈 소나기",
+    95: "천둥번개",
+    96: "천둥번개",
+    99: "천둥번개",
+}
+
+ALLERGY_NUMBER_RE = re.compile(r"\s*\(\s*(?:\d+\s*\.\s*)*\d+\s*\.?\s*\)")
+BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+
+
+@dataclass
+class WeatherInfo:
+    temperature: Optional[float]
+    apparent_temperature: Optional[float]
+    weather_code: Optional[int]
+    temp_max: Optional[float]
+    temp_min: Optional[float]
+    precipitation_probability: Optional[float]
+
+
+@dataclass
+class AirQualityInfo:
+    pm10: Optional[float]
+    pm2_5: Optional[float]
+
+
+@dataclass
+class BriefingData:
+    weather: Optional[WeatherInfo] = None
+    air_quality: Optional[AirQualityInfo] = None
+    meal_menu: Optional[List[str]] = None  # None = 등록된 급식 없음
+    weather_failed: bool = False
+    air_failed: bool = False
+    meal_failed: bool = False
+
+
+def _coerce_float(value: object) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def weather_code_to_korean(code: object) -> str:
+    """WMO 날씨 코드를 한국어 설명으로 바꾼다."""
+    num = _coerce_float(code)
+    if num is None:
+        return "알 수 없음"
+    return WMO_WEATHER_CODES.get(int(num), "알 수 없음")
+
+
+def pm10_grade(value: object) -> str:
+    """미세먼지(PM10) 등급 — <=30 좋음, <=80 보통, <=150 나쁨, 나머지 매우 나쁨."""
+    num = _coerce_float(value)
+    if num is None:
+        return "정보 없음"
+    if num <= 30:
+        return "좋음"
+    if num <= 80:
+        return "보통"
+    if num <= 150:
+        return "나쁨"
+    return "매우 나쁨"
+
+
+def pm2_5_grade(value: object) -> str:
+    """초미세먼지(PM2.5) 등급 — <=15 좋음, <=35 보통, <=75 나쁨, 나머지 매우 나쁨."""
+    num = _coerce_float(value)
+    if num is None:
+        return "정보 없음"
+    if num <= 15:
+        return "좋음"
+    if num <= 35:
+        return "보통"
+    if num <= 75:
+        return "나쁨"
+    return "매우 나쁨"
+
+
+def to_kst(moment: Optional[datetime] = None) -> datetime:
+    """naive 시각은 KST로 보고, 다른 시간대 시각은 KST로 바꾼다."""
+    if moment is None:
+        return datetime.now(KST)
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=KST)
+    return moment.astimezone(KST)
+
+
+def is_briefing_window(moment: Optional[datetime] = None) -> bool:
+    """브리핑 발송 시간(기본 매일 07:00 KST)과 놓침 보정 창(5분) 안인지 확인한다."""
+    kst_now = to_kst(moment)
+    if kst_now.hour != BRIEFING_HOUR:
+        return False
+    window_end = min(BRIEFING_MINUTE + BRIEFING_WINDOW_MINUTES, 60)
+    return BRIEFING_MINUTE <= kst_now.minute < window_end
+
+
+def _first_daily_value(daily: Dict[str, object], key: str) -> Optional[float]:
+    values = daily.get(key)
+    if isinstance(values, list) and values:
+        return _coerce_float(values[0])
+    return _coerce_float(values)
+
+
+def parse_weather_payload(payload: object) -> Optional[WeatherInfo]:
+    """Open-Meteo forecast 응답을 WeatherInfo로 바꾼다. 형식이 어긋나면 None."""
+    if not isinstance(payload, dict):
+        return None
+    current = payload.get("current")
+    daily = payload.get("daily")
+    if not isinstance(current, dict) or not isinstance(daily, dict):
+        return None
+    temperature = _coerce_float(current.get("temperature_2m"))
+    apparent = _coerce_float(current.get("apparent_temperature"))
+    code_num = _coerce_float(current.get("weather_code"))
+    if temperature is None and apparent is None and code_num is None:
+        return None
+    return WeatherInfo(
+        temperature=temperature,
+        apparent_temperature=apparent,
+        weather_code=int(code_num) if code_num is not None else None,
+        temp_max=_first_daily_value(daily, "temperature_2m_max"),
+        temp_min=_first_daily_value(daily, "temperature_2m_min"),
+        precipitation_probability=_first_daily_value(
+            daily, "precipitation_probability_max"
+        ),
+    )
+
+
+def parse_air_quality_payload(payload: object) -> Optional[AirQualityInfo]:
+    """Open-Meteo air-quality 응답에서 현재 PM10·PM2.5 값을 꺼낸다."""
+    if not isinstance(payload, dict):
+        return None
+    current = payload.get("current")
+    if not isinstance(current, dict):
+        return None
+    pm10 = _coerce_float(current.get("pm10"))
+    pm2_5 = _coerce_float(current.get("pm2_5"))
+    if pm10 is None and pm2_5 is None:
+        return None
+    return AirQualityInfo(pm10=pm10, pm2_5=pm2_5)
+
+
+def strip_allergy_numbers(text: str) -> str:
+    """NEIS 메뉴의 알레르기 번호 표시(예: `(1.2.5.6.)`)를 떼어 낸다."""
+    cleaned = ALLERGY_NUMBER_RE.sub("", text or "")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def parse_meal_payload(payload: object) -> Optional[List[str]]:
+    """NEIS 급식 응답에서 오늘의 중식 메뉴를 뽑는다. 급식이 없으면(INFO-200) None."""
+    if not isinstance(payload, dict):
+        return None
+    top_result = payload.get("RESULT")
+    if isinstance(top_result, dict) and str(top_result.get("CODE", "")).upper() == "INFO-200":
+        return None
+    sections = payload.get("mealServiceDietInfo")
+    if not isinstance(sections, list):
+        return None
+    rows: List[dict] = []
+    for section in sections:
+        if not isinstance(section, dict):
+            continue
+        head = section.get("head")
+        if isinstance(head, list):
+            for item in head:
+                if not isinstance(item, dict):
+                    continue
+                result = item.get("RESULT")
+                if isinstance(result, dict) and str(result.get("CODE", "")).upper() == "INFO-200":
+                    return None
+        row = section.get("row")
+        if isinstance(row, list):
+            rows.extend(r for r in row if isinstance(r, dict))
+    if not rows:
+        return None
+    # 중식(MMEAL_SC_CODE=2)을 우선하고, 없으면 첫 식사 행을 쓴다.
+    chosen = None
+    for row in rows:
+        if str(row.get("MMEAL_SC_CODE", "")).strip() == "2":
+            chosen = row
+            break
+    if chosen is None:
+        chosen = rows[0]
+    dish_text = str(chosen.get("DDISH_NM") or "")
+    lines: List[str] = []
+    for part in BR_TAG_RE.split(dish_text):
+        item = strip_allergy_numbers(part)
+        if item:
+            lines.append(item)
+    return lines or None
+
+
+def build_weather_url() -> str:
+    query = urllib.parse.urlencode(
+        {
+            "latitude": WEATHER_LATITUDE,
+            "longitude": WEATHER_LONGITUDE,
+            "current": "temperature_2m,apparent_temperature,weather_code",
+            "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+            "timezone": "Asia/Seoul",
+            "forecast_days": 1,
+        },
+        safe=",/:",
+    )
+    return f"{OPEN_METEO_WEATHER_URL}?{query}"
+
+
+def build_air_quality_url() -> str:
+    query = urllib.parse.urlencode(
+        {
+            "latitude": WEATHER_LATITUDE,
+            "longitude": WEATHER_LONGITUDE,
+            "current": "pm10,pm2_5",
+            "timezone": "Asia/Seoul",
+        },
+        safe=",/:",
+    )
+    return f"{OPEN_METEO_AIR_URL}?{query}"
+
+
+def build_meal_url(ymd: Optional[str] = None) -> str:
+    target_ymd = ymd or to_kst().strftime("%Y%m%d")
+    query = urllib.parse.urlencode(
+        {
+            "Type": "json",
+            "ATPT_OFCDC_SC_CODE": NEIS_OFFICE_CODE,
+            "SD_SCHUL_CODE": NEIS_SCHOOL_CODE,
+            "MLSV_YMD": target_ymd,
+        }
+    )
+    return f"{NEIS_MEAL_URL}?{query}"
+
+
+async def _briefing_get_json(
+    session: aiohttp.ClientSession, url: str
+) -> Tuple[int, Optional[object]]:
+    async with session.get(url) as resp:
+        status = resp.status
+        text = await resp.text(errors="replace")
+    if not text:
+        return status, None
+    try:
+        return status, json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return status, None
+
+
+def _briefing_ok_payload(result: object) -> Optional[object]:
+    if isinstance(result, BaseException) or not isinstance(result, tuple):
+        return None
+    status, payload = result[0], result[1]
+    if status != 200 or payload is None:
+        return None
+    return payload
+
+
+async def fetch_briefing_data(
+    moment: Optional[datetime] = None, *, timeout: float = BRIEFING_TIMEOUT_SECONDS
+) -> BriefingData:
+    """춘천 날씨·미세먼지·강원중 급식을 한 번에 조회한다. 실패한 항목은 플래그만 세운다."""
+    kst_now = to_kst(moment)
+    ymd = kst_now.strftime("%Y%m%d")
+    timeout_cfg = aiohttp.ClientTimeout(total=timeout)
+    data = BriefingData()
+    try:
+        async with aiohttp.ClientSession(timeout=timeout_cfg) as session:
+            weather_res, air_res, meal_res = await asyncio.gather(
+                _briefing_get_json(session, build_weather_url()),
+                _briefing_get_json(session, build_air_quality_url()),
+                _briefing_get_json(session, build_meal_url(ymd)),
+                return_exceptions=True,
+            )
+    except Exception as exc:
+        logger.warning("아침 브리핑 조회 실패: %s", exc)
+        return BriefingData(weather_failed=True, air_failed=True, meal_failed=True)
+
+    weather_payload = _briefing_ok_payload(weather_res)
+    if weather_payload is None:
+        logger.warning("아침 브리핑 날씨 조회 실패: %s", weather_res)
+        data.weather_failed = True
+    else:
+        data.weather = parse_weather_payload(weather_payload)
+        if data.weather is None:
+            data.weather_failed = True
+
+    air_payload = _briefing_ok_payload(air_res)
+    if air_payload is None:
+        logger.warning("아침 브리핑 미세먼지 조회 실패: %s", air_res)
+        data.air_failed = True
+    else:
+        data.air_quality = parse_air_quality_payload(air_payload)
+        if data.air_quality is None:
+            data.air_failed = True
+
+    meal_payload = _briefing_ok_payload(meal_res)
+    if meal_payload is None:
+        logger.warning("아침 브리핑 급식 조회 실패: %s", meal_res)
+        data.meal_failed = True
+    else:
+        data.meal_menu = parse_meal_payload(meal_payload)
+    return data
+
+
+def _format_temperature(value: object) -> str:
+    num = _coerce_float(value)
+    return f"{num:.1f}°C" if num is not None else "-"
+
+
+def format_weather_text(weather: WeatherInfo) -> str:
+    status = weather_code_to_korean(weather.weather_code)
+    current_line = (
+        f"현재 {_format_temperature(weather.temperature)} · "
+        f"체감 {_format_temperature(weather.apparent_temperature)} · {status}"
+    )
+    prob = _coerce_float(weather.precipitation_probability)
+    prob_text = f"{int(round(prob))}%" if prob is not None else "-"
+    daily_line = (
+        f"최저 {_format_temperature(weather.temp_min)} / "
+        f"최고 {_format_temperature(weather.temp_max)} · 강수확률 {prob_text}"
+    )
+    return f"{current_line}\n{daily_line}"
+
+
+def format_air_quality_text(air: AirQualityInfo) -> str:
+    pm10 = _coerce_float(air.pm10)
+    pm2_5 = _coerce_float(air.pm2_5)
+    pm10_text = f"{int(round(pm10))} ({pm10_grade(pm10)})" if pm10 is not None else "정보 없음"
+    pm2_5_text = (
+        f"{int(round(pm2_5))} ({pm2_5_grade(pm2_5)})" if pm2_5 is not None else "정보 없음"
+    )
+    return f"미세먼지(PM10) {pm10_text} · 초미세먼지(PM2.5) {pm2_5_text}"
+
+
+def build_briefing_embed(
+    data: BriefingData, moment: Optional[datetime] = None
+) -> discord.Embed:
+    """아침 브리핑 임베드 — 이모지 없는 깔끔한 텍스트 스타일."""
+    kst_now = to_kst(moment)
+    weekday = KOREAN_WEEKDAYS[kst_now.weekday()]
+    title = (
+        f"{kst_now.year}년 {kst_now.month:02d}월 {kst_now.day:02d}일 "
+        f"({weekday}) 아침 브리핑"
+    )
+    embed = discord.Embed(title=title, color=COLOR_PLAYING)
+
+    if data.weather_failed or data.weather is None:
+        weather_value = BRIEFING_WEATHER_ERROR_MESSAGE
+    else:
+        weather_value = format_weather_text(data.weather)
+
+    if data.air_failed or data.air_quality is None:
+        air_value = BRIEFING_AIR_ERROR_MESSAGE
+    else:
+        air_value = format_air_quality_text(data.air_quality)
+
+    if data.meal_failed:
+        meal_value = BRIEFING_MEAL_ERROR_MESSAGE
+    elif data.meal_menu:
+        meal_value = "\n".join(data.meal_menu)
+    else:
+        meal_value = BRIEFING_MEAL_EMPTY_MESSAGE
+
+    embed.add_field(
+        name=f"{WEATHER_CITY_NAME} 날씨",
+        value=_clip_embed_value(weather_value),
+        inline=False,
+    )
+    embed.add_field(name="미세먼지", value=_clip_embed_value(air_value), inline=False)
+    embed.add_field(name="강원중학교 급식", value=_clip_embed_value(meal_value), inline=False)
+    return embed
+
+
+def read_briefing_config(path: Optional[str] = None) -> Dict[str, object]:
+    """`.briefing_config.json` 을 읽는다. 없거나 깨져 있으면 빈 설정으로 시작한다."""
+    target = path or BRIEFING_CONFIG_PATH
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data["guilds"] = data.get("guilds") if isinstance(data.get("guilds"), dict) else {}
+    data["last_sent"] = data.get("last_sent") if isinstance(data.get("last_sent"), dict) else {}
+    return data
+
+
+def write_briefing_config(
+    config: Dict[str, object], path: Optional[str] = None
+) -> bool:
+    """`.briefing_config.json` 에 서버별 브리핑 채널과 마지막 발송 날짜를 원자적으로 저장한다."""
+    target = path or BRIEFING_CONFIG_PATH
+    guilds = config.get("guilds") if isinstance(config, dict) else None
+    last_sent = config.get("last_sent") if isinstance(config, dict) else None
+    payload = {
+        "guilds": guilds if isinstance(guilds, dict) else {},
+        "last_sent": last_sent if isinstance(last_sent, dict) else {},
+    }
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
+def configured_briefing_channel_ids(
+    config: Dict[str, object], env_channel_id: Optional[str] = None
+) -> List[int]:
+    """`.env` 의 BRIEFING_CHANNEL_ID 와 서버별 설정 채널을 중복 없이 모은다."""
+    channel_ids: List[int] = []
+
+    def add(value: object) -> None:
+        try:
+            channel_id = int(str(value).strip())
+        except (TypeError, ValueError):
+            return
+        if channel_id > 0 and channel_id not in channel_ids:
+            channel_ids.append(channel_id)
+
+    raw_env = BRIEFING_CHANNEL_ID if env_channel_id is None else env_channel_id
+    add(raw_env)
+    guilds = config.get("guilds") if isinstance(config, dict) else None
+    if isinstance(guilds, dict):
+        for entry in guilds.values():
+            if isinstance(entry, dict):
+                add(entry.get("channel_id"))
+            else:
+                add(entry)
+    return channel_ids
+
+
 class RepeatMode(enum.Enum):
     OFF = "off"
     ONE = "one"
@@ -2060,12 +2571,16 @@ class MusicBot(commands.Bot):
         self.last_downtime_seconds: Optional[float] = None
         self._status_tracking: bool = False
         self._status_heartbeat_task: Optional[asyncio.Task] = None
+        # 아침 브리핑 설정 파일 (.briefing_config.json)
+        self.briefing_config_path: str = BRIEFING_CONFIG_PATH
+        self._briefing_task: Optional[asyncio.Task] = None
 
     # ----- 시작 -----
     async def setup_hook(self) -> None:
         # 이전 실행의 마지막 생존/종료 시각을 먼저 읽고 새 생존 시각을 기록한다.
         self.record_startup_status()
         self.start_status_heartbeat()
+        self.start_briefing_scheduler()
         ensure_opus_loaded()
         guild_id = int(GUILD_ID_RAW) if GUILD_ID_RAW.isdigit() else None
         try:
@@ -2124,6 +2639,8 @@ class MusicBot(commands.Bot):
     async def close(self) -> None:
         for state in self.states.values():
             self.cancel_pending_player_update(state)
+        if self._briefing_task is not None and not self._briefing_task.done():
+            self._briefing_task.cancel()
         for task in list(self._background_tasks):
             if not task.done():
                 task.cancel()
@@ -3701,6 +4218,148 @@ class MusicBot(commands.Bot):
     async def handle_status(self, ctx: commands.Context) -> None:
         await safe_send(ctx, embed=self.build_status_embed())
 
+    # ----- 아침 브리핑 (?브리핑 / ?브리핑설정) -----
+    def start_briefing_scheduler(self) -> None:
+        task = self._briefing_task
+        if task is not None and not task.done():
+            return
+        self._briefing_task = self._track_background_task(
+            asyncio.create_task(self._briefing_loop())
+        )
+
+    async def _briefing_loop(self) -> None:
+        while True:
+            try:
+                await self.run_briefing_tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("아침 브리핑 스케줄 처리 중 오류")
+            await asyncio.sleep(BRIEFING_CHECK_INTERVAL_SECONDS)
+
+    async def _resolve_briefing_channel(self, channel_id: int):
+        channel = self.get_channel(channel_id)
+        if channel is not None:
+            return channel
+        fetch_channel = getattr(self, "fetch_channel", None)
+        if fetch_channel is not None:
+            try:
+                return await fetch_channel(channel_id)
+            except Exception as exc:
+                logger.warning("아침 브리핑 채널(%s)을 찾지 못했어요: %s", channel_id, exc)
+        return None
+
+    async def run_briefing_tick(self, now: Optional[datetime] = None) -> List[int]:
+        """발송 시간 창(기본 07:00~07:04 KST)이면 설정된 채널에 하루 한 번만 브리핑을 보낸다."""
+        moment = to_kst(now)
+        if not is_briefing_window(moment):
+            return []
+        today_ymd = moment.strftime("%Y%m%d")
+        config = read_briefing_config(self.briefing_config_path)
+        last_sent = config.get("last_sent")
+        if not isinstance(last_sent, dict):
+            last_sent = {}
+            config["last_sent"] = last_sent
+        channel_ids = configured_briefing_channel_ids(config)
+        pending = [
+            channel_id
+            for channel_id in channel_ids
+            if str(last_sent.get(str(channel_id), "")) != today_ymd
+        ]
+        if not pending:
+            return []
+
+        targets = []
+        for channel_id in pending:
+            channel = await self._resolve_briefing_channel(channel_id)
+            if channel is None:
+                logger.warning("아침 브리핑 대상 채널(%s)을 찾지 못해 건너뜁니다.", channel_id)
+                continue
+            targets.append((channel_id, channel))
+        if not targets:
+            return []
+
+        data = await fetch_briefing_data(moment)
+        embed = build_briefing_embed(data, moment)
+        sent: List[int] = []
+        for channel_id, channel in targets:
+            try:
+                await channel.send(embed=embed)
+            except Exception as exc:
+                logger.warning("아침 브리핑 전송 실패(%s): %s", channel_id, exc)
+                continue
+            last_sent[str(channel_id)] = today_ymd
+            sent.append(channel_id)
+        if sent:
+            write_briefing_config(config, self.briefing_config_path)
+        return sent
+
+    async def handle_briefing(self, ctx: commands.Context) -> None:
+        await safe_defer(ctx)
+        try:
+            data = await fetch_briefing_data()
+        except Exception:
+            logger.exception("아침 브리핑 조회 중 예외")
+            await safe_send(ctx, BRIEFING_GENERIC_ERROR_MESSAGE)
+            return
+        await safe_send(ctx, embed=build_briefing_embed(data))
+
+    async def handle_briefing_set(
+        self, ctx: commands.Context, mode: Optional[str] = None
+    ) -> None:
+        guild = getattr(ctx, "guild", None)
+        channel = getattr(ctx, "channel", None)
+        if guild is None or getattr(guild, "id", None) is None:
+            await safe_send(ctx, "이 명령어는 서버 채널에서만 사용할 수 있어요.")
+            return
+        if channel is None or getattr(channel, "id", None) is None:
+            await safe_send(ctx, "채널 정보를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.")
+            return
+
+        argument = (mode or "").strip()
+        lowered = argument.lower()
+        time_text = f"{BRIEFING_HOUR:02d}:{BRIEFING_MINUTE:02d}"
+        config = read_briefing_config(self.briefing_config_path)
+        guilds = config.get("guilds")
+        if not isinstance(guilds, dict):
+            guilds = {}
+            config["guilds"] = guilds
+        guild_key = str(guild.id)
+
+        if lowered in {"", "켜기", "설정", "on"}:
+            try:
+                channel_id = int(channel.id)
+            except (TypeError, ValueError):
+                await safe_send(ctx, "채널 정보를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.")
+                return
+            guilds[guild_key] = {"channel_id": channel_id}
+            if not write_briefing_config(config, self.briefing_config_path):
+                await safe_send(ctx, "브리핑 설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.")
+                return
+            await safe_send(
+                ctx,
+                f"이 채널을 매일 {time_text} 아침 브리핑 채널로 설정했어요. "
+                f"지금 바로 보려면 `{BOT_PREFIX}브리핑`을 입력해 주세요.",
+            )
+            return
+
+        if lowered in {"해제", "끄기", "off", "비활성화", "없음"}:
+            if guild_key not in guilds:
+                await safe_send(ctx, "이 서버에는 아침 브리핑이 설정되어 있지 않아요.")
+                return
+            guilds.pop(guild_key, None)
+            if not write_briefing_config(config, self.briefing_config_path):
+                await safe_send(ctx, "브리핑 설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.")
+                return
+            await safe_send(ctx, "이 서버의 아침 브리핑 설정을 해제했어요.")
+            return
+
+        await safe_send(
+            ctx,
+            f"알 수 없는 설정이에요. `{BOT_PREFIX}브리핑설정`(이 채널로 설정) 또는 "
+            f"`{BOT_PREFIX}브리핑설정 해제`처럼 사용해 주세요.",
+        )
+
     async def handle_command_not_found(self, ctx: commands.Context) -> None:
         message = getattr(ctx, "message", None)
         content = getattr(message, "content", None)
@@ -4036,6 +4695,25 @@ async def status_command(ctx: commands.Context) -> None:
 
 
 @bot.hybrid_command(
+    name="브리핑",
+    aliases=["아침브리핑", "급식", "날씨"],
+    description="오늘의 춘천 날씨·미세먼지·강원중학교 급식을 바로 보여줍니다.",
+)
+async def briefing_command(ctx: commands.Context) -> None:
+    await bot.handle_briefing(ctx)
+
+
+@bot.hybrid_command(
+    name="브리핑설정",
+    aliases=["브리핑채널"],
+    description="이 채널을 매일 아침 자동 브리핑 채널로 설정하거나 해제합니다.",
+)
+@app_commands.describe(mode="해제 (빼면 현재 채널을 매일 아침 브리핑 채널로 설정)")
+async def briefing_set_command(ctx: commands.Context, mode: Optional[str] = None) -> None:
+    await bot.handle_briefing_set(ctx, mode)
+
+
+@bot.hybrid_command(
     name="도움말",
     aliases=["help", "h", "명령어"],
     description="사용할 수 있는 명령어를 보여줍니다.",
@@ -4075,6 +4753,19 @@ async def help_command(ctx: commands.Context) -> None:
     embed.add_field(
         name=f"{BOT_PREFIX}상태",
         value="봇 핑 · 업타임 · 폰 상태 확인 (핑, status)",
+        inline=True,
+    )
+    embed.add_field(
+        name=f"{BOT_PREFIX}브리핑",
+        value="오늘의 춘천 날씨·미세먼지·강원중 급식 보기 (아침브리핑, 급식, 날씨)",
+        inline=True,
+    )
+    embed.add_field(
+        name=f"{BOT_PREFIX}브리핑설정 [해제]",
+        value=(
+            f"이 채널을 매일 {BRIEFING_HOUR:02d}:{BRIEFING_MINUTE:02d} 자동 브리핑 채널로 설정 "
+            "(브리핑채널)"
+        ),
         inline=True,
     )
     embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)

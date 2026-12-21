@@ -4458,3 +4458,978 @@ def test_readme_and_gitignore_document_status_command_and_status_file():
 
     gitignore_lines = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert ".bot_status.json" in gitignore_lines
+
+
+# ---------------------------------------------------------------------------
+# 9) 아침 브리핑 (?브리핑 / ?브리핑설정) — 춘천 날씨·미세먼지·강원중 급식
+# ---------------------------------------------------------------------------
+def _briefing_weather_payload():
+    return {
+        "current": {
+            "time": "2026-12-22T07:00",
+            "temperature_2m": -2.1,
+            "apparent_temperature": -5.3,
+            "weather_code": 1,
+        },
+        "daily": {
+            "time": ["2026-12-22"],
+            "temperature_2m_max": [6.2],
+            "temperature_2m_min": [-3.5],
+            "precipitation_probability_max": [10],
+        },
+    }
+
+
+def _briefing_air_payload():
+    return {"current": {"pm10": 40.5, "pm2_5": 34.1}}
+
+
+def _briefing_meal_payload():
+    return {
+        "mealServiceDietInfo": [
+            {
+                "head": [
+                    {"list_total_count": 1},
+                    {"RESULT": {"CODE": "INFO-000", "MESSAGE": "정상 처리되었습니다."}},
+                ]
+            },
+            {
+                "row": [
+                    {
+                        "MMEAL_SC_CODE": "2",
+                        "MMEAL_SC_NM": "중식",
+                        "DDISH_NM": (
+                            "찰보리밥 <br/>한우샤브샤브 (16)<br/>"
+                            "물미역오이초무침 (5.6.13)<br/>"
+                            "해물볶음우동 (5.6.7.9.13.17.18)<br/>"
+                            "감귤(생과) "
+                        ),
+                    }
+                ]
+            },
+        ]
+    }
+
+
+def _briefing_data_full():
+    return bot_module.BriefingData(
+        weather=bot_module.parse_weather_payload(_briefing_weather_payload()),
+        air_quality=bot_module.parse_air_quality_payload(_briefing_air_payload()),
+        meal_menu=bot_module.parse_meal_payload(_briefing_meal_payload()),
+    )
+
+
+def _briefing_bot_with_tmp_config(tmp_path, name: str = "리마인"):
+    bot = _make_bot_with_fake_user(name)
+    bot.briefing_config_path = str(tmp_path / ".briefing_config.json")
+    bot.fetch_channel = None  # 테스트에서는 캐시(get_channel)만 사용
+    return bot
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        (0, "맑음"),
+        (1, "대체로 맑음"),
+        (2, "구름 많음"),
+        (3, "흐림"),
+        (45, "안개"),
+        (48, "안개"),
+        (51, "이슬비"),
+        (61, "비"),
+        (71, "눈"),
+        (80, "소나기"),
+        (85, "눈 소나기"),
+        (95, "천둥번개"),
+        (99, "천둥번개"),
+    ],
+)
+def test_weather_code_to_korean_maps_wmo_codes(code, expected):
+    assert bot_module.weather_code_to_korean(code) == expected
+
+
+def test_weather_code_to_korean_handles_unknown_and_missing():
+    assert bot_module.weather_code_to_korean(123) == "알 수 없음"
+    assert bot_module.weather_code_to_korean(None) == "알 수 없음"
+    assert bot_module.weather_code_to_korean("abc") == "알 수 없음"
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (0, "좋음"),
+        (30, "좋음"),
+        (30.1, "보통"),
+        (80, "보통"),
+        (80.1, "나쁨"),
+        (150, "나쁨"),
+        (150.1, "매우 나쁨"),
+        (None, "정보 없음"),
+    ],
+)
+def test_pm10_grade_uses_korean_standards(value, expected):
+    assert bot_module.pm10_grade(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (0, "좋음"),
+        (15, "좋음"),
+        (15.1, "보통"),
+        (35, "보통"),
+        (35.1, "나쁨"),
+        (75, "나쁨"),
+        (75.1, "매우 나쁨"),
+        (None, "정보 없음"),
+    ],
+)
+def test_pm2_5_grade_uses_korean_standards(value, expected):
+    assert bot_module.pm2_5_grade(value) == expected
+
+
+def test_parse_weather_payload_extracts_current_and_daily_values():
+    weather = bot_module.parse_weather_payload(_briefing_weather_payload())
+
+    assert weather is not None
+    assert weather.temperature == -2.1
+    assert weather.apparent_temperature == -5.3
+    assert weather.weather_code == 1
+    assert weather.temp_max == 6.2
+    assert weather.temp_min == -3.5
+    assert weather.precipitation_probability == 10
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [None, {}, {"current": {}}, {"current": {"temperature_2m": "bad"}, "daily": {}}],
+)
+def test_parse_weather_payload_returns_none_for_bad_payload(payload):
+    assert bot_module.parse_weather_payload(payload) is None
+
+
+def test_parse_air_quality_payload_extracts_pm10_and_pm2_5():
+    air = bot_module.parse_air_quality_payload(_briefing_air_payload())
+
+    assert air is not None
+    assert air.pm10 == 40.5
+    assert air.pm2_5 == 34.1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [None, {}, {"current": {}}, {"current": {"pm10": "x", "pm2_5": None}}],
+)
+def test_parse_air_quality_payload_returns_none_for_bad_payload(payload):
+    assert bot_module.parse_air_quality_payload(payload) is None
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("한우샤브샤브 (16)", "한우샤브샤브"),
+        ("물미역오이초무침 (5.6.13)", "물미역오이초무침"),
+        ("해물볶음우동 (5.6.7.9.13.17.18)", "해물볶음우동"),
+        ("현미밥 (1.2.5.6.)", "현미밥"),
+        ("미역국 (1.2.5)", "미역국"),
+        ("감귤(생과) ", "감귤(생과)"),
+        ("  찰보리밥  ", "찰보리밥"),
+    ],
+)
+def test_strip_allergy_numbers_removes_codes_and_keeps_food_names(raw, expected):
+    assert bot_module.strip_allergy_numbers(raw) == expected
+
+
+def test_parse_meal_payload_extracts_clean_lunch_menu():
+    menu = bot_module.parse_meal_payload(_briefing_meal_payload())
+
+    assert menu == ["찰보리밥", "한우샤브샤브", "물미역오이초무침", "해물볶음우동", "감귤(생과)"]
+
+
+def test_parse_meal_payload_prefers_lunch_row_over_breakfast():
+    payload = {
+        "mealServiceDietInfo": [
+            {"head": [{"list_total_count": 2}, {"RESULT": {"CODE": "INFO-000"}}]},
+            {
+                "row": [
+                    {"MMEAL_SC_CODE": "1", "DDISH_NM": "조식빵 (1)"},
+                    {"MMEAL_SC_CODE": "2", "DDISH_NM": "중식밥 (2)<br/>중식국 (3)"},
+                ]
+            },
+        ]
+    }
+
+    assert bot_module.parse_meal_payload(payload) == ["중식밥", "중식국"]
+
+
+def test_parse_meal_payload_handles_info_200_and_empty_rows_as_none():
+    top_level = {"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}}
+    assert bot_module.parse_meal_payload(top_level) is None
+
+    in_head = {
+        "mealServiceDietInfo": [
+            {"head": [{"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}}]}
+        ]
+    }
+    assert bot_module.parse_meal_payload(in_head) is None
+
+    empty_rows = {"mealServiceDietInfo": [{"head": [{"list_total_count": 0}]}, {"row": []}]}
+    assert bot_module.parse_meal_payload(empty_rows) is None
+    assert bot_module.parse_meal_payload(None) is None
+    assert bot_module.parse_meal_payload({}) is None
+
+
+@pytest.mark.parametrize(
+    "content,expected_command,expected_with",
+    [
+        ("?브리핑", "브리핑", "브리핑"),
+        ("?아침브리핑", "브리핑", "아침브리핑"),
+        ("?급식", "브리핑", "급식"),
+        ("?날씨", "브리핑", "날씨"),
+        ("?브리핑설정", "브리핑설정", "브리핑설정"),
+        ("?브리핑채널 해제", "브리핑설정", "브리핑채널"),
+    ],
+)
+def test_briefing_prefix_commands_are_recognized(registered_bot, content, expected_command, expected_with):
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+
+    assert ctx.valid
+    assert ctx.command.name == expected_command
+    assert ctx.invoked_with == expected_with
+
+
+def test_briefing_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("브리핑")
+
+    assert command is not None
+    assert command.name == "브리핑"
+    assert set(command.aliases) == {"아침브리핑", "급식", "날씨"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert list(command.app_command.parameters) == []
+
+    called = []
+
+    async def fake_handle_briefing(context):
+        called.append(context)
+
+    monkeypatch.setattr(registered_bot, "handle_briefing", fake_handle_briefing)
+
+    for content in ["?브리핑", "?아침브리핑", "?급식", "?날씨"]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "브리핑"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert called[-1] is ctx
+    assert len(called) == 4
+
+
+def test_briefing_set_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("브리핑설정")
+
+    assert command is not None
+    assert command.name == "브리핑설정"
+    assert set(command.aliases) == {"브리핑채널"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert [param.name for param in command.app_command.parameters] == ["mode"]
+    assert command.app_command.parameters[0].required is False
+
+    called = []
+
+    async def fake_handle_briefing_set(context, mode):
+        called.append(mode)
+
+    monkeypatch.setattr(registered_bot, "handle_briefing_set", fake_handle_briefing_set)
+
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message("?브리핑설정")))
+    assert ctx.valid
+    asyncio.run(registered_bot.invoke(ctx))
+    assert called[-1] is None
+
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message("?브리핑채널 해제")))
+    assert ctx.valid
+    assert ctx.command.name == "브리핑설정"
+    asyncio.run(registered_bot.invoke(ctx))
+    assert called[-1] == "해제"
+
+
+def test_briefing_url_builders_include_required_params(monkeypatch):
+    weather_url = bot_module.build_weather_url()
+    assert weather_url.startswith("https://api.open-meteo.com/v1/forecast?")
+    assert "latitude=37.8813" in weather_url
+    assert "longitude=127.7298" in weather_url
+    assert "timezone=Asia/Seoul" in weather_url
+    assert "forecast_days=1" in weather_url
+    assert "apparent_temperature" in weather_url
+    assert "precipitation_probability_max" in weather_url
+
+    air_url = bot_module.build_air_quality_url()
+    assert air_url.startswith("https://air-quality-api.open-meteo.com/v1/air-quality?")
+    assert "pm10,pm2_5" in air_url
+    assert "timezone=Asia/Seoul" in air_url
+
+    meal_url = bot_module.build_meal_url("20261222")
+    assert meal_url.startswith("https://open.neis.go.kr/hub/mealServiceDietInfo?")
+    assert "Type=json" in meal_url
+    assert "ATPT_OFCDC_SC_CODE=K10" in meal_url
+    assert "SD_SCHUL_CODE=7812108" in meal_url
+    assert "MLSV_YMD=20261222" in meal_url
+
+    monkeypatch.setattr(bot_module, "NEIS_OFFICE_CODE", "B10")
+    monkeypatch.setattr(bot_module, "NEIS_SCHOOL_CODE", "1234567")
+    overridden = bot_module.build_meal_url("20261222")
+    assert "ATPT_OFCDC_SC_CODE=B10" in overridden
+    assert "SD_SCHUL_CODE=1234567" in overridden
+
+
+def test_env_int_helper_parses_and_ignores_invalid(monkeypatch):
+    monkeypatch.setenv("TEST_BRIEFING_INT", "9")
+    assert bot_module._env_int("TEST_BRIEFING_INT", 7, 0, 23) == 9
+    monkeypatch.setenv("TEST_BRIEFING_INT", "99")
+    assert bot_module._env_int("TEST_BRIEFING_INT", 7, 0, 23) == 7
+    monkeypatch.setenv("TEST_BRIEFING_INT", "abc")
+    assert bot_module._env_int("TEST_BRIEFING_INT", 7, 0, 23) == 7
+    monkeypatch.delenv("TEST_BRIEFING_INT", raising=False)
+    assert bot_module._env_int("TEST_BRIEFING_INT", 7, 0, 23) == 7
+
+
+def test_briefing_config_defaults_match_plan():
+    assert bot_module.BRIEFING_HOUR == 7
+    assert bot_module.BRIEFING_MINUTE == 0
+    assert bot_module.NEIS_OFFICE_CODE == "K10"
+    assert bot_module.NEIS_SCHOOL_CODE == "7812108"
+    assert bot_module.WEATHER_CITY_NAME == "춘천"
+
+
+def test_fetch_briefing_data_parses_all_three_sources(monkeypatch):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    weather_url = bot_module.build_weather_url()
+    air_url = bot_module.build_air_quality_url()
+    meal_url = bot_module.build_meal_url("20261222")
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {
+            weather_url: (200, json.dumps(_briefing_weather_payload())),
+            air_url: (200, json.dumps(_briefing_air_payload())),
+            meal_url: (200, json.dumps(_briefing_meal_payload(), ensure_ascii=False)),
+        },
+    )
+
+    data = asyncio.run(bot_module.fetch_briefing_data(moment))
+
+    assert data.weather_failed is False
+    assert data.air_failed is False
+    assert data.meal_failed is False
+    assert data.weather is not None and data.weather.temperature == -2.1
+    assert data.weather.weather_code == 1
+    assert data.weather.temp_max == 6.2
+    assert data.air_quality is not None and data.air_quality.pm10 == 40.5
+    assert data.meal_menu == [
+        "찰보리밥",
+        "한우샤브샤브",
+        "물미역오이초무침",
+        "해물볶음우동",
+        "감귤(생과)",
+    ]
+    assert set(sessions[0].requested_urls) == {weather_url, air_url, meal_url}
+    assert sessions[0].closed is True
+    assert sessions[0].timeout.total == bot_module.BRIEFING_TIMEOUT_SECONDS
+
+
+def test_fetch_briefing_data_marks_partial_failures_and_no_meal_independently(monkeypatch):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    weather_url = bot_module.build_weather_url()
+    air_url = bot_module.build_air_quality_url()
+    meal_url = bot_module.build_meal_url("20261222")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            weather_url: (500, "server error"),
+            air_url: aiohttp.ClientError("boom"),
+            meal_url: (
+                200,
+                json.dumps(
+                    {"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}},
+                    ensure_ascii=False,
+                ),
+            ),
+        },
+    )
+
+    data = asyncio.run(bot_module.fetch_briefing_data(moment))
+
+    assert data.weather_failed is True
+    assert data.air_failed is True
+    assert data.meal_failed is False
+    assert data.meal_menu is None
+
+
+def test_fetch_briefing_data_handles_non_json_meal_response_as_failure(monkeypatch):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    weather_url = bot_module.build_weather_url()
+    air_url = bot_module.build_air_quality_url()
+    meal_url = bot_module.build_meal_url("20261222")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            weather_url: (200, "<html>oops</html>"),
+            air_url: (200, json.dumps(_briefing_air_payload())),
+            meal_url: (200, "not json"),
+        },
+    )
+
+    data = asyncio.run(bot_module.fetch_briefing_data(moment))
+
+    assert data.weather_failed is True
+    assert data.air_failed is False
+    assert data.meal_failed is True
+
+
+def test_build_briefing_embed_is_clean_without_emoji_and_has_all_fields(monkeypatch):
+    monkeypatch.setattr(bot_module, "WEATHER_CITY_NAME", "춘천")
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+
+    embed = bot_module.build_briefing_embed(_briefing_data_full(), moment)
+
+    assert embed.title == "2026년 12월 22일 (화요일) 아침 브리핑"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert [field.name for field in embed.fields] == ["춘천 날씨", "미세먼지", "강원중학교 급식"]
+    assert all(field.inline is False for field in embed.fields)
+    fields = _embed_fields(embed)
+    assert fields["춘천 날씨"] == (
+        "현재 -2.1°C · 체감 -5.3°C · 대체로 맑음\n"
+        "최저 -3.5°C / 최고 6.2°C · 강수확률 10%"
+    )
+    assert fields["미세먼지"] == "미세먼지(PM10) 40 (보통) · 초미세먼지(PM2.5) 34 (보통)"
+    assert fields["강원중학교 급식"] == (
+        "찰보리밥\n한우샤브샤브\n물미역오이초무침\n해물볶음우동\n감귤(생과)"
+    )
+    all_text = "\n".join(
+        [embed.title or ""]
+        + [field.name for field in embed.fields]
+        + [field.value for field in embed.fields]
+    )
+    assert not _contains_emoji(all_text)
+
+
+def test_build_briefing_embed_uses_kst_date_for_utc_and_naive_times():
+    data = _briefing_data_full()
+    from_utc = bot_module.build_briefing_embed(
+        data, datetime(2026, 12, 21, 22, 0, tzinfo=timezone.utc)
+    )
+    assert from_utc.title == "2026년 12월 22일 (화요일) 아침 브리핑"
+
+    naive = bot_module.build_briefing_embed(data, datetime(2026, 12, 22, 7, 0))
+    assert naive.title == "2026년 12월 22일 (화요일) 아침 브리핑"
+
+
+def test_build_briefing_embed_shows_no_meal_message_for_info_200():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    data = _briefing_data_full()
+    data.meal_menu = bot_module.parse_meal_payload(
+        {"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}}
+    )
+
+    embed = bot_module.build_briefing_embed(data, moment)
+
+    assert _embed_fields(embed)["강원중학교 급식"] == (
+        "오늘은 등록된 급식이 없어요. (주말·방학·휴교일)"
+    )
+
+
+def test_build_briefing_embed_shows_error_messages_for_failed_parts():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    embed = bot_module.build_briefing_embed(
+        bot_module.BriefingData(weather_failed=True, air_failed=True, meal_failed=True),
+        moment,
+    )
+
+    fields = _embed_fields(embed)
+    assert fields["춘천 날씨"] == bot_module.BRIEFING_WEATHER_ERROR_MESSAGE
+    assert fields["미세먼지"] == bot_module.BRIEFING_AIR_ERROR_MESSAGE
+    assert fields["강원중학교 급식"] == bot_module.BRIEFING_MEAL_ERROR_MESSAGE
+
+
+def test_format_weather_and_air_text_handles_missing_values():
+    weather_text = bot_module.format_weather_text(
+        bot_module.WeatherInfo(None, None, None, None, None, None)
+    )
+    assert weather_text == "현재 - · 체감 - · 알 수 없음\n최저 - / 최고 - · 강수확률 -"
+    assert bot_module.format_air_quality_text(bot_module.AirQualityInfo(None, None)) == (
+        "미세먼지(PM10) 정보 없음 · 초미세먼지(PM2.5) 정보 없음"
+    )
+
+
+def test_briefing_config_read_write_roundtrip_and_corruption(tmp_path):
+    path = str(tmp_path / ".briefing_config.json")
+
+    assert bot_module.read_briefing_config(path) == {"guilds": {}, "last_sent": {}}
+
+    config = {
+        "guilds": {"111": {"channel_id": 222}},
+        "last_sent": {"222": "20261222"},
+    }
+    assert bot_module.write_briefing_config(config, path) is True
+    assert bot_module.read_briefing_config(path) == config
+
+    Path(path).write_text("not json", encoding="utf-8")
+    assert bot_module.read_briefing_config(path) == {"guilds": {}, "last_sent": {}}
+
+    Path(path).write_text(json.dumps({"guilds": [], "last_sent": "bad"}), encoding="utf-8")
+    assert bot_module.read_briefing_config(path) == {"guilds": {}, "last_sent": {}}
+
+
+def test_configured_briefing_channel_ids_merges_env_and_guilds_without_duplicates():
+    config = {
+        "guilds": {
+            "1": {"channel_id": 100},
+            "2": {"channel_id": "200"},
+            "3": {"channel_id": 100},
+            "bad": {"channel_id": "abc"},
+        },
+        "last_sent": {},
+    }
+
+    assert bot_module.configured_briefing_channel_ids(config, env_channel_id="300") == [
+        300,
+        100,
+        200,
+    ]
+    assert bot_module.configured_briefing_channel_ids(config, env_channel_id="") == [100, 200]
+
+
+def test_is_briefing_window_checks_0700_to_0705_kst(monkeypatch):
+    assert bot_module.is_briefing_window(datetime(2026, 12, 22, 7, 0, 0, tzinfo=bot_module.KST))
+    assert bot_module.is_briefing_window(datetime(2026, 12, 22, 7, 4, 59, tzinfo=bot_module.KST))
+    assert not bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 7, 5, 0, tzinfo=bot_module.KST)
+    )
+    assert not bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 6, 59, 59, tzinfo=bot_module.KST)
+    )
+    # 22:00 UTC 전날 == 07:00 KST 다음 날
+    assert bot_module.is_briefing_window(datetime(2026, 12, 21, 22, 0, tzinfo=timezone.utc))
+
+    monkeypatch.setattr(bot_module, "BRIEFING_HOUR", 6)
+    monkeypatch.setattr(bot_module, "BRIEFING_MINUTE", 30)
+    assert bot_module.is_briefing_window(datetime(2026, 12, 22, 6, 31, tzinfo=bot_module.KST))
+    assert not bot_module.is_briefing_window(datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST))
+
+
+def test_run_briefing_tick_sends_at_0700_kst_and_never_twice_same_day(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    channel = FakeChannel(channel_id=555)
+    bot.get_channel = lambda cid: channel if cid == 555 else None
+    bot_module.write_briefing_config(
+        {"guilds": {"10": {"channel_id": 555}}, "last_sent": {}},
+        bot.briefing_config_path,
+    )
+    data = _briefing_data_full()
+    calls = []
+
+    async def fake_fetch(moment=None, **kwargs):
+        calls.append(moment)
+        return data
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    before = datetime(2026, 12, 22, 6, 59, tzinfo=bot_module.KST)
+    on_time = datetime(2026, 12, 22, 7, 0, 10, tzinfo=bot_module.KST)
+    again = datetime(2026, 12, 22, 7, 2, 0, tzinfo=bot_module.KST)
+    after_window = datetime(2026, 12, 22, 7, 6, 0, tzinfo=bot_module.KST)
+    next_day = datetime(2026, 12, 23, 7, 0, 5, tzinfo=bot_module.KST)
+
+    assert asyncio.run(bot.run_briefing_tick(before)) == []
+    assert len(channel.sent) == 0
+    assert calls == []
+
+    assert asyncio.run(bot.run_briefing_tick(on_time)) == [555]
+    assert len(channel.sent) == 1
+    embed = channel.sent[0]["embed"]
+    assert embed.title == "2026년 12월 22일 (화요일) 아침 브리핑"
+    assert [field.name for field in embed.fields] == ["춘천 날씨", "미세먼지", "강원중학교 급식"]
+    assert len(calls) == 1
+
+    # 같은 날 다시 확인해도 중복 발송하지 않는다
+    assert asyncio.run(bot.run_briefing_tick(again)) == []
+    assert len(channel.sent) == 1
+    assert len(calls) == 1
+    # 시간 창이 지난 뒤에도 보내지 않는다
+    assert asyncio.run(bot.run_briefing_tick(after_window)) == []
+    assert len(channel.sent) == 1
+
+    saved = bot_module.read_briefing_config(bot.briefing_config_path)
+    assert saved["last_sent"] == {"555": "20261222"}
+
+    # 다음 날에는 다시 보낸다
+    assert asyncio.run(bot.run_briefing_tick(next_day)) == [555]
+    assert len(channel.sent) == 2
+    assert len(calls) == 2
+    assert channel.sent[1]["embed"].title == "2026년 12월 23일 (수요일) 아침 브리핑"
+
+
+def test_run_briefing_tick_converts_utc_0700_to_kst_and_uses_env_channel(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "321")
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    channel = FakeChannel(channel_id=321)
+    bot.get_channel = lambda cid: channel if cid == 321 else None
+
+    async def fake_fetch(moment=None, **kwargs):
+        return _briefing_data_full()
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    # 2026-12-21 22:00 UTC == 2026-12-22 07:00 KST
+    sent = asyncio.run(
+        bot.run_briefing_tick(datetime(2026, 12, 21, 22, 0, tzinfo=timezone.utc))
+    )
+
+    assert sent == [321]
+    assert len(channel.sent) == 1
+    assert channel.sent[0]["embed"].title == "2026년 12월 22일 (화요일) 아침 브리핑"
+    saved = bot_module.read_briefing_config(bot.briefing_config_path)
+    assert saved["last_sent"] == {"321": "20261222"}
+
+
+def test_run_briefing_tick_sends_to_env_and_guild_channels_without_duplicates(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "777")
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    env_channel = FakeChannel(channel_id=777)
+    guild_channel = FakeChannel(channel_id=888)
+    channels = {777: env_channel, 888: guild_channel}
+    bot.get_channel = lambda cid: channels.get(cid)
+    bot_module.write_briefing_config(
+        {
+            "guilds": {"1": {"channel_id": 888}, "2": {"channel_id": 777}},
+            "last_sent": {},
+        },
+        bot.briefing_config_path,
+    )
+
+    async def fake_fetch(moment=None, **kwargs):
+        return _briefing_data_full()
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    sent = asyncio.run(
+        bot.run_briefing_tick(datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST))
+    )
+
+    assert sent == [777, 888]
+    assert len(env_channel.sent) == 1
+    assert len(guild_channel.sent) == 1
+    saved = bot_module.read_briefing_config(bot.briefing_config_path)
+    assert saved["last_sent"] == {"777": "20261222", "888": "20261222"}
+
+
+def test_run_briefing_tick_does_nothing_when_no_channels_configured(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    calls = []
+
+    async def fake_fetch(moment=None, **kwargs):
+        calls.append(moment)
+        return _briefing_data_full()
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    assert asyncio.run(
+        bot.run_briefing_tick(datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST))
+    ) == []
+    assert calls == []
+
+
+def test_run_briefing_tick_skips_missing_channel_without_fetching(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "900")
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    bot.get_channel = lambda cid: None
+    calls = []
+
+    async def fake_fetch(moment=None, **kwargs):
+        calls.append(moment)
+        return _briefing_data_full()
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    assert asyncio.run(
+        bot.run_briefing_tick(datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST))
+    ) == []
+    assert calls == []
+    saved = bot_module.read_briefing_config(bot.briefing_config_path)
+    assert saved["last_sent"] == {}
+
+
+def test_run_briefing_tick_falls_back_to_fetch_channel_when_cache_misses(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "900")
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    fetched = FakeChannel(channel_id=900)
+    resolved = []
+
+    async def fake_fetch_channel(cid):
+        resolved.append(cid)
+        return fetched
+
+    bot.get_channel = lambda cid: None
+    bot.fetch_channel = fake_fetch_channel
+
+    async def fake_fetch(moment=None, **kwargs):
+        return _briefing_data_full()
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    sent = asyncio.run(
+        bot.run_briefing_tick(datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST))
+    )
+
+    assert sent == [900]
+    assert resolved == [900]
+    assert len(fetched.sent) == 1
+
+
+def test_run_briefing_tick_retries_after_send_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    failing = FakeChannel(channel_id=555)
+
+    async def broken_send(*args, **kwargs):
+        raise RuntimeError("send boom")
+
+    failing.send = broken_send
+    bot.get_channel = lambda cid: failing if cid == 555 else None
+    bot_module.write_briefing_config(
+        {"guilds": {"1": {"channel_id": 555}}, "last_sent": {}},
+        bot.briefing_config_path,
+    )
+
+    async def fake_fetch(moment=None, **kwargs):
+        return _briefing_data_full()
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    assert asyncio.run(
+        bot.run_briefing_tick(datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST))
+    ) == []
+    assert bot_module.read_briefing_config(bot.briefing_config_path)["last_sent"] == {}
+
+    fixed = FakeChannel(channel_id=555)
+    bot.get_channel = lambda cid: fixed if cid == 555 else None
+
+    assert asyncio.run(
+        bot.run_briefing_tick(datetime(2026, 12, 22, 7, 1, tzinfo=bot_module.KST))
+    ) == [555]
+    assert len(fixed.sent) == 1
+
+
+def test_briefing_loop_repeats_ticks_at_interval(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHECK_INTERVAL_SECONDS", 0.01)
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    ticks = []
+
+    async def fake_tick(now=None):
+        ticks.append(now)
+        return []
+
+    monkeypatch.setattr(bot, "run_briefing_tick", fake_tick)
+
+    async def run_briefly():
+        task = asyncio.create_task(bot._briefing_loop())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(run_briefly())
+
+    assert len(ticks) >= 2
+
+
+def test_start_briefing_scheduler_tracks_task_and_close_cancels_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHECK_INTERVAL_SECONDS", 60.0)
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    ticks = []
+
+    async def fake_tick(now=None):
+        ticks.append(now)
+        return []
+
+    monkeypatch.setattr(bot, "run_briefing_tick", fake_tick)
+
+    async def scenario():
+        bot.start_briefing_scheduler()
+        task = bot._briefing_task
+        assert task is not None
+        assert task in bot._background_tasks
+        bot.start_briefing_scheduler()
+        assert bot._briefing_task is task
+        await asyncio.sleep(0.02)
+        await bot.close()
+        await asyncio.sleep(0)
+        return task
+
+    task = asyncio.run(scenario())
+
+    assert task.cancelled()
+    assert len(ticks) >= 1
+
+
+def test_setup_hook_starts_briefing_scheduler(tmp_path, monkeypatch):
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    called = []
+    monkeypatch.setattr(bot, "record_startup_status", lambda *a, **k: None)
+    monkeypatch.setattr(bot, "start_status_heartbeat", lambda: called.append("status"))
+    monkeypatch.setattr(bot, "start_briefing_scheduler", lambda: called.append("briefing"))
+    monkeypatch.setattr(bot_module, "ensure_opus_loaded", lambda: True)
+    monkeypatch.setattr(bot_module, "GUILD_ID_RAW", "")
+
+    async def fake_sync(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(bot.tree, "sync", fake_sync)
+
+    asyncio.run(bot.setup_hook())
+
+    assert called == ["status", "briefing"]
+
+
+def test_handle_briefing_sends_embed(monkeypatch):
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+
+    async def fake_fetch():
+        return _briefing_data_full()
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    asyncio.run(bot.handle_briefing(ctx))
+
+    assert ctx.defer_calls == 1
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title.endswith("아침 브리핑")
+    assert [field.name for field in embed.fields] == ["춘천 날씨", "미세먼지", "강원중학교 급식"]
+
+
+def test_handle_briefing_sends_error_message_when_fetch_raises(monkeypatch):
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+
+    async def broken_fetch():
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", broken_fetch)
+
+    asyncio.run(bot.handle_briefing(ctx))
+
+    assert ctx.sent[-1][0][0] == bot_module.BRIEFING_GENERIC_ERROR_MESSAGE
+
+
+def test_handle_briefing_set_sets_current_channel_and_persists(tmp_path):
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    guild = FakeGuild(4242, FakeVoiceClient())
+    channel = FakeChannel(channel_id=777)
+    ctx = FakeContext(guild, channel=channel)
+
+    asyncio.run(bot.handle_briefing_set(ctx, None))
+
+    message = ctx.sent[-1][0][0]
+    assert "07:00" in message
+    assert "설정했어요" in message
+    saved = bot_module.read_briefing_config(bot.briefing_config_path)
+    assert saved["guilds"] == {"4242": {"channel_id": 777}}
+
+    # 채널을 바꿔 다시 설정하면 새 채널로 덮어쓴다
+    other_channel = FakeChannel(channel_id=888)
+    other_ctx = FakeContext(guild, channel=other_channel)
+    asyncio.run(bot.handle_briefing_set(other_ctx, "on"))
+    saved = bot_module.read_briefing_config(bot.briefing_config_path)
+    assert saved["guilds"] == {"4242": {"channel_id": 888}}
+
+
+def test_handle_briefing_set_off_removes_guild_setting(tmp_path):
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    bot_module.write_briefing_config(
+        {
+            "guilds": {"4242": {"channel_id": 777}},
+            "last_sent": {"777": "20261222"},
+        },
+        bot.briefing_config_path,
+    )
+    guild = FakeGuild(4242, FakeVoiceClient())
+    channel = FakeChannel(channel_id=777)
+
+    ctx = FakeContext(guild, channel=channel)
+    asyncio.run(bot.handle_briefing_set(ctx, "해제"))
+
+    assert "해제" in ctx.sent[-1][0][0]
+    saved = bot_module.read_briefing_config(bot.briefing_config_path)
+    assert saved["guilds"] == {}
+    assert saved["last_sent"] == {"777": "20261222"}
+
+    # 이미 설정이 없을 때 다시 해제하면 안내만 하고 끝난다
+    again_ctx = FakeContext(guild, channel=channel)
+    asyncio.run(bot.handle_briefing_set(again_ctx, "off"))
+    assert "설정되어 있지 않아요" in again_ctx.sent[-1][0][0]
+
+
+def test_handle_briefing_set_requires_guild_and_validates_argument(tmp_path):
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+
+    dm_ctx = FakeContext(None, channel=FakeChannel())
+    asyncio.run(bot.handle_briefing_set(dm_ctx, None))
+    assert "서버" in dm_ctx.sent[-1][0][0]
+
+    guild = FakeGuild(4242, FakeVoiceClient())
+    ctx = FakeContext(guild, channel=FakeChannel())
+    asyncio.run(bot.handle_briefing_set(ctx, "이상한값"))
+    assert "알 수 없는 설정" in ctx.sent[-1][0][0]
+    assert not Path(bot.briefing_config_path).exists()
+
+
+def test_help_embed_lists_briefing_commands_without_description_or_footer():
+    ctx = FakeContext(FakeGuild(98, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["?브리핑"] == "오늘의 춘천 날씨·미세먼지·강원중 급식 보기 (아침브리핑, 급식, 날씨)"
+    assert fields["?브리핑설정 [해제]"] == (
+        "이 채널을 매일 07:00 자동 브리핑 채널로 설정 (브리핑채널)"
+    )
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert all(name.startswith("?") for name in fields)
+
+
+def test_readme_env_and_gitignore_document_briefing_feature():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "/브리핑" in readme
+    assert "?브리핑" in readme
+    assert "?아침브리핑" in readme
+    assert "?급식" in readme
+    assert "?날씨" in readme
+    assert "?브리핑설정" in readme
+    assert "?브리핑채널" in readme
+    assert "07:00" in readme
+    assert ".briefing_config.json" in readme
+    assert "BRIEFING_CHANNEL_ID" in readme
+
+    gitignore_lines = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".briefing_config.json" in gitignore_lines
+
+    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+    for key in (
+        "BRIEFING_CHANNEL_ID",
+        "BRIEFING_HOUR",
+        "BRIEFING_MINUTE",
+        "WEATHER_CITY_NAME",
+        "NEIS_OFFICE_CODE",
+        "NEIS_SCHOOL_CODE",
+    ):
+        assert key in env_example
