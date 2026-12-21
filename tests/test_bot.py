@@ -1,0 +1,687 @@
+import asyncio
+import os
+import shlex
+import sys
+import tempfile
+from pathlib import Path
+
+import discord
+import pytest
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import bot as bot_module  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# 테스트용 가짜 객체
+# ---------------------------------------------------------------------------
+class FakeUser:
+    def __init__(self, name: str = "tester") -> None:
+        self.id = 1
+        self.display_name = name
+
+
+class FakeVoiceClient:
+    def __init__(self) -> None:
+        self.connected = True
+        self.playing = False
+        self.paused = False
+        self.channel = None
+        self.played = []
+        self.stop_calls = 0
+        self.disconnect_calls = 0
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    def is_playing(self) -> bool:
+        return self.playing
+
+    def is_paused(self) -> bool:
+        return self.paused
+
+    def play(self, source, after=None) -> None:
+        self.played.append({"source": source, "after": after})
+        self.playing = True
+        self.paused = False
+
+    def stop(self) -> None:
+        self.stop_calls += 1
+        self.playing = False
+        self.paused = False
+
+    def pause(self) -> None:
+        self.playing = False
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
+        self.playing = True
+
+    async def disconnect(self, force: bool = False) -> None:
+        self.disconnect_calls += 1
+        self.connected = False
+
+
+class FakeGuild:
+    def __init__(self, guild_id: int, vc: FakeVoiceClient) -> None:
+        self.id = guild_id
+        self.voice_client = vc
+
+
+class FakeContext:
+    def __init__(self, guild: FakeGuild) -> None:
+        self.guild = guild
+        self.author = FakeUser()
+        self.channel = None
+        self.sent = []
+
+    async def send(self, *args, **kwargs) -> None:
+        self.sent.append((args, kwargs))
+
+
+class FakeFFmpegPCMAudio:
+    def __init__(
+        self,
+        source,
+        *,
+        executable: str = "ffmpeg",
+        pipe: bool = False,
+        stderr=None,
+        before_options=None,
+        options=None,
+    ) -> None:
+        self.source = source
+        self.before_options = before_options
+        self.options = options
+
+
+def make_track(**overrides) -> bot_module.Track:
+    data = dict(
+        title="테스트 곡",
+        stream_url="https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251",
+        webpage_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        duration=213.0,
+        requester=FakeUser(),
+        uploader="테스트 채널",
+        thumbnail="https://i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg",
+        is_live=False,
+        http_headers={
+            "User-Agent": "Mozilla/5.0 test agent",
+            "Accept": "*/*",
+            "Accept-Language": "ko-KR,ko;q=0.9",
+        },
+    )
+    data.update(overrides)
+    return bot_module.Track(**data)
+
+
+def make_temp_audio(prefix_dir: Path | None = None, name: str = "audio.webm") -> Path:
+    base = prefix_dir or Path(tempfile.mkdtemp(prefix=bot_module.TEMP_AUDIO_PREFIX))
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / name
+    path.write_bytes(b"fake-audio-bytes")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# YTDL_OPTIONS
+# ---------------------------------------------------------------------------
+def test_ytdl_options_force_ipv4_and_avoid_visionos_only():
+    assert bot_module.YTDL_OPTIONS["source_address"] == "0.0.0.0"
+    assert bot_module.YTDL_OPTIONS["skip_download"] is True
+
+    clients = bot_module.YTDL_OPTIONS["extractor_args"]["youtube"]["player_client"]
+    assert isinstance(clients, list)
+    assert len(clients) >= 3
+    lowered = {client.lower() for client in clients}
+    assert "visionos" not in lowered
+    assert {"web_safari", "tv", "android"}.issubset(lowered)
+
+
+# ---------------------------------------------------------------------------
+# http_headers 포맷팅
+# ---------------------------------------------------------------------------
+def test_format_ffmpeg_headers_builds_user_agent_and_headers_options():
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15",
+        "Accept": "*/*",
+        "Accept-Language": "ko-KR,ko;q=0.9",
+        "X-Test": "it's a 'quoted' value; $HOME; rm -rf /",
+    }
+
+    option = bot_module.build_ffmpeg_before_options(headers)
+    argv = shlex.split(option)
+    base = shlex.split(bot_module.FFMPEG_BEFORE_OPTIONS)
+
+    assert argv[: len(base)] == base
+    assert argv.count("-user_agent") == 1
+    assert argv[argv.index("-user_agent") + 1] == headers["User-Agent"]
+    assert argv.count("-headers") == 1
+
+    header_blob = argv[argv.index("-headers") + 1]
+    assert header_blob == (
+        "Accept: */*\r\n"
+        "Accept-Language: ko-KR,ko;q=0.9\r\n"
+        "X-Test: it's a 'quoted' value; $HOME; rm -rf /\r\n"
+    )
+    assert "User-Agent" not in header_blob
+    assert len(argv) == len(base) + 4
+
+
+def test_format_ffmpeg_headers_sanitizes_newlines_and_skips_invalid_values():
+    headers = {
+        "User-Agent": "UA\r\nInjected: bad",
+        "Accept": "text/html\nX-Evil: yes",
+        "Bad\r\nName": "value",
+        "Empty": "",
+        "X-Ok": "fine",
+    }
+
+    blob = shlex.split(bot_module.format_ffmpeg_headers(headers))
+    ua = blob[blob.index("-user_agent") + 1]
+    raw_headers = blob[blob.index("-headers") + 1]
+
+    assert "\r" not in ua and "\n" not in ua
+    assert ua == "UA Injected: bad"
+    assert raw_headers == (
+        "Accept: text/html X-Evil: yes\r\n"
+        "X-Ok: fine\r\n"
+    )
+    assert "Bad" not in raw_headers
+
+
+def test_build_ffmpeg_before_options_without_headers():
+    assert bot_module.build_ffmpeg_before_options(None) == bot_module.FFMPEG_BEFORE_OPTIONS
+    assert bot_module.build_ffmpeg_before_options({}) == bot_module.FFMPEG_BEFORE_OPTIONS
+
+
+def test_build_ffmpeg_before_options_local_omits_network_options(tmp_path):
+    local_file = str(tmp_path / "audio.webm")
+    option = bot_module.build_ffmpeg_before_options(
+        {"User-Agent": "should-not-be-used", "Accept": "*/*"}, local_path=local_file
+    )
+
+    assert option == bot_module.FFMPEG_LOCAL_BEFORE_OPTIONS
+    assert "-reconnect" not in option
+    assert "-user_agent" not in option
+    assert "-headers" not in option
+    assert shlex.split(option) == ["-nostdin"]
+
+
+# ---------------------------------------------------------------------------
+# 포맷 선택 / Track 생성
+# ---------------------------------------------------------------------------
+def test_track_from_info_prefers_non_visionos_audio_and_keeps_headers():
+    info = {
+        "title": "Rick Astley - Never Gonna Give You Up",
+        "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "duration": 213,
+        "http_headers": {"User-Agent": "TOP-LEVEL-UA"},
+        "url": "https://rr1.googlevideo.com/videoplayback?c=VISIONOS&itag=251",
+        "formats": [
+            {
+                "format_id": "sb0",
+                "url": "https://i.ytimg.com/sb/storyboard.jpg",
+                "acodec": "none",
+                "vcodec": "none",
+            },
+            {
+                "format_id": "251-visionos",
+                "url": "https://rr1.googlevideo.com/videoplayback?c=VISIONOS&itag=251",
+                "acodec": "opus",
+                "vcodec": "none",
+                "http_headers": {"User-Agent": "VISIONOS-UA"},
+            },
+            {
+                "format_id": "251-web",
+                "url": "https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251",
+                "acodec": "opus",
+                "vcodec": "none",
+                "http_headers": {
+                    "User-Agent": "WEB-SAFARI-UA",
+                    "Accept-Language": "ko-KR,ko;q=0.9",
+                },
+            },
+            {
+                "format_id": "18",
+                "url": "https://rr1.googlevideo.com/videoplayback?c=ANDROID&itag=18",
+                "acodec": "mp4a.40.2",
+                "vcodec": "avc1.42001E",
+                "http_headers": {"User-Agent": "ANDROID-UA"},
+            },
+        ],
+    }
+
+    track = bot_module.MusicBot._track_from_info(info, FakeUser())
+
+    assert track is not None
+    assert "c=WEB_SAFARI" in track.stream_url
+    assert track.http_headers == {
+        "User-Agent": "WEB-SAFARI-UA",
+        "Accept-Language": "ko-KR,ko;q=0.9",
+    }
+    assert track.local_path is None
+    assert track.retried_download is False
+    assert track.webpage_url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+
+def test_track_from_info_uses_muxed_android_format_when_audio_only_is_visionos_only():
+    info = {
+        "title": "muxed only",
+        "webpage_url": "https://www.youtube.com/watch?v=abc",
+        "url": "https://rr1.googlevideo.com/videoplayback?c=VISIONOS&itag=251",
+        "formats": [
+            {
+                "format_id": "251-visionos",
+                "url": "https://rr1.googlevideo.com/videoplayback?c=VISIONOS&itag=251",
+                "acodec": "opus",
+                "vcodec": "none",
+                "http_headers": {"User-Agent": "VISIONOS-UA"},
+            },
+            {
+                "format_id": "18",
+                "url": "https://rr1.googlevideo.com/videoplayback?c=ANDROID&itag=18",
+                "acodec": "mp4a.40.2",
+                "vcodec": "avc1.42001E",
+                "http_headers": {"User-Agent": "ANDROID-UA"},
+            },
+        ],
+    }
+
+    track = bot_module.MusicBot._track_from_info(info, FakeUser())
+
+    assert track is not None
+    assert "c=ANDROID" in track.stream_url
+    assert track.http_headers == {"User-Agent": "ANDROID-UA"}
+
+
+def test_track_from_info_uses_info_url_and_headers_without_formats():
+    info = {
+        "title": "direct",
+        "webpage_url": "https://www.youtube.com/watch?v=abc",
+        "url": "https://rr1.googlevideo.com/videoplayback?c=TVHTML5&itag=251",
+        "http_headers": {"User-Agent": "TV-UA", "Accept": "*/*"},
+    }
+
+    track = bot_module.MusicBot._track_from_info(info, FakeUser())
+
+    assert track is not None
+    assert "c=TVHTML5" in track.stream_url
+    assert track.http_headers == {"User-Agent": "TV-UA", "Accept": "*/*"}
+
+
+def test_track_from_info_rejects_upcoming_live():
+    info = {"live_status": "is_upcoming", "url": "https://example/stream"}
+    assert bot_module.MusicBot._track_from_info(info, FakeUser()) is None
+
+
+# ---------------------------------------------------------------------------
+# advance(): 로컬 폴백 / 정리
+# ---------------------------------------------------------------------------
+def test_advance_retries_with_local_fallback_on_stream_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}test"
+    local_file = make_temp_audio(temp_dir, "audio.webm")
+    next_track = make_track(
+        title="다음 곡",
+        stream_url="https://rr1.googlevideo.com/videoplayback?c=ANDROID&itag=18",
+        webpage_url="https://www.youtube.com/watch?v=next",
+    )
+    streaming_track = make_track(title="실패한 곡")
+
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(10, vc)
+    state = bot.get_state(10)
+    state.current = streaming_track
+    state.token = 7
+    state.queue.append(next_track)
+
+    download_calls = []
+
+    def fake_download(track):
+        download_calls.append(track)
+        return str(local_file)
+
+    monkeypatch.setattr(bot, "_download_track_sync", fake_download)
+
+    async def scenario():
+        await bot.advance(
+            guild,
+            state,
+            finished_token=7,
+            error=discord.FFmpegProcessError("FFmpeg exited with code 8"),
+        )
+
+        assert download_calls == [streaming_track]
+        assert len(vc.played) == 1
+
+        played = vc.played[0]["source"]
+        current = state.current
+        assert current is not None
+        assert current.local_path == str(local_file)
+        assert current.retried_download is True
+        assert current.title == streaming_track.title
+        assert current.http_headers == streaming_track.http_headers
+        assert played.source == str(local_file)
+        assert played.before_options == bot_module.FFMPEG_LOCAL_BEFORE_OPTIONS
+        assert "-reconnect" not in played.before_options
+        assert "-headers" not in played.before_options
+        assert played.options == bot_module.FFMPEG_OPTIONS
+        assert local_file.exists()
+        assert str(local_file) in bot._temp_files
+        # 폴백 트랙이 먼저 소비되고 다음 곡은 대기열에 남아 있다
+        assert list(state.queue) == [next_track]
+
+        # 로컬 재생이 정상 종료되면 임시 파일이 삭제되고 다음 곡이 스트리밍된다
+        vc.playing = False
+        await bot.advance(guild, state, finished_token=state.token, error=None)
+
+        assert not local_file.exists()
+        assert str(local_file) not in bot._temp_files
+        assert state.current is next_track
+        assert len(vc.played) == 2
+        next_source = vc.played[1]["source"]
+        assert next_source.source == next_track.stream_url
+        assert "-user_agent" in next_source.before_options
+        assert "-headers" in next_source.before_options
+        assert shlex.split(next_source.before_options)[0] == "-nostdin"
+        assert "c=ANDROID" in next_source.source
+
+    asyncio.run(scenario())
+
+
+def test_advance_does_not_download_twice_for_retried_track(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}test"
+    local_file = make_temp_audio(temp_dir, "audio.webm")
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(11, vc)
+    state = bot.get_state(11)
+    state.current = make_track(
+        title="이미 한 번 내려받은 곡",
+        local_path=str(local_file),
+        retried_download=True,
+    )
+    state.token = 3
+    bot._register_temp_file(str(local_file))
+
+    called = []
+    monkeypatch.setattr(bot, "_download_track_sync", lambda track: called.append(track) or str(local_file))
+
+    async def scenario():
+        vc.playing = False
+        await bot.advance(
+            guild,
+            state,
+            finished_token=3,
+            error=discord.FFmpegProcessError("FFmpeg exited with code 8"),
+        )
+
+    asyncio.run(scenario())
+
+    assert called == []
+    assert not local_file.exists()
+    assert state.current is None
+    assert vc.played == []
+    assert str(local_file) not in bot._temp_files
+
+
+def test_advance_moves_on_when_fallback_download_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+
+    next_track = make_track(
+        title="다음 곡",
+        webpage_url="https://www.youtube.com/watch?v=next",
+    )
+    streaming_track = make_track(title="실패한 곡")
+
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(12, vc)
+    state = bot.get_state(12)
+    state.current = streaming_track
+    state.token = 5
+    state.queue.append(next_track)
+
+    called = []
+    monkeypatch.setattr(bot, "_download_track_sync", lambda track: called.append(track) or None)
+
+    async def scenario():
+        await bot.advance(
+            guild,
+            state,
+            finished_token=5,
+            error=discord.FFmpegProcessError("FFmpeg exited with code 8"),
+        )
+
+    asyncio.run(scenario())
+
+    assert called == [streaming_track]
+    assert state.current is next_track
+    assert len(vc.played) == 1
+    assert vc.played[0]["source"].source == next_track.stream_url
+    assert state.queue == bot_module.deque()
+    assert bot._temp_files == set()
+
+
+def test_advance_cleans_local_file_on_skip(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}test"
+    local_file = make_temp_audio(temp_dir, "audio.webm")
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(13, vc)
+    state = bot.get_state(13)
+    state.current = make_track(
+        title="건너뛸 곡",
+        local_path=str(local_file),
+        retried_download=True,
+    )
+    state.token = 9
+    state.skip_requested = True
+    bot._register_temp_file(str(local_file))
+
+    async def scenario():
+        await bot.advance(guild, state, finished_token=9, error=None)
+
+    asyncio.run(scenario())
+
+    assert not local_file.exists()
+    assert state.current is None
+    assert str(local_file) not in bot._temp_files
+
+
+def test_advance_keeps_local_file_when_repeat_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}test"
+    local_file = make_temp_audio(temp_dir, "audio.webm")
+    next_file = make_temp_audio(temp_dir, "audio2.webm")
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(14, vc)
+    state = bot.get_state(14)
+    current = make_track(
+        title="반복할 곡",
+        local_path=str(local_file),
+        retried_download=True,
+    )
+    next_track = make_track(
+        title="다음 곡",
+        local_path=str(next_file),
+        retried_download=True,
+    )
+    state.current = current
+    state.token = 4
+    state.repeat = bot_module.RepeatMode.ONE
+    state.queue.append(next_track)
+    bot._register_temp_file(str(local_file))
+    bot._register_temp_file(str(next_file))
+
+    async def scenario():
+        vc.playing = False
+        await bot.advance(guild, state, finished_token=4, error=None)
+
+    asyncio.run(scenario())
+
+    # 한 곡 반복 중에는 파일을 지우지 않고 다시 재생 대기열 맨 앞에 넣는다
+    assert local_file.exists()
+    assert next_file.exists()
+    assert state.current is current
+    assert list(state.queue) == [next_track]
+    assert len(vc.played) == 1
+    assert vc.played[0]["source"].source == str(local_file)
+
+
+# ---------------------------------------------------------------------------
+# 정지 / 나가기 / 종료 시 정리
+# ---------------------------------------------------------------------------
+def test_handle_stop_cleans_local_files(tmp_path):
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}test"
+    current_file = make_temp_audio(temp_dir, "current.webm")
+    queued_file = make_temp_audio(temp_dir, "queued.webm")
+
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    vc.playing = True
+    guild = FakeGuild(20, vc)
+    ctx = FakeContext(guild)
+    state = bot.get_state(20)
+    state.current = make_track(local_path=str(current_file), retried_download=True)
+    state.queue.append(make_track(local_path=str(queued_file), retried_download=True))
+    state.token = 2
+    bot._register_temp_file(str(current_file))
+    bot._register_temp_file(str(queued_file))
+
+    asyncio.run(bot.handle_stop(ctx))
+
+    assert not current_file.exists()
+    assert not queued_file.exists()
+    assert state.current is None
+    assert list(state.queue) == []
+    assert bot._temp_files == set()
+    assert vc.stop_calls == 1
+    assert ctx.sent
+
+
+def test_handle_leave_cleans_local_files(tmp_path):
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}test"
+    current_file = make_temp_audio(temp_dir, "current.webm")
+    queued_file = make_temp_audio(temp_dir, "queued.webm")
+
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    vc.playing = True
+    guild = FakeGuild(21, vc)
+    ctx = FakeContext(guild)
+    state = bot.get_state(21)
+    state.current = make_track(local_path=str(current_file), retried_download=True)
+    state.queue.append(make_track(local_path=str(queued_file), retried_download=True))
+    state.token = 6
+    bot._register_temp_file(str(current_file))
+    bot._register_temp_file(str(queued_file))
+
+    asyncio.run(bot.handle_leave(ctx))
+
+    assert not current_file.exists()
+    assert not queued_file.exists()
+    assert state.current is None
+    assert list(state.queue) == []
+    assert bot._temp_files == set()
+    assert vc.disconnect_calls == 1
+    assert ctx.sent
+
+
+def test_close_cleans_registered_temp_files(tmp_path):
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}test"
+    file_a = make_temp_audio(temp_dir, "a.webm")
+    file_b = make_temp_audio(temp_dir, "b.webm")
+
+    bot = bot_module.MusicBot()
+    bot._register_temp_file(str(file_a))
+    bot._register_temp_file(str(file_b))
+
+    asyncio.run(bot.close())
+
+    assert not file_a.exists()
+    assert not file_b.exists()
+    assert not temp_dir.exists()
+    assert bot._temp_files == set()
+
+
+# ---------------------------------------------------------------------------
+# _download_track_sync
+# ---------------------------------------------------------------------------
+def test_download_track_sync_uses_ytdlp_in_tempdir(tmp_path, monkeypatch):
+    created_params = {}
+
+    class FakeYoutubeDL:
+        def __init__(self, params):
+            self.params = params
+            created_params.update(params)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def extract_info(self, url, download=False):
+            assert url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            assert download is True
+            path = self.params["outtmpl"].replace("%(ext)s", "webm")
+            Path(path).write_bytes(b"audio")
+            return {"requested_downloads": [{"filepath": path}]}
+
+        def prepare_filename(self, info):
+            raise AssertionError("filepath가 있으면 prepare_filename을 부를 필요가 없다")
+
+    monkeypatch.setattr(bot_module.yt_dlp, "YoutubeDL", FakeYoutubeDL)
+
+    bot = bot_module.MusicBot()
+    track = make_track()
+    path = bot._download_track_sync(track)
+
+    assert path is not None
+    assert Path(path).is_file()
+    assert os.path.dirname(path).startswith(tempfile.gettempdir())
+    assert os.path.basename(os.path.dirname(path)).startswith(bot_module.TEMP_AUDIO_PREFIX)
+    assert created_params["format"] == "bestaudio/best"
+    assert "skip_download" not in created_params
+    assert created_params["outtmpl"].startswith(tempfile.gettempdir())
+    assert created_params["source_address"] == "0.0.0.0"
+    assert created_params["extractor_args"] == bot_module.YTDL_OPTIONS["extractor_args"]
+    assert created_params["extractor_args"] is not bot_module.YTDL_OPTIONS["extractor_args"]
+
+    bot_module.remove_local_file(path)
+    assert not Path(path).exists()
+    assert not os.path.exists(os.path.dirname(path))
+
+
+def test_download_track_sync_returns_none_on_error(monkeypatch):
+    class FailingYoutubeDL:
+        def __init__(self, params):
+            self.params = params
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def extract_info(self, url, download=False):
+            raise bot_module.yt_dlp.utils.DownloadError("boom")
+
+    monkeypatch.setattr(bot_module.yt_dlp, "YoutubeDL", FailingYoutubeDL)
+
+    bot = bot_module.MusicBot()
+    assert bot._download_track_sync(make_track()) is None

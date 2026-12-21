@@ -6,14 +6,19 @@ Java/Lavalink 없이 한 대의 안드로이드 폰에서 RAM과 배터리를 �
 """
 
 import asyncio
+import copy
 import enum
 import logging
 import os
 import random
+import shlex
+import shutil
 import sys
+import tempfile
+import urllib.parse
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Deque, Dict, List, Optional
+from typing import Deque, Dict, Iterable, List, Optional, Set
 
 import discord
 from discord import app_commands
@@ -48,18 +53,32 @@ YTDL_OPTIONS = {
     "default_search": "ytsearch1",
     "cachedir": False,        # Termux 저장공간/권한 문제 방지
     "skip_download": True,
+    # IPv6/IPv4 불일치로 googlevideo가 403을 내는 경우를 막기 위해 IPv4로 고정
+    "source_address": "0.0.0.0",
+    # yt-dlp 기본값(JS 런타임이 없으면 VISIONOS 단독)은 ffmpeg에서 403이 잦아
+    # 쿠키를 지원하는 클라이언트를 포함해 여러 클라이언트를 함께 시도한다.
+    # (쿠키 파일이 지정되면 yt-dlp가 쿠키 미지원 클라이언트는 자동으로 건너뛴다)
+    "extractor_args": {
+        "youtube": {
+            "player_client": ["web_safari", "tv_simply", "tv", "android"],
+        }
+    },
 }
 if COOKIES_FILE:
     YTDL_OPTIONS["cookiefile"] = os.path.expanduser(COOKIES_FILE)
 
-# 끊김 방지 FFmpeg 옵션
+# 끊김 방지 FFmpeg 옵션 (스트리밍 재생용)
 FFMPEG_BEFORE_OPTIONS = (
     "-nostdin "
     "-reconnect 1 "
     "-reconnect_streamed 1 "
     "-reconnect_delay_max 5"
 )
+# 로컬 임시 파일 재생용 (네트워크 재연결 옵션 없음)
+FFMPEG_LOCAL_BEFORE_OPTIONS = "-nostdin"
 FFMPEG_OPTIONS = "-vn"
+
+TEMP_AUDIO_PREFIX = "discord-music-bot-"
 
 logger = logging.getLogger("music-bot")
 
@@ -121,6 +140,77 @@ def safe_title(text: Optional[str], limit: int = 80) -> str:
     return title
 
 
+def format_ffmpeg_headers(http_headers: Optional[Dict[str, str]]) -> str:
+    """yt-dlp의 http_headers를 ffmpeg의 -user_agent / -headers 인자로 바꾼다.
+
+    ffmpeg에는 헤더를 CRLF로 구분한 한 덩어리 문자열로 넘기고,
+    discord.py가 before_options를 shlex.split으로 나누므로 각 값을 shlex.quote로 감싼다.
+    """
+    if not http_headers:
+        return ""
+
+    user_agent: Optional[str] = None
+    header_lines: List[str] = []
+    for key, value in http_headers.items():
+        if key is None or value is None:
+            continue
+        name = str(key).strip()
+        if not name or any(ch in name for ch in "\r\n:"):
+            continue
+        # 헤더 값에 개행이 들어가 다른 헤더를 주입하지 못하도록 한 줄로 접는다.
+        val = " ".join(str(value).splitlines()).strip()
+        if not val:
+            continue
+        if name.lower() == "user-agent":
+            if user_agent is None:
+                user_agent = val
+            continue
+        header_lines.append(f"{name}: {val}")
+
+    parts: List[str] = []
+    if user_agent:
+        parts.append(f"-user_agent {shlex.quote(user_agent)}")
+    if header_lines:
+        raw_headers = "".join(f"{line}\r\n" for line in header_lines)
+        parts.append(f"-headers {shlex.quote(raw_headers)}")
+    return " ".join(parts)
+
+
+def build_ffmpeg_before_options(
+    http_headers: Optional[Dict[str, str]] = None,
+    *,
+    local_path: Optional[str] = None,
+) -> str:
+    """FFmpegPCMAudio의 before_options를 만든다.
+
+    local_path가 있으면 네트워크 옵션/헤더 없이 로컬 파일만 재생한다.
+    """
+    if local_path:
+        return FFMPEG_LOCAL_BEFORE_OPTIONS
+    header_options = format_ffmpeg_headers(http_headers)
+    if header_options:
+        return f"{FFMPEG_BEFORE_OPTIONS} {header_options}"
+    return FFMPEG_BEFORE_OPTIONS
+
+
+def remove_local_file(path: Optional[str]) -> None:
+    """로컬 폴백으로 내려받은 임시 오디오 파일과 빈 임시 폴더를 정리한다."""
+    if not path:
+        return
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        logger.warning("임시 파일을 삭제하지 못했어요: %s", path)
+    parent = os.path.dirname(path)
+    if parent and os.path.basename(parent).startswith(TEMP_AUDIO_PREFIX):
+        try:
+            if os.path.isdir(parent) and not os.listdir(parent):
+                os.rmdir(parent)
+        except OSError:
+            pass
+
+
 class MusicError(Exception):
     """사용자에게 그대로 보여 줄 수 있는 오류."""
 
@@ -175,6 +265,9 @@ class Track:
     uploader: Optional[str] = None
     thumbnail: Optional[str] = None
     is_live: bool = False
+    http_headers: Dict[str, str] = field(default_factory=dict)
+    local_path: Optional[str] = None
+    retried_download: bool = False
 
     @property
     def duration_text(self) -> str:
@@ -221,6 +314,7 @@ class MusicBot(commands.Bot):
         )
         self.states: Dict[int, GuildState] = {}
         self._extract_semaphore = asyncio.Semaphore(2)
+        self._temp_files: Set[str] = set()
 
     # ----- 시작 -----
     async def setup_hook(self) -> None:
@@ -258,6 +352,32 @@ class MusicBot(commands.Bot):
             state = GuildState(guild_id)
             self.states[guild_id] = state
         return state
+
+    # ----- 임시 오디오 파일 -----
+    def _register_temp_file(self, path: str) -> None:
+        if path:
+            self._temp_files.add(path)
+
+    def _cleanup_track(self, track: Optional[Track]) -> None:
+        if track is None or not track.local_path:
+            return
+        remove_local_file(track.local_path)
+        self._temp_files.discard(track.local_path)
+
+    def _cleanup_tracks(self, tracks: Iterable[Optional[Track]]) -> None:
+        for track in tracks:
+            self._cleanup_track(track)
+
+    def cleanup_all_temp_files(self) -> None:
+        for path in list(self._temp_files):
+            remove_local_file(path)
+        self._temp_files.clear()
+
+    async def close(self) -> None:
+        try:
+            self.cleanup_all_temp_files()
+        finally:
+            await super().close()
 
     # ----- 유튜브 검색/추출 -----
     def _extract_info_sync(self, target: str):
@@ -314,24 +434,71 @@ class MusicBot(commands.Bot):
         return [track]
 
     @staticmethod
-    def _track_from_info(info: dict, requester: discord.abc.User) -> Optional[Track]:
+    def _is_visionos_url(url: Optional[str]) -> bool:
+        """googlevideo URL의 클라이언트 표시(c=)가 VISIONOS인지 확인한다."""
+        if not url:
+            return False
+        try:
+            query = urllib.parse.urlparse(url).query
+            clients = urllib.parse.parse_qs(query).get("c", [])
+            if any(str(value).strip().upper() == "VISIONOS" for value in clients):
+                return True
+        except ValueError:
+            pass
+        return "c=visionos" in url.lower()
+
+    @staticmethod
+    def _http_headers_from(info: dict, fmt: Optional[dict] = None) -> Dict[str, str]:
+        """선택된 포맷의 http_headers를 우선 사용하고, 없으면 info의 것을 쓴다."""
+        source = None
+        if isinstance(fmt, dict) and fmt.get("http_headers"):
+            source = fmt.get("http_headers")
+        elif info.get("http_headers"):
+            source = info.get("http_headers")
+        if not source:
+            return {}
+        return {
+            str(key): str(value)
+            for key, value in dict(source).items()
+            if key is not None and value is not None
+        }
+
+    @classmethod
+    def _select_stream_format(cls, info: dict) -> Optional[dict]:
+        """포맷 목록에서 VISIONOS가 아닌 오디오 포맷을 우선 선택한다."""
+        formats = [f for f in (info.get("formats") or []) if f.get("url")]
+        if formats:
+
+            def has_audio(fmt: dict) -> bool:
+                return fmt.get("acodec") not in (None, "none")
+
+            def is_audio_only(fmt: dict) -> bool:
+                return has_audio(fmt) and fmt.get("vcodec") == "none"
+
+            groups = [
+                [f for f in formats if is_audio_only(f) and not cls._is_visionos_url(f.get("url"))],
+                [f for f in formats if has_audio(f) and not cls._is_visionos_url(f.get("url"))],
+                [f for f in formats if is_audio_only(f)],
+                [f for f in formats if has_audio(f)],
+            ]
+            for group in groups:
+                if group:
+                    return group[-1]
+        if info.get("url"):
+            return info
+        return None
+
+    @classmethod
+    def _track_from_info(cls, info: dict, requester: discord.abc.User) -> Optional[Track]:
         if not info:
             return None
         if info.get("live_status") == "is_upcoming":
             return None
 
-        stream_url = info.get("url")
-        if not stream_url:
-            formats = [f for f in (info.get("formats") or []) if f.get("url")]
-            audio_only = [
-                f
-                for f in formats
-                if f.get("acodec") not in (None, "none") and f.get("vcodec") == "none"
-            ]
-            if audio_only:
-                stream_url = audio_only[-1]["url"]
-            elif formats:
-                stream_url = formats[-1]["url"]
+        selected = cls._select_stream_format(info)
+        if selected is None:
+            return None
+        stream_url = selected.get("url")
         if not stream_url:
             return None
 
@@ -344,7 +511,85 @@ class MusicBot(commands.Bot):
             uploader=info.get("uploader") or info.get("channel"),
             thumbnail=info.get("thumbnail"),
             is_live=bool(info.get("is_live")),
+            http_headers=cls._http_headers_from(info, selected),
         )
+
+    # ----- 로컬 폴백 다운로드 -----
+    @staticmethod
+    def _build_downloaded_track(track: Track, local_path: str) -> Track:
+        return Track(
+            title=track.title,
+            stream_url=track.stream_url,
+            webpage_url=track.webpage_url,
+            duration=track.duration,
+            requester=track.requester,
+            uploader=track.uploader,
+            thumbnail=track.thumbnail,
+            is_live=track.is_live,
+            http_headers=dict(track.http_headers),
+            local_path=local_path,
+            retried_download=True,
+        )
+
+    def _download_track_sync(self, track: Track) -> Optional[str]:
+        """yt-dlp로 오디오를 임시 폴더에 내려받아 파일 경로를 돌려준다."""
+        tmp_dir = tempfile.mkdtemp(prefix=TEMP_AUDIO_PREFIX, dir=tempfile.gettempdir())
+        outtmpl = os.path.join(tmp_dir, "audio.%(ext)s")
+        options = dict(YTDL_OPTIONS)
+        options.pop("skip_download", None)
+        if "extractor_args" in options:
+            options["extractor_args"] = copy.deepcopy(options["extractor_args"])
+        options.update(
+            {
+                "format": "bestaudio/best",
+                "outtmpl": outtmpl,
+                "noprogress": True,
+            }
+        )
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(track.webpage_url, download=True)
+                path = None
+                if isinstance(info, dict):
+                    downloads = info.get("requested_downloads") or []
+                    if downloads and isinstance(downloads[0], dict):
+                        path = downloads[0].get("filepath")
+                    if not path:
+                        path = info.get("filepath")
+                    if not path:
+                        try:
+                            path = ydl.prepare_filename(info)
+                        except Exception:
+                            path = None
+            if path and os.path.isfile(path):
+                return path
+            for name in sorted(os.listdir(tmp_dir)):
+                candidate = os.path.join(tmp_dir, name)
+                if os.path.isfile(candidate):
+                    return candidate
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            logger.warning("로컬 폴백 다운로드 결과 파일이 없어요: %s", track.title)
+            return None
+        except Exception:
+            logger.exception("로컬 폴백 다운로드 실패: %s", track.title)
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return None
+
+    async def _create_fallback_track(self, track: Track) -> Optional[Track]:
+        """스트리밍 재생 실패 시 한 번만 로컬 다운로드로 재시도할 트랙을 만든다."""
+        if track.local_path is not None or track.retried_download:
+            return None
+        if not track.webpage_url:
+            return None
+        try:
+            local_path = await asyncio.to_thread(self._download_track_sync, track)
+        except Exception:
+            logger.exception("로컬 폴백 다운로드 준비 실패: %s", track.title)
+            return None
+        if not local_path:
+            return None
+        self._register_temp_file(local_path)
+        return self._build_downloaded_track(track, local_path)
 
     @staticmethod
     def _friendly_ytdlp_error(exc: Exception) -> str:
@@ -567,6 +812,7 @@ class MusicBot(commands.Bot):
         async with state.lock:
             vc = guild.voice_client
             if vc is None or not vc.is_connected():
+                self._cleanup_track(state.current)
                 state.current = None
                 state.skip_requested = False
                 return
@@ -585,25 +831,53 @@ class MusicBot(commands.Bot):
                 failed = error is not None and not skip_requested
                 if failed:
                     logger.warning("재생 오류: %r", error)
-                    await self.notify(
-                        state,
-                        f"⚠️ **{safe_title(finished.title, 50)}** 재생 중 문제가 생겨 "
-                        "다음 곡으로 넘어갔어요.",
-                    )
-                elif not skip_requested:
-                    if state.repeat == RepeatMode.ONE:
-                        state.queue.appendleft(finished)
-                    elif state.repeat == RepeatMode.ALL:
-                        state.queue.append(finished)
+                    fallback_track: Optional[Track] = None
+                    if (
+                        finished.local_path is None
+                        and not finished.retried_download
+                        and finished.webpage_url
+                    ):
+                        fallback_track = await self._create_fallback_track(finished)
+                    if fallback_track is not None:
+                        state.queue.appendleft(fallback_track)
+                        await self.notify(
+                            state,
+                            f"⚠️ **{safe_title(finished.title, 50)}** 스트리밍 재생에 실패해 "
+                            "오디오를 임시로 내려받아 다시 시도할게요.",
+                        )
+                    else:
+                        await self.notify(
+                            state,
+                            f"⚠️ **{safe_title(finished.title, 50)}** 재생 중 문제가 생겨 "
+                            "다음 곡으로 넘어갔어요.",
+                        )
+                    self._cleanup_track(finished)
+                elif skip_requested:
+                    self._cleanup_track(finished)
+                elif state.repeat == RepeatMode.ONE:
+                    state.queue.appendleft(finished)
+                elif state.repeat == RepeatMode.ALL:
+                    state.queue.append(finished)
+                else:
+                    self._cleanup_track(finished)
 
             while state.queue:
                 track = state.queue.popleft()
                 try:
-                    source = discord.FFmpegPCMAudio(
-                        track.stream_url,
-                        before_options=FFMPEG_BEFORE_OPTIONS,
-                        options=FFMPEG_OPTIONS,
-                    )
+                    if track.local_path:
+                        source = discord.FFmpegPCMAudio(
+                            track.local_path,
+                            before_options=build_ffmpeg_before_options(
+                                track.http_headers, local_path=track.local_path
+                            ),
+                            options=FFMPEG_OPTIONS,
+                        )
+                    else:
+                        source = discord.FFmpegPCMAudio(
+                            track.stream_url,
+                            before_options=build_ffmpeg_before_options(track.http_headers),
+                            options=FFMPEG_OPTIONS,
+                        )
                     state.token += 1
                     token = state.token
                     state.current = track
@@ -613,6 +887,7 @@ class MusicBot(commands.Bot):
                     )
                 except discord.opus.OpusNotLoaded:
                     logger.exception("libopus 미로드로 재생 실패")
+                    self._cleanup_track(track)
                     state.current = None
                     await self.notify(
                         state,
@@ -622,6 +897,7 @@ class MusicBot(commands.Bot):
                     return
                 except Exception as exc:
                     logger.exception("곡 재생 시작 실패: %s", track.title)
+                    self._cleanup_track(track)
                     state.current = None
                     await self.notify(
                         state,
@@ -742,6 +1018,9 @@ class MusicBot(commands.Bot):
             return
 
         async with state.lock:
+            removed = list(state.queue)
+            if state.current is not None:
+                removed.append(state.current)
             state.queue.clear()
             state.repeat = RepeatMode.OFF
             state.skip_requested = False
@@ -751,6 +1030,7 @@ class MusicBot(commands.Bot):
             else:
                 state.token += 1
                 await self.update_player_message(state)
+            self._cleanup_tracks(removed)
 
         await ctx.send("⏹️ 재생을 멈추고 대기열을 비웠어요. (봇은 채널에 그대로 있어요)")
 
@@ -766,12 +1046,16 @@ class MusicBot(commands.Bot):
             return
 
         async with state.lock:
+            removed = list(state.queue)
+            if state.current is not None:
+                removed.append(state.current)
             state.queue.clear()
             state.repeat = RepeatMode.OFF
             state.skip_requested = False
             state.current = None
             state.token += 1  # 나가면서 생기는 콜백은 무시
             await vc.disconnect(force=False)
+            self._cleanup_tracks(removed)
 
         if state.player_message is not None:
             try:
@@ -970,6 +1254,9 @@ class PlayerView(discord.ui.View):
 
         state = self.bot.get_state(guild.id)
         async with state.lock:
+            removed = list(state.queue)
+            if state.current is not None:
+                removed.append(state.current)
             state.queue.clear()
             state.repeat = RepeatMode.OFF
             state.skip_requested = False
@@ -979,6 +1266,7 @@ class PlayerView(discord.ui.View):
             else:
                 state.token += 1
                 await self.bot.update_player_message(state)
+            self.bot._cleanup_tracks(removed)
 
         await interaction.response.send_message(
             "⏹️ 재생을 멈추고 대기열을 비웠어요.", ephemeral=True
@@ -1177,6 +1465,8 @@ def main() -> None:
         sys.exit(1)
     except KeyboardInterrupt:
         print("\n👋 봇을 종료합니다.")
+    finally:
+        bot.cleanup_all_temp_files()
 
 
 if __name__ == "__main__":
