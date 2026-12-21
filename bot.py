@@ -1957,6 +1957,7 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 NEIS_OFFICE_CODE = (os.getenv("NEIS_OFFICE_CODE") or "K10").strip() or "K10"
 NEIS_SCHOOL_CODE = (os.getenv("NEIS_SCHOOL_CODE") or "7812108").strip() or "7812108"
+SCHOOL_NAME = (os.getenv("SCHOOL_NAME") or "강원중학교").strip() or "강원중학교"
 WEATHER_CITY_NAME = (os.getenv("WEATHER_CITY_NAME") or "춘천").strip() or "춘천"
 BRIEFING_HOUR = _env_int("BRIEFING_HOUR", 7, 0, 23)
 BRIEFING_MINUTE = _env_int("BRIEFING_MINUTE", 0, 0, 59)
@@ -1984,6 +1985,10 @@ BRIEFING_MEAL_ERROR_MESSAGE = "급식 정보를 불러오지 못했어요. 잠�
 BRIEFING_NEWS_ERROR_MESSAGE = "뉴스를 불러오지 못했어요."
 BRIEFING_NEWS_EMPTY_MESSAGE = "표시할 주요 뉴스가 없어요."
 BRIEFING_GENERIC_ERROR_MESSAGE = "브리핑을 불러오는 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
+
+# 급식 전용 명령 (?급식) — 급식 메뉴만 보여 준다.
+MEAL_EMPTY_MESSAGE = "오늘은 등록된 급식이 없어요. (주말·방학·휴교일)"
+MEAL_ERROR_MESSAGE = "급식 정보를 불러오지 못했어요."
 
 KOREAN_WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
 
@@ -2646,7 +2651,7 @@ def build_briefing_embed(
     if data.meal_failed:
         meal_value = BRIEFING_MEAL_ERROR_MESSAGE
     elif data.meal_menu:
-        meal_value = "\n".join(data.meal_menu)
+        meal_value = format_meal_lines(data.meal_menu)
     else:
         meal_value = BRIEFING_MEAL_EMPTY_MESSAGE
 
@@ -2668,6 +2673,153 @@ def build_briefing_embed(
     embed.add_field(name="강원중학교 급식", value=_clip_embed_value(meal_value), inline=False)
     embed.add_field(name="주요 뉴스", value=_clip_embed_value(news_value), inline=False)
     return embed
+
+
+# ---------------------------------------------------------------------------
+# 급식 (?급식 · /급식) — 강원중학교 오늘의 급식 메뉴만
+# ---------------------------------------------------------------------------
+# 중1이 좋아할 만한 급식 메뉴 키워드 (이모지 대신 ★ 표시를 붙인다)
+FAVORITE_MEAL_KEYWORDS: Tuple[str, ...] = (
+    # 고기·튀김·메인
+    "돈까스", "돈가스", "치즈까스", "치킨", "닭강정", "탕수육", "깐풍기", "유린기",
+    "제육", "불고기", "삼겹", "오겹", "갈비", "떡갈비", "함박", "스테이크",
+    "소시지", "소세지", "비엔나", "핫도그", "치즈", "샤브", "한우", "너겟", "텐더",
+    "카츠", "타코야키", "타코야끼", "규동", "덮밥", "폭립", "보쌈", "훈제오리",
+    # 면·분식·패스트푸드
+    "떡볶이", "라볶이", "짜장", "짬뽕", "우동", "볶음우동", "스파게티", "파스타",
+    "라면", "피자", "햄버거", "버거", "샌드위치", "토스트", "브리또", "만두",
+    "군만두", "물만두", "튀김", "김말이", "감자튀김", "포테이토", "웨지", "핫바",
+    "어묵바", "볶음밥", "오므라이스", "카레",
+    # 디저트·단 음료 (맛있는 우유는 포함, 흰우유 같은 일반 우유는 제외 키워드로 막는다)
+    "맛탕", "케이크", "케익", "초코", "브라우니", "쿠키", "마카롱", "와플", "크로플",
+    "도넛", "츄러스", "푸딩", "젤리", "아이스크림", "빙수", "요거트", "요구르트",
+    "에이드", "스무디", "주스", "딸기우유", "바나나우유", "커피우유", "맛우유",
+)
+FAVORITE_MEAL_EXCLUDE_KEYWORDS: Tuple[str, ...] = (
+    "김치", "깍두기", "석박지", "무침", "나물", "흰우유", "두유",
+)
+
+
+def is_favorite_meal_item(item: str) -> bool:
+    """급식 메뉴 한 줄이 중1이 좋아할 만한 메뉴인지 판단한다.
+
+    김치·깍두기·무침·나물 같은 반찬과 흰우유는 키워드가 겹쳐도(예: 보쌈김치)
+    제외한다. '밥'은 제외 목록에 넣지 않아 볶음밥·덮밥은 그대로 좋아하는 메뉴로 잡는다.
+    """
+    text = re.sub(r"\s+", "", item or "")
+    if not text:
+        return False
+    if any(word in text for word in FAVORITE_MEAL_EXCLUDE_KEYWORDS):
+        return False
+    return any(word in text for word in FAVORITE_MEAL_KEYWORDS)
+
+
+def highlight_favorite_meal_item(item: str) -> str:
+    """좋아할 만한 급식 메뉴면 ★ 표시를 붙인 굵은 글씨로 돌려준다."""
+    cleaned = (item or "").strip()
+    if not cleaned:
+        return cleaned
+    if is_favorite_meal_item(cleaned):
+        return f"★ **{cleaned}**"
+    return cleaned
+
+
+def format_meal_lines(menu: Optional[Iterable[str]]) -> str:
+    """급식 메뉴 목록을 줄바꿈 텍스트로 만든다. 좋아할 메뉴에는 ★ 표시를 붙인다.
+
+    `?급식`과 `?브리핑`의 급식 필드가 함께 쓰는 포맷터다.
+    """
+    if not menu:
+        return ""
+    return "\n".join(
+        highlight_favorite_meal_item(item)
+        for item in menu
+        if (item or "").strip()
+    )
+
+
+class MealError(Exception):
+    """사용자에게 그대로 보여 줄 수 있는 급식 조회 오류."""
+
+
+def _neis_result_code(payload: object) -> Optional[str]:
+    """NEIS 응답의 RESULT 코드(최상위 또는 head 안)를 대문자로 꺼낸다."""
+    if not isinstance(payload, dict):
+        return None
+    top_result = payload.get("RESULT")
+    if isinstance(top_result, dict) and top_result.get("CODE"):
+        return str(top_result.get("CODE")).strip().upper()
+    sections = payload.get("mealServiceDietInfo")
+    if isinstance(sections, list):
+        for section in sections:
+            head = section.get("head") if isinstance(section, dict) else None
+            if not isinstance(head, list):
+                continue
+            for item in head:
+                if not isinstance(item, dict):
+                    continue
+                result = item.get("RESULT")
+                if isinstance(result, dict) and result.get("CODE"):
+                    return str(result.get("CODE")).strip().upper()
+    return None
+
+
+async def fetch_neis_meal(
+    moment: Optional[datetime] = None, *, timeout: float = BRIEFING_TIMEOUT_SECONDS
+) -> Optional[List[str]]:
+    """오늘(KST) 강원중학교 급식 메뉴만 NEIS API에서 가져온다.
+
+    급식이 없으면(INFO-200·빈 응답) None, 요청·응답이 실패하면 MealError를 던진다.
+    """
+    ymd = to_kst(moment).strftime("%Y%m%d")
+    timeout_cfg = aiohttp.ClientTimeout(total=timeout)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout_cfg) as session:
+            status, payload = await _briefing_get_json(session, build_meal_url(ymd))
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        logger.warning("급식 조회 시간 초과: %s", exc)
+        raise MealError(MEAL_ERROR_MESSAGE) from exc
+    except aiohttp.ClientError as exc:
+        logger.warning("급식 조회 요청 실패: %s", exc)
+        raise MealError(MEAL_ERROR_MESSAGE) from exc
+    except Exception as exc:
+        logger.warning("급식 조회 중 오류: %s", exc)
+        raise MealError(MEAL_ERROR_MESSAGE) from exc
+
+    if status != 200 or payload is None:
+        logger.warning("급식 조회 실패: HTTP %s payload=%r", status, payload)
+        raise MealError(MEAL_ERROR_MESSAGE)
+
+    code = _neis_result_code(payload)
+    if code is not None and code not in ("INFO-000", "INFO-200"):
+        logger.warning("급식 조회 실패: NEIS %s", code)
+        raise MealError(MEAL_ERROR_MESSAGE)
+
+    return parse_meal_payload(payload)
+
+
+def build_meal_embed(
+    menu: Optional[List[str]],
+    moment: Optional[datetime] = None,
+    *,
+    failed: bool = False,
+) -> discord.Embed:
+    """급식 메뉴 임베드 — 이모지 없는 깔끔한 텍스트 스타일. 급식 메뉴만 담는다."""
+    kst_now = to_kst(moment)
+    weekday = KOREAN_WEEKDAYS[kst_now.weekday()]
+    title = (
+        f"{kst_now.year}년 {kst_now.month:02d}월 {kst_now.day:02d}일 "
+        f"({weekday}) {SCHOOL_NAME} 급식"
+    )
+    if failed:
+        description = MEAL_ERROR_MESSAGE
+    else:
+        description = format_meal_lines(menu) or MEAL_EMPTY_MESSAGE
+    return discord.Embed(
+        title=title,
+        description=_clip_embed_value(description, 4096),
+        color=COLOR_PLAYING,
+    )
 
 
 def read_briefing_config(path: Optional[str] = None) -> Dict[str, object]:
@@ -4624,6 +4776,21 @@ class MusicBot(commands.Bot):
             write_briefing_config(config, self.briefing_config_path)
         return sent
 
+    async def handle_meal(self, ctx: commands.Context) -> None:
+        """오늘의 급식 메뉴만 조회해 임베드로 보낸다 (?급식 / /급식)."""
+        await safe_defer(ctx)
+        moment = to_kst()
+        try:
+            menu = await fetch_neis_meal(moment)
+        except MealError:
+            await safe_send(ctx, embed=build_meal_embed(None, moment, failed=True))
+            return
+        except Exception:
+            logger.exception("급식 조회 중 예외")
+            await safe_send(ctx, embed=build_meal_embed(None, moment, failed=True))
+            return
+        await safe_send(ctx, embed=build_meal_embed(menu, moment))
+
     async def handle_briefing(self, ctx: commands.Context) -> None:
         await safe_defer(ctx)
         try:
@@ -5051,8 +5218,17 @@ async def status_command(ctx: commands.Context) -> None:
 
 
 @bot.hybrid_command(
+    name="급식",
+    aliases=["점심", "메뉴"],
+    description="강원중학교 오늘의 급식 메뉴만 확인합니다.",
+)
+async def meal_command(ctx: commands.Context) -> None:
+    await bot.handle_meal(ctx)
+
+
+@bot.hybrid_command(
     name="브리핑",
-    aliases=["아침브리핑", "급식", "날씨"],
+    aliases=["아침브리핑", "날씨"],
     description="오늘의 춘천 날씨·미세먼지·강원중학교 급식을 바로 보여줍니다. (`설정 ...`으로 자동 브리핑 설정)",
 )
 @app_commands.describe(
@@ -5121,12 +5297,17 @@ async def help_command(ctx: commands.Context) -> None:
     )
     embed.add_field(
         name=f"{BOT_PREFIX}브리핑",
-        value="오늘의 춘천 날씨·미세먼지·강원중 급식 보기 (아침브리핑, 급식, 날씨)",
+        value="오늘의 춘천 날씨·미세먼지·강원중 급식 보기 (아침브리핑, 날씨)",
         inline=True,
     )
     embed.add_field(
         name=f"{BOT_PREFIX}브리핑설정 [시간|해제]",
         value="매일 지정한 시각 자동 브리핑 (예: 6시, 7시 30분 · 브리핑채널)",
+        inline=True,
+    )
+    embed.add_field(
+        name=f"{BOT_PREFIX}급식",
+        value="강원중학교 오늘 급식만 확인 (점심, 메뉴)",
         inline=True,
     )
     embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)

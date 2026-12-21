@@ -2347,11 +2347,17 @@ def test_readme_and_env_example_document_question_mark_prefix():
 # 6) OP.GG 롤 전적 조회 (?전적)
 # ---------------------------------------------------------------------------
 def _contains_emoji(text: str) -> bool:
-    """임베드에 이모지가 들어갔는지 검사한다 (OP.GG 임베드는 이모지 없는 텍스트만 쓴다)."""
+    """임베드에 이모지가 들어갔는지 검사한다 (OP.GG·급식 임베드는 이모지 없는 텍스트만 쓴다).
+
+    급식 좋아하는 메뉴에 붙이는 별표 `★`(U+2605)는 이모지가 아닌 텍스트 기호라 허용한다.
+    """
     return any(
-        ord(ch) >= 0x1F000
-        or 0x2600 <= ord(ch) <= 0x27BF
-        or ord(ch) == 0xFE0F
+        ch != "★"
+        and (
+            ord(ch) >= 0x1F000
+            or 0x2600 <= ord(ch) <= 0x27BF
+            or ord(ch) == 0xFE0F
+        )
         for ch in (text or "")
     )
 
@@ -4706,7 +4712,6 @@ def test_parse_meal_payload_handles_info_200_and_empty_rows_as_none():
     [
         ("?브리핑", "브리핑", "브리핑"),
         ("?아침브리핑", "브리핑", "아침브리핑"),
-        ("?급식", "브리핑", "급식"),
         ("?날씨", "브리핑", "날씨"),
         ("?브리핑 설정", "브리핑", "브리핑"),
         ("?브리핑 설정 6시", "브리핑", "브리핑"),
@@ -4734,7 +4739,8 @@ def test_briefing_command_registered_as_hybrid_with_aliases(registered_bot, monk
 
     assert command is not None
     assert command.name == "브리핑"
-    assert set(command.aliases) == {"아침브리핑", "급식", "날씨"}
+    assert set(command.aliases) == {"아침브리핑", "날씨"}
+    assert "급식" not in command.aliases
     assert isinstance(command, discord.ext.commands.HybridCommand)
     assert command.app_command is not None
     params = list(command.app_command.parameters)
@@ -4753,13 +4759,13 @@ def test_briefing_command_registered_as_hybrid_with_aliases(registered_bot, monk
     monkeypatch.setattr(registered_bot, "handle_briefing", fake_handle_briefing)
     monkeypatch.setattr(registered_bot, "handle_briefing_config", fake_handle_briefing_config)
 
-    for content in ["?브리핑", "?아침브리핑", "?급식", "?날씨"]:
+    for content in ["?브리핑", "?아침브리핑", "?날씨"]:
         ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
         assert ctx.valid
         assert ctx.command.name == "브리핑"
         asyncio.run(registered_bot.invoke(ctx))
         assert briefed[-1] is ctx
-    assert len(briefed) == 4
+    assert len(briefed) == 3
     assert configured == []
 
     # `?브리핑 설정 ...` 은 `설정`을 떼고 브리핑설정 처리로 넘긴다
@@ -4775,7 +4781,7 @@ def test_briefing_command_registered_as_hybrid_with_aliases(registered_bot, monk
         asyncio.run(registered_bot.invoke(ctx))
         assert configured[-1] == expected_option
     assert len(configured) == 4
-    assert len(briefed) == 4
+    assert len(briefed) == 3
 
 
 def test_briefing_set_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
@@ -5063,7 +5069,7 @@ def test_build_briefing_embed_is_clean_without_emoji_and_has_all_fields(monkeypa
     )
     assert fields["미세먼지"] == "미세먼지(PM10) 40 (보통) · 초미세먼지(PM2.5) 34 (보통)"
     assert fields["강원중학교 급식"] == (
-        "찰보리밥\n한우샤브샤브\n물미역오이초무침\n해물볶음우동\n감귤(생과)"
+        "찰보리밥\n★ **한우샤브샤브**\n물미역오이초무침\n★ **해물볶음우동**\n감귤(생과)"
     )
     assert fields["주요 뉴스"] == (
         "1. [(속보) 춘천 아침 한파](https://news.google.com/rss/articles/news-1?oc=5)\n"
@@ -6148,13 +6154,16 @@ def test_help_embed_lists_briefing_commands_without_description_or_footer():
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
-    assert fields["?브리핑"] == "오늘의 춘천 날씨·미세먼지·강원중 급식 보기 (아침브리핑, 급식, 날씨)"
+    assert fields["?브리핑"] == "오늘의 춘천 날씨·미세먼지·강원중 급식 보기 (아침브리핑, 날씨)"
     assert fields["?브리핑설정 [시간|해제]"] == (
         "매일 지정한 시각 자동 브리핑 (예: 6시, 7시 30분 · 브리핑채널)"
     )
+    assert fields["?급식"] == "강원중학교 오늘 급식만 확인 (점심, 메뉴)"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     assert all(name.startswith("?") for name in fields)
+    assert not _contains_emoji(fields["?급식"])
+    assert not _contains_emoji(fields["?브리핑"])
 
 
 def test_readme_env_and_gitignore_document_briefing_feature():
@@ -6187,3 +6196,357 @@ def test_readme_env_and_gitignore_document_briefing_feature():
         "NEIS_SCHOOL_CODE",
     ):
         assert key in env_example
+
+
+# ---------------------------------------------------------------------------
+# 10) 급식 전용 명령 (?급식 / /급식) — 강원중학교 오늘 급식만
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "content,expected_with",
+    [
+        ("?급식", "급식"),
+        ("?점심", "점심"),
+        ("?메뉴", "메뉴"),
+    ],
+)
+def test_meal_prefix_commands_are_recognized(registered_bot, content, expected_with):
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+
+    assert ctx.valid
+    assert ctx.command.name == "급식"
+    assert ctx.invoked_with == expected_with
+
+
+def test_meal_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("급식")
+
+    assert command is not None
+    assert command.name == "급식"
+    assert set(command.aliases) == {"점심", "메뉴"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert command.app_command.name == "급식"
+    assert list(command.app_command.parameters) == []
+    # 슬래시 명령 `/급식`으로도 등록된다
+    assert registered_bot.tree.get_command("급식") is not None
+
+    # 브리핑 별칭에서는 급식이 빠졌다
+    briefing = registered_bot.get_command("브리핑")
+    assert briefing is not None
+    assert "급식" not in briefing.aliases
+
+    called = []
+
+    async def fake_handle_meal(context):
+        called.append(context)
+
+    monkeypatch.setattr(registered_bot, "handle_meal", fake_handle_meal)
+
+    for content in ["?급식", "?점심", "?메뉴"]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "급식"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert called[-1] is ctx
+    assert len(called) == 3
+
+
+def test_fetch_neis_meal_returns_today_lunch_menu_from_neis(monkeypatch):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    meal_url = bot_module.build_meal_url("20261222")
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {meal_url: (200, json.dumps(_briefing_meal_payload(), ensure_ascii=False))},
+    )
+
+    menu = asyncio.run(bot_module.fetch_neis_meal(moment))
+
+    assert menu == [
+        "찰보리밥",
+        "한우샤브샤브",
+        "물미역오이초무침",
+        "해물볶음우동",
+        "감귤(생과)",
+    ]
+    # NEIS 급식 API만 호출한다 (날씨·미세먼지·뉴스 요청 없음)
+    assert sessions[0].requested_urls == [meal_url]
+    assert sessions[0].closed is True
+
+
+def test_fetch_neis_meal_uses_kst_date_for_utc_and_naive_times(monkeypatch):
+    # 2026-12-21 22:30 UTC == 2026-12-22 07:30 KST
+    meal_url = bot_module.build_meal_url("20261222")
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {meal_url: (200, json.dumps(_briefing_meal_payload(), ensure_ascii=False))},
+    )
+
+    menu = asyncio.run(
+        bot_module.fetch_neis_meal(datetime(2026, 12, 21, 22, 30, tzinfo=timezone.utc))
+    )
+
+    assert menu is not None
+    assert sessions[0].requested_urls == [meal_url]
+    assert "MLSV_YMD=20261222" in sessions[0].requested_urls[0]
+
+
+def test_fetch_neis_meal_returns_none_when_no_meal_registered(monkeypatch):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    meal_url = bot_module.build_meal_url("20261222")
+    payload = {"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}}
+    _patch_fake_session(
+        monkeypatch, {meal_url: (200, json.dumps(payload, ensure_ascii=False))}
+    )
+
+    assert asyncio.run(bot_module.fetch_neis_meal(moment)) is None
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        (500, "server error"),
+        aiohttp.ClientError("down"),
+        (200, "not json"),
+        (200, json.dumps({"RESULT": {"CODE": "ERROR-600", "MESSAGE": "오류"}})),
+    ],
+)
+def test_fetch_neis_meal_raises_meal_error_on_request_failure(monkeypatch, response):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    meal_url = bot_module.build_meal_url("20261222")
+    _patch_fake_session(monkeypatch, {meal_url: response})
+
+    with pytest.raises(bot_module.MealError) as excinfo:
+        asyncio.run(bot_module.fetch_neis_meal(moment))
+
+    assert str(excinfo.value) == "급식 정보를 불러오지 못했어요."
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "돈까스",
+        "해물볶음우동",
+        "고구마맛탕",
+        "한우샤브샤브",
+        "치킨",
+        "떡볶이",
+        "치즈돈까스",
+        "닭강정",
+        "떡갈비",
+        "소시지",
+        "스파게티",
+        "피자",
+        "라면",
+        "브라우니",
+        "아이스크림",
+        "딸기우유",
+        "초코우유",
+        "볶음밥",
+        "카레라이스",
+    ],
+)
+def test_highlight_favorite_meal_item_marks_tasty_items_with_star(item):
+    assert bot_module.highlight_favorite_meal_item(item) == f"★ **{item}**"
+    assert bot_module.is_favorite_meal_item(item) is True
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "보쌈김치",
+        "배추김치",
+        "흰우유",
+        "우유",
+        "두유",
+        "찰보리밥",
+        "잡곡밥",
+        "물미역오이초무침",
+        "시금치나물",
+        "미역국",
+        "된장국",
+        "깍두기",
+    ],
+)
+def test_highlight_favorite_meal_item_leaves_plain_items_unmarked(item):
+    assert bot_module.highlight_favorite_meal_item(item) == item
+    assert bot_module.is_favorite_meal_item(item) is False
+
+
+def test_format_meal_lines_joins_and_highlights_favorite_items():
+    menu = [
+        "찰보리밥",
+        "돈까스",
+        "해물볶음우동",
+        "고구마맛탕",
+        "한우샤브샤브",
+        "치킨",
+        "떡볶이",
+    ]
+
+    assert bot_module.format_meal_lines(menu) == (
+        "찰보리밥\n"
+        "★ **돈까스**\n"
+        "★ **해물볶음우동**\n"
+        "★ **고구마맛탕**\n"
+        "★ **한우샤브샤브**\n"
+        "★ **치킨**\n"
+        "★ **떡볶이**"
+    )
+    assert bot_module.format_meal_lines([]) == ""
+    assert bot_module.format_meal_lines(None) == ""
+
+
+def test_build_meal_embed_is_clean_no_emoji_and_only_has_meal(monkeypatch):
+    monkeypatch.setattr(bot_module, "SCHOOL_NAME", "강원중학교")
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    menu = bot_module.parse_meal_payload(_briefing_meal_payload())
+
+    embed = bot_module.build_meal_embed(menu, moment)
+
+    assert embed.title == "2026년 12월 22일 (화요일) 강원중학교 급식"
+    assert embed.description == (
+        "찰보리밥\n"
+        "★ **한우샤브샤브**\n"
+        "물미역오이초무침\n"
+        "★ **해물볶음우동**\n"
+        "감귤(생과)"
+    )
+    # 날씨·미세먼지·뉴스 필드 없이 급식 메뉴만 담는다
+    assert embed.fields == []
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert not _contains_emoji(f"{embed.title}\n{embed.description}")
+    assert "★ **" in embed.description
+
+
+def test_build_meal_embed_shows_no_meal_message_for_info_200():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    menu = bot_module.parse_meal_payload(
+        {"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}}
+    )
+
+    embed = bot_module.build_meal_embed(menu, moment)
+
+    assert embed.title == "2026년 12월 22일 (화요일) 강원중학교 급식"
+    assert embed.description == "오늘은 등록된 급식이 없어요. (주말·방학·휴교일)"
+    assert embed.fields == []
+
+
+def test_build_meal_embed_shows_error_message_on_failure():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+
+    embed = bot_module.build_meal_embed(None, moment, failed=True)
+
+    assert embed.title == "2026년 12월 22일 (화요일) 강원중학교 급식"
+    assert embed.description == "급식 정보를 불러오지 못했어요."
+    assert embed.fields == []
+
+
+def test_build_meal_embed_uses_school_name_and_kst_date(monkeypatch):
+    monkeypatch.setattr(bot_module, "SCHOOL_NAME", "테스트중학교")
+
+    embed = bot_module.build_meal_embed(
+        ["찰보리밥", "돈까스"],
+        datetime(2026, 12, 21, 22, 0, tzinfo=timezone.utc),
+    )
+
+    assert embed.title == "2026년 12월 22일 (화요일) 테스트중학교 급식"
+    assert embed.description == "찰보리밥\n★ **돈까스**"
+
+
+def test_handle_meal_sends_only_meal_embed(monkeypatch):
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+
+    async def fake_fetch(moment=None, **kwargs):
+        return ["찰보리밥", "돈까스", "해물볶음우동"]
+
+    monkeypatch.setattr(bot_module, "fetch_neis_meal", fake_fetch)
+
+    asyncio.run(bot.handle_meal(ctx))
+
+    assert ctx.defer_calls == 1
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title.endswith("강원중학교 급식")
+    assert embed.description == "찰보리밥\n★ **돈까스**\n★ **해물볶음우동**"
+    assert embed.fields == []
+    assert embed.color is not None
+
+
+def test_handle_meal_sends_no_meal_message_for_info_200(monkeypatch):
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+
+    async def fake_fetch(moment=None, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot_module, "fetch_neis_meal", fake_fetch)
+
+    asyncio.run(bot.handle_meal(ctx))
+
+    assert ctx.defer_calls == 1
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.description == "오늘은 등록된 급식이 없어요. (주말·방학·휴교일)"
+    assert embed.fields == []
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        bot_module.MealError(bot_module.MEAL_ERROR_MESSAGE),
+        RuntimeError("network down"),
+    ],
+)
+def test_handle_meal_sends_error_embed_when_fetch_fails(monkeypatch, exc):
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+
+    async def broken_fetch(moment=None, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(bot_module, "fetch_neis_meal", broken_fetch)
+
+    asyncio.run(bot.handle_meal(ctx))
+
+    assert ctx.defer_calls == 1
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title.endswith("강원중학교 급식")
+    assert embed.description == "급식 정보를 불러오지 못했어요."
+    assert embed.fields == []
+
+
+def test_briefing_meal_field_uses_shared_favorite_highlighting():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    data = _briefing_data_full()
+    data.meal_menu = ["찰보리밥", "돈까스", "보쌈김치", "고구마맛탕"]
+
+    embed = bot_module.build_briefing_embed(data, moment)
+
+    meal_field = _embed_fields(embed)["강원중학교 급식"]
+    assert meal_field == (
+        "찰보리밥\n★ **돈까스**\n보쌈김치\n★ **고구마맛탕**"
+    )
+    assert meal_field == bot_module.format_meal_lines(data.meal_menu)
+    assert not _contains_emoji(meal_field)
+
+
+def test_readme_documents_dedicated_meal_command_separately_from_briefing():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    briefing_row = next(
+        line for line in readme.splitlines() if line.startswith("| `/브리핑`")
+    )
+    meal_row = next(
+        line for line in readme.splitlines() if line.startswith("| `/급식`")
+    )
+
+    assert "`?급식`" not in briefing_row
+    assert "`?아침브리핑`" in briefing_row
+    assert "`?날씨`" in briefing_row
+    assert "`/급식`" in meal_row
+    assert "`?급식`" in meal_row
+    assert "`?점심`" in meal_row
+    assert "`?메뉴`" in meal_row
+    assert "강원중학교 오늘 급식만 확인" in meal_row
+    assert "SCHOOL_NAME" in readme
+
+    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "SCHOOL_NAME" in env_example
