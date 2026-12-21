@@ -2344,6 +2344,16 @@ def test_readme_and_env_example_document_question_mark_prefix():
 # ---------------------------------------------------------------------------
 # 6) OP.GG 롤 전적 조회 (?전적)
 # ---------------------------------------------------------------------------
+def _contains_emoji(text: str) -> bool:
+    """임베드에 이모지가 들어갔는지 검사한다 (OP.GG 임베드는 이모지 없는 텍스트만 쓴다)."""
+    return any(
+        ord(ch) >= 0x1F000
+        or 0x2600 <= ord(ch) <= 0x27BF
+        or ord(ch) == 0xFE0F
+        for ch in (text or "")
+    )
+
+
 def _opgg_push_html(*segments: str) -> str:
     """OP.GG(Next.js)처럼 self.__next_f.push([1, "..."]) 스크립트를 가진 HTML을 만든다."""
     pushes = []
@@ -2703,11 +2713,16 @@ def test_parse_opgg_page_unranked_player_uses_unranked_rank_info():
     bot = bot_module.MusicBot()
     embed = bot.build_record_embed(profile)
     fields = {field.name: field.value for field in embed.fields}
-    assert fields["🏆 솔로/듀오"] == "언랭크"
-    assert fields["👥 자유랭크"] == "언랭크"
-    assert fields["🔥 모스트 챔피언"] == "챔피언 기록이 없어요."
-    assert fields["🕹️ 최근 게임"] == "최근 게임 기록이 없어요."
+    assert fields["솔로/듀오"] == "언랭크"
+    assert fields["자유랭크"] == "언랭크"
+    assert fields["모스트 챔피언"] == "챔피언 기록이 없어요."
+    assert fields["최근 게임"] == "최근 게임 기록이 없어요."
     assert profile.url == "https://op.gg/summoners/kr/FAKER-KR%201"
+    # 섹션 사이 빈 줄(스페이서) 필드 2개
+    spacers = [field for field in embed.fields if field.name == bot_module.OPGG_EMBED_SPACER]
+    assert len(spacers) == 2
+    assert all(field.value == bot_module.OPGG_EMBED_SPACER for field in spacers)
+    assert all(field.inline is False for field in spacers)
 
 
 def test_parse_opgg_page_merges_ai_json_recent_games_and_fallbacks():
@@ -2848,23 +2863,43 @@ def test_build_record_embed_formats_all_required_sections():
     embed = bot.build_record_embed(profile)
     fields = {field.name: field for field in embed.fields}
 
-    assert embed.title == "🎮 Hide on bush#KR1 전적"
+    assert embed.title == "Hide on bush#KR1 전적"
     assert embed.url == "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
-    assert embed.description == "**Lv. 946**"
+    assert embed.description == f"**Lv. 946**\n{bot_module.OPGG_EMBED_SPACER}"
     assert embed.thumbnail.url == (
         "https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon6.jpg"
     )
     assert embed.footer.text in (None, "")
-    assert "**다이아몬드 1** · 75 LP" in fields["🏆 솔로/듀오"].value
-    assert "448승 371패 · 승률 55%" in fields["🏆 솔로/듀오"].value
-    assert fields["👥 자유랭크"].value == "언랭크"
-    champ_value = fields["🔥 모스트 챔피언"].value
-    assert "1. **Yone** · 63판 · 승률 49% · KDA 2.43" in champ_value
-    assert "2. **Aurora** · 56판 · 승률 59% · KDA 3.16" in champ_value
-    assert "3. **Ryze** · 52판 · 승률 60% · KDA 2.99" in champ_value
-    recent_value = fields["🕹️ 최근 게임"].value
-    assert "🔴 패배 · **Ryze** (MID) · 13/12/11 · KDA 2.00:1" in recent_value
-    assert "🟢 승리 · **Akali** (MID) · 8/4/11 · KDA 4.75:1" in recent_value
+    assert "**다이아몬드 1** · 75 LP" in fields["솔로/듀오"].value
+    assert "448승 371패 · 승률 55%" in fields["솔로/듀오"].value
+    assert fields["자유랭크"].value == "언랭크"
+    champ_value = fields["모스트 챔피언"].value
+    assert "1. **요네** · 63판 · 승률 49% · KDA 2.43" in champ_value
+    assert "2. **오로라** · 56판 · 승률 59% · KDA 3.16" in champ_value
+    assert "3. **라이즈** · 52판 · 승률 60% · KDA 2.99" in champ_value
+    assert "\n\n" in champ_value  # 항목 사이 빈 줄 간격
+    recent_value = fields["최근 게임"].value
+    assert "**패배** · **라이즈** (미드) · 13/12/11 · KDA 2.00:1 · 솔로랭크" in recent_value
+    assert "**승리** · **아칼리** (미드) · 8/4/11 · KDA 4.75:1 · 솔로랭크" in recent_value
+    assert "\n\n" in recent_value  # 게임 사이 빈 줄 간격
+    # 필드 순서와 여백: 랭크 2개(한 줄) → 스페이서 → 모스트 → 스페이서 → 최근 게임
+    assert [field.name for field in embed.fields] == [
+        "솔로/듀오",
+        "자유랭크",
+        bot_module.OPGG_EMBED_SPACER,
+        "모스트 챔피언",
+        bot_module.OPGG_EMBED_SPACER,
+        "최근 게임",
+    ]
+    assert embed.fields[0].inline is True and embed.fields[1].inline is True
+    assert embed.fields[2].inline is False
+    # 임베드 어디에도 이모지가 없어야 한다
+    all_text = "\n".join(
+        [embed.title, embed.description, embed.footer.text or ""]
+        + [field.name for field in embed.fields]
+        + [field.value for field in embed.fields]
+    )
+    assert not _contains_emoji(all_text)
 
 
 def test_build_record_embed_handles_missing_level_icon_and_caps_long_values():
@@ -2888,13 +2923,15 @@ def test_build_record_embed_handles_missing_level_icon_and_caps_long_values():
     embed = bot.build_record_embed(profile)
     fields = {field.name: field.value for field in embed.fields}
 
-    assert embed.description == "**Lv. 정보 없음**"
+    assert embed.description == f"**Lv. 정보 없음**\n{bot_module.OPGG_EMBED_SPACER}"
     assert embed.thumbnail.url in (None, "")
-    assert fields["🏆 솔로/듀오"] == "언랭크"
-    assert fields["👥 자유랭크"] == "언랭크"
-    # KDA 문자열이 비어 있으면 K/D/A로 계산한다
-    assert "KDA 2.00:1" in fields["🕹️ 최근 게임"]  # (1+3)/2
-    assert "KDA 2.50:1" in fields["🕹️ 최근 게임"]  # (3+2)/2
+    assert fields["솔로/듀오"] == "언랭크"
+    assert fields["자유랭크"] == "언랭크"
+    # KDA 문자열이 비어 있으면 K/D/A로 계산한다 (챔피언 이름도 한국어)
+    assert "**아칼리**" in fields["최근 게임"]
+    assert "**요네**" in fields["최근 게임"]
+    assert "KDA 2.00:1" in fields["최근 게임"]  # (1+3)/2
+    assert "KDA 2.50:1" in fields["최근 게임"]  # (3+2)/2
     assert all(len(value) <= 1024 for value in fields.values())
 
 
@@ -2922,7 +2959,7 @@ def test_handle_record_fetches_and_sends_embed(monkeypatch):
     assert len(calls) == 1
     assert calls[0].name == "Hide on bush" and calls[0].tag == "KR1"
     args, kwargs = ctx.sent[-1]
-    assert kwargs["embed"].title == "🎮 Hide on bush#KR1 전적"
+    assert kwargs["embed"].title == "Hide on bush#KR1 전적"
 
 
 def test_handle_record_rejects_empty_query_without_fetching(monkeypatch):
@@ -3039,6 +3076,7 @@ def _patch_fake_session(monkeypatch, responses):
 
 
 def test_fetch_opgg_summoner_returns_profile_and_sends_browser_headers(monkeypatch):
+    monkeypatch.setattr(bot_module, "_DDRAGON_CHAMPION_LOAD_ATTEMPTED", True)
     html = _mock_opgg_profile_html()
     page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
     ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
@@ -3149,6 +3187,290 @@ def test_fetch_opgg_summoner_detects_not_found_marker_in_200_page(monkeypatch):
 
     assert excinfo.value.not_found is True
     assert str(excinfo.value) == bot_module.OPGG_NOT_FOUND_MESSAGE
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("Kai'Sa", "카이사"),
+        ("Kaisa", "카이사"),
+        ("Yone", "요네"),
+        ("Ezreal", "이즈리얼"),
+        ("MonkeyKing", "오공"),
+        ("Wukong", "오공"),
+        ("Jarvan IV", "자르반 4세"),
+        ("JarvanIV", "자르반 4세"),
+        ("Nunu & Willump", "누누와 윌럼프"),
+        ("Nunu", "누누와 윌럼프"),
+        ("Renata Glasc", "레나타 글라스크"),
+        ("Renata", "레나타 글라스크"),
+        ("Dr. Mundo", "문도 박사"),
+        ("K'Sante", "크산테"),
+        ("Aurora", "오로라"),
+        ("Ryze", "라이즈"),
+        ("Akali", "아칼리"),
+        ("Syndra", "신드라"),
+        ("Renekton", "레넥톤"),
+        ("Orianna", "오리아나"),
+        ("Vel'Koz", "벨코즈"),
+        ("Cho'Gath", "초가스"),
+    ],
+)
+def test_translate_champion_name_uses_builtin_korean_mapping(raw, expected):
+    assert bot_module.translate_champion_name(raw) == expected
+
+
+def test_builtin_champion_mapping_covers_all_champions_and_unknown_stays_as_is():
+    # Data Dragon 내장 매핑(~170명)이 온전히 들어 있는지 확인
+    assert len(bot_module.OPGG_CHAMPION_KO) >= 173
+    korean_values = set(bot_module.OPGG_CHAMPION_KO.values())
+    assert len(korean_values) >= 170
+    assert all(not any("a" <= ch.lower() <= "z" for ch in name) for name in korean_values)
+    assert bot_module.translate_champion_name("BrandNewChampion") == "BrandNewChampion"
+    assert bot_module.translate_champion_name("") == ""
+    assert bot_module.translate_champion_name("  Yone  ") == "요네"
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("TOP", "탑"),
+        ("top", "탑"),
+        ("JUNGLE", "정글"),
+        ("JNG", "정글"),
+        ("MID", "미드"),
+        ("MIDDLE", "미드"),
+        ("ADC", "원딜"),
+        ("BOT", "원딜"),
+        ("BOTTOM", "원딜"),
+        ("SUPPORT", "서폿"),
+        ("SUP", "서폿"),
+        ("UTILITY", "서폿"),
+        ("NONE", ""),
+        ("", ""),
+        ("UNKNOWN_POS", "UNKNOWN_POS"),
+    ],
+)
+def test_translate_position_korean(raw, expected):
+    assert bot_module.translate_position(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("Ranked Solo/Duo", "솔로랭크"),
+        ("Ranked Solo", "솔로랭크"),
+        ("Ranked Flex", "자유랭크"),
+        ("Swiftplay", "신속 대전"),
+        ("Normal", "일반"),
+        ("Quickplay", "일반"),
+        ("ARAM", "무작위 총력전"),
+        ("ARAM Mayhem", "무작위 총력전"),
+        ("Arena", "아레나"),
+        ("Intermediate", "AI 상대 대전"),
+        ("Intro", "AI 상대 대전"),
+        ("Beginner", "AI 상대 대전"),
+        ("Co-op vs AI", "AI 상대 대전"),
+        ("URF", "우르프"),
+        ("ARURF", "우르프"),
+        ("Custom", "사용자 설정"),
+        ("Custom Game", "사용자 설정"),
+        ("", ""),
+    ],
+)
+def test_translate_queue_name_korean(raw, expected):
+    assert bot_module.translate_queue_name(raw) == expected
+
+
+def test_build_record_embed_shows_korean_queue_for_every_recent_game_and_bolds_perfect_kda():
+    bot = bot_module.MusicBot()
+    profile = bot_module.SummonerProfile(
+        name="유성매직",
+        tag="21331",
+        level=46,
+        solo_rank=bot_module.RankInfo(
+            tier="Bronze 3", lp=60, wins=12, losses=12, win_rate=50.0
+        ),
+        flex_rank=bot_module.RankInfo(),
+        champions=[
+            bot_module.ChampionStat(
+                name="Kai'Sa", games=8, wins=4, losses=4, win_rate=50.0, kda=2.15
+            ),
+            bot_module.ChampionStat(
+                name="Yone", games=5, wins=2, losses=3, win_rate=40.0, kda=0.57
+            ),
+            bot_module.ChampionStat(
+                name="Ezreal", games=3, wins=2, losses=1, win_rate=67.0, kda=4.0
+            ),
+        ],
+        recent_games=[
+            bot_module.RecentGame(
+                result="LOSE",
+                champion="Ryze",
+                position="MID",
+                kills=13,
+                deaths=12,
+                assists=11,
+                kda_text="2.00:1",
+                queue_name="Ranked Solo/Duo",
+            ),
+            bot_module.RecentGame(
+                result="WIN",
+                champion="Akali",
+                position="MID",
+                kills=8,
+                deaths=4,
+                assists=11,
+                kda_text="4.75:1",
+                queue_name="Ranked Solo/Duo",
+            ),
+            bot_module.RecentGame(
+                result="WIN",
+                champion="Kai'Sa",
+                position="ADC",
+                kills=9,
+                deaths=7,
+                assists=9,
+                kda_text="2.57:1",
+                queue_name="Swiftplay",
+            ),
+            bot_module.RecentGame(
+                result="WIN",
+                champion="Yone",
+                position="",
+                kills=9,
+                deaths=0,
+                assists=7,
+                kda_text="Perfect",
+                queue_name="Intermediate",
+            ),
+            bot_module.RecentGame(
+                result="LOSE",
+                champion="Ezreal",
+                position="BOT",
+                kills=2,
+                deaths=8,
+                assists=0,
+                kda_text="",
+                queue_name="ARAM",
+            ),
+        ],
+        url="https://op.gg/summoners/kr/%EC%9C%A0%EC%84%B1%EB%A7%A4%EC%A7%81-21331",
+    )
+
+    embed = bot.build_record_embed(profile)
+    fields = {field.name: field for field in embed.fields}
+
+    assert embed.title == "유성매직#21331 전적"
+    champ_value = fields["모스트 챔피언"].value
+    assert "1. **카이사** · 8판 · 승률 50% · KDA 2.15" in champ_value
+    assert "2. **요네** · 5판 · 승률 40% · KDA 0.57" in champ_value
+    assert "3. **이즈리얼** · 3판 · 승률 67% · KDA 4.00" in champ_value
+
+    expected_games = [
+        "**패배** · **라이즈** (미드) · 13/12/11 · KDA 2.00:1 · 솔로랭크",
+        "**승리** · **아칼리** (미드) · 8/4/11 · KDA 4.75:1 · 솔로랭크",
+        "**승리** · **카이사** (원딜) · 9/7/9 · KDA 2.57:1 · 신속 대전",
+        "**승리** · **요네** · 9/0/7 · **KDA Perfect** · AI 상대 대전",
+        "**패배** · **이즈리얼** (원딜) · 2/8/0 · KDA 0.25:1 · 무작위 총력전",
+    ]
+    recent_value = fields["최근 게임"].value
+    assert recent_value == "\n\n".join(expected_games)
+    # 솔로랭크도 생략하지 않고 5판 모두 큐 이름이 붙는다
+    assert recent_value.count("솔로랭크") == 2
+    assert len(recent_value) <= 1024
+    all_text = "\n".join(
+        [embed.title, embed.description]
+        + [field.name for field in embed.fields]
+        + [field.value for field in embed.fields]
+    )
+    assert not _contains_emoji(all_text)
+
+
+@pytest.mark.parametrize(
+    "game,expected",
+    [
+        (bot_module.RecentGame(kda_text="Perfect"), "**KDA Perfect**"),
+        (bot_module.RecentGame(kda_text="kda perfect"), "**KDA Perfect**"),
+        (bot_module.RecentGame(kills=9, deaths=0, assists=7), "**KDA Perfect**"),
+        (bot_module.RecentGame(kills=0, deaths=0, assists=0), "KDA 0.00:1"),
+        (
+            bot_module.RecentGame(kills=13, deaths=12, assists=11, kda_text="2.00:1"),
+            "KDA 2.00:1",
+        ),
+    ],
+)
+def test_format_recent_game_kda_bolds_perfect(game, expected):
+    assert bot_module.format_recent_game_kda(game) == expected
+
+
+def test_fetch_opgg_summoner_loads_ddragon_champion_ko_once(monkeypatch):
+    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
+    versions_url = bot_module.DDRAGON_VERSIONS_URL
+    champion_url = bot_module.DDRAGON_CHAMPION_URL_TEMPLATE.format(version="99.1.1")
+    ddragon_payload = {
+        "data": {
+            "Newchamp": {"id": "Newchamp", "name": "새챔피언"},
+            "Kaisa": {"id": "Kaisa", "name": "카이사"},
+        }
+    }
+    monkeypatch.setattr(bot_module, "_DDRAGON_CHAMPION_LOAD_ATTEMPTED", False)
+    monkeypatch.setattr(bot_module, "_OPGG_CHAMPION_KO_REMOTE", {})
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {
+            page_url: (200, _mock_opgg_profile_html()),
+            ai_url: (200, json.dumps(_mock_ai_data())),
+            versions_url: (200, json.dumps(["99.1.1", "99.1.0"])),
+            champion_url: (200, json.dumps(ddragon_payload)),
+        },
+    )
+
+    asyncio.run(
+        bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+    )
+    assert sessions[0].requested_urls == [page_url, ai_url, versions_url, champion_url]
+    key = bot_module._normalize_opgg_key("Newchamp")
+    assert bot_module._OPGG_CHAMPION_KO_REMOTE[key] == "새챔피언"
+    assert bot_module.translate_champion_name("Newchamp") == "새챔피언"
+    assert bot_module.translate_champion_name("Kai'Sa") == "카이사"
+
+    # 두 번째 조회부터는 Data Dragon을 다시 요청하지 않는다 (once)
+    asyncio.run(
+        bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+    )
+    assert len(sessions) == 2
+    assert sessions[1].requested_urls == [page_url, ai_url]
+
+
+def test_fetch_opgg_summoner_keeps_builtin_korean_names_when_ddragon_fails(monkeypatch):
+    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
+    versions_url = bot_module.DDRAGON_VERSIONS_URL
+    monkeypatch.setattr(bot_module, "_DDRAGON_CHAMPION_LOAD_ATTEMPTED", False)
+    monkeypatch.setattr(bot_module, "_OPGG_CHAMPION_KO_REMOTE", {})
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {
+            page_url: (200, _mock_opgg_profile_html()),
+            ai_url: (200, json.dumps(_mock_ai_data())),
+            versions_url: asyncio.TimeoutError(),
+        },
+    )
+
+    profile = asyncio.run(
+        bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+    )
+    assert versions_url in sessions[0].requested_urls
+    # Data Dragon이 실패해도 내장 매핑으로 한국어 이름이 그대로 나온다
+    assert bot_module._OPGG_CHAMPION_KO_REMOTE == {}
+    assert bot_module.translate_champion_name("Kai'Sa") == "카이사"
+    bot = bot_module.MusicBot()
+    embed = bot.build_record_embed(profile)
+    fields = {field.name: field.value for field in embed.fields}
+    assert "**요네**" in fields["모스트 챔피언"]
+    assert "**아칼리**" in fields["최근 게임"]
 
 
 def test_record_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):

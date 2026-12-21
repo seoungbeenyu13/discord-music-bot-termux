@@ -479,10 +479,270 @@ OPGG_TIER_NAMES = {
 }
 OPGG_APEX_TIERS = {"master", "grandmaster", "challenger"}
 OPGG_RESULT_LABELS = {
-    "WIN": "🟢 승리",
-    "LOSE": "🔴 패배",
-    "REMAKE": "⚪ 무효",
+    "WIN": "**승리**",
+    "LOSE": "**패배**",
+    "REMAKE": "**무효**",
+    "DRAW": "**무승부**",
 }
+OPGG_EMBED_SPACER = "\u200b"
+
+# OP.GG가 영문으로 주는 챔피언 이름을 한국어로 바꾼다.
+# Riot Data Dragon ko_KR(16.24.1, 173명) 기준 내장 매핑이라 네트워크가 없거나
+# Data Dragon 요청이 실패해도 항상 한국어 이름이 나온다. 첫 조회 때 Data Dragon
+# 목록을 한 번 더 불러와 최신 챔피언을 보강한다.
+OPGG_CHAMPION_KO = {
+    "Aatrox": "아트록스",
+    "Ahri": "아리",
+    "Akali": "아칼리",
+    "Akshan": "아크샨",
+    "Alistar": "알리스타",
+    "Ambessa": "암베사",
+    "Amumu": "아무무",
+    "Anivia": "애니비아",
+    "Annie": "애니",
+    "Aphelios": "아펠리오스",
+    "Ashe": "애쉬",
+    "Aurelion Sol": "아우렐리온 솔",
+    "Aurora": "오로라",
+    "Azir": "아지르",
+    "Bard": "바드",
+    "Bel'Veth": "벨베스",
+    "Blitzcrank": "블리츠크랭크",
+    "Brand": "브랜드",
+    "Braum": "브라움",
+    "Briar": "브라이어",
+    "Caitlyn": "케이틀린",
+    "Camille": "카밀",
+    "Cassiopeia": "카시오페아",
+    "Cho'Gath": "초가스",
+    "Corki": "코르키",
+    "Darius": "다리우스",
+    "Diana": "다이애나",
+    "Dr. Mundo": "문도 박사",
+    "Draven": "드레이븐",
+    "Ekko": "에코",
+    "Elise": "엘리스",
+    "Evelynn": "이블린",
+    "Ezreal": "이즈리얼",
+    "Fiddlesticks": "피들스틱",
+    "Fiora": "피오라",
+    "Fizz": "피즈",
+    "Galio": "갈리오",
+    "Gangplank": "갱플랭크",
+    "Garen": "가렌",
+    "Gnar": "나르",
+    "Gragas": "그라가스",
+    "Graves": "그레이브즈",
+    "Gwen": "그웬",
+    "Hecarim": "헤카림",
+    "Heimerdinger": "하이머딩거",
+    "Hwei": "흐웨이",
+    "Illaoi": "일라오이",
+    "Irelia": "이렐리아",
+    "Ivern": "아이번",
+    "Janna": "잔나",
+    "Jarvan IV": "자르반 4세",
+    "Jax": "잭스",
+    "Jayce": "제이스",
+    "Jhin": "진",
+    "Jinx": "징크스",
+    "K'Sante": "크산테",
+    "Kai'Sa": "카이사",
+    "Kalista": "칼리스타",
+    "Karma": "카르마",
+    "Karthus": "카서스",
+    "Kassadin": "카사딘",
+    "Katarina": "카타리나",
+    "Kayle": "케일",
+    "Kayn": "케인",
+    "Kennen": "케넨",
+    "Kha'Zix": "카직스",
+    "Kindred": "킨드레드",
+    "Kled": "클레드",
+    "Kog'Maw": "코그모",
+    "LeBlanc": "르블랑",
+    "Lee Sin": "리 신",
+    "Leona": "레오나",
+    "Lillia": "릴리아",
+    "Lissandra": "리산드라",
+    "Locke": "로크",
+    "Lucian": "루시안",
+    "Lulu": "룰루",
+    "Lux": "럭스",
+    "Malphite": "말파이트",
+    "Malzahar": "말자하",
+    "Maokai": "마오카이",
+    "Master Yi": "마스터 이",
+    "Mel": "멜",
+    "Milio": "밀리오",
+    "Miss Fortune": "미스 포츈",
+    "Mordekaiser": "모데카이저",
+    "Morgana": "모르가나",
+    "Naafiri": "나피리",
+    "Nami": "나미",
+    "Nasus": "나서스",
+    "Nautilus": "노틸러스",
+    "Neeko": "니코",
+    "Nidalee": "니달리",
+    "Nilah": "닐라",
+    "Nocturne": "녹턴",
+    "Nunu & Willump": "누누와 윌럼프",
+    "Olaf": "올라프",
+    "Orianna": "오리아나",
+    "Ornn": "오른",
+    "Pantheon": "판테온",
+    "Poppy": "뽀삐",
+    "Pyke": "파이크",
+    "Qiyana": "키아나",
+    "Quinn": "퀸",
+    "Rakan": "라칸",
+    "Rammus": "람머스",
+    "Rek'Sai": "렉사이",
+    "Rell": "렐",
+    "Renata Glasc": "레나타 글라스크",
+    "Renekton": "레넥톤",
+    "Rengar": "렝가",
+    "Riven": "리븐",
+    "Rumble": "럼블",
+    "Ryze": "라이즈",
+    "Samira": "사미라",
+    "Sejuani": "세주아니",
+    "Senna": "세나",
+    "Seraphine": "세라핀",
+    "Sett": "세트",
+    "Shaco": "샤코",
+    "Shen": "쉔",
+    "Shyvana": "쉬바나",
+    "Singed": "신지드",
+    "Sion": "사이온",
+    "Sivir": "시비르",
+    "Skarner": "스카너",
+    "Smolder": "스몰더",
+    "Sona": "소나",
+    "Soraka": "소라카",
+    "Swain": "스웨인",
+    "Sylas": "사일러스",
+    "Syndra": "신드라",
+    "Tahm Kench": "탐 켄치",
+    "Taliyah": "탈리야",
+    "Talon": "탈론",
+    "Taric": "타릭",
+    "Teemo": "티모",
+    "Thresh": "쓰레쉬",
+    "Tristana": "트리스타나",
+    "Trundle": "트런들",
+    "Tryndamere": "트린다미어",
+    "Twisted Fate": "트위스티드 페이트",
+    "Twitch": "트위치",
+    "Udyr": "우디르",
+    "Urgot": "우르곳",
+    "Varus": "바루스",
+    "Vayne": "베인",
+    "Veigar": "베이가",
+    "Vel'Koz": "벨코즈",
+    "Vex": "벡스",
+    "Vi": "바이",
+    "Viego": "비에고",
+    "Viktor": "빅토르",
+    "Vladimir": "블라디미르",
+    "Volibear": "볼리베어",
+    "Warwick": "워윅",
+    "Wukong": "오공",
+    "Xayah": "자야",
+    "Xerath": "제라스",
+    "Xin Zhao": "신 짜오",
+    "Yasuo": "야스오",
+    "Yone": "요네",
+    "Yorick": "요릭",
+    "Yunara": "유나라",
+    "Yuumi": "유미",
+    "Zaahen": "자헨",
+    "Zac": "자크",
+    "Zed": "제드",
+    "Zeri": "제리",
+    "Ziggs": "직스",
+    "Zilean": "질리언",
+    "Zoe": "조이",
+    "Zyra": "자이라",
+    # Data Dragon id가 표시 이름과 다른 챔피언 별칭
+    "MonkeyKing": "오공",
+    "Nunu": "누누와 윌럼프",
+    "Renata": "레나타 글라스크",
+}
+OPGG_POSITION_NAMES_KO = {
+    "TOP": "탑",
+    "JUNGLE": "정글",
+    "JNG": "정글",
+    "MID": "미드",
+    "MIDDLE": "미드",
+    "ADC": "원딜",
+    "BOT": "원딜",
+    "BOTTOM": "원딜",
+    "DUO_CARRY": "원딜",
+    "SUPPORT": "서폿",
+    "SUP": "서폿",
+    "UTILITY": "서폿",
+    "DUO_SUPPORT": "서폿",
+    "NONE": "",
+}
+OPGG_QUEUE_NAMES_KO = {
+    "Ranked Solo/Duo": "솔로랭크",
+    "Ranked Solo": "솔로랭크",
+    "Solo/Duo": "솔로랭크",
+    "Solo Ranked": "솔로랭크",
+    "Ranked Flex": "자유랭크",
+    "Ranked Flex 5v5": "자유랭크",
+    "Flex Ranked": "자유랭크",
+    "Flex": "자유랭크",
+    "Swiftplay": "신속 대전",
+    "Normal": "일반",
+    "Quickplay": "일반",
+    "Normal Draft": "일반",
+    "Normal Blind": "일반",
+    "Draft Pick": "일반",
+    "Blind Pick": "일반",
+    "ARAM": "무작위 총력전",
+    "ARAM 5v5": "무작위 총력전",
+    "Intermediate": "AI 상대 대전",
+    "Intro": "AI 상대 대전",
+    "Beginner": "AI 상대 대전",
+    "Bot": "AI 상대 대전",
+    "Co-op vs AI": "AI 상대 대전",
+    "Coop vs AI": "AI 상대 대전",
+    "Arena": "아레나",
+    "URF": "우르프",
+    "ARURF": "우르프",
+    "Custom": "사용자 설정",
+    "Custom Game": "사용자 설정",
+    "One for All": "원 포 올",
+    "Ultimate Spellbook": "궁극기 주문서",
+    "Clash": "격전",
+}
+
+DDRAGON_VERSIONS_URL = "https://ddragon.leagueoflegends.com/api/versions.json"
+DDRAGON_CHAMPION_URL_TEMPLATE = (
+    "https://ddragon.leagueoflegends.com/cdn/{version}/data/ko_KR/champion.json"
+)
+DDRAGON_TIMEOUT_SECONDS = 2.0
+
+
+def _normalize_opgg_key(text: str) -> str:
+    """챔피언/포지션/큐 이름 비교용 키: 소문자로 만들고 공백·기호를 제거한다."""
+    return re.sub(r"[^0-9a-z가-힣]", "", (text or "").lower())
+
+
+OPGG_CHAMPION_KO_INDEX = {
+    _normalize_opgg_key(name): korean for name, korean in OPGG_CHAMPION_KO.items()
+}
+OPGG_POSITION_NAMES_KO_INDEX = {
+    _normalize_opgg_key(code): korean for code, korean in OPGG_POSITION_NAMES_KO.items()
+}
+OPGG_QUEUE_NAMES_KO_INDEX = {
+    _normalize_opgg_key(name): korean for name, korean in OPGG_QUEUE_NAMES_KO.items()
+}
+# Data Dragon에서 런타임에 불러온 챔피언 한국어 이름(내장 매핑을 덮어쓴다)
+_OPGG_CHAMPION_KO_REMOTE: Dict[str, str] = {}
+_DDRAGON_CHAMPION_LOAD_ATTEMPTED = False
 
 OPGG_FLIGHT_CHUNK_RE = re.compile(
     r'self\.__next_f\.push\(\[1,\s*("(?:[^"\\]|\\.)*")\s*\]\)'
@@ -925,9 +1185,10 @@ async def fetch_opgg_summoner(
     timeout_cfg = aiohttp.ClientTimeout(total=timeout)
     try:
         async with aiohttp.ClientSession(headers=OPGG_HEADERS, timeout=timeout_cfg) as session:
-            (page_status, page_text), (ai_status, ai_text) = await asyncio.gather(
+            (page_status, page_text), (ai_status, ai_text), _ = await asyncio.gather(
                 _fetch_opgg_text(session, page_url),
                 _fetch_opgg_ai_text(session, ai_url),
+                ensure_champion_ko_names(session),
             )
     except (asyncio.TimeoutError, TimeoutError) as exc:
         raise OpggError(
@@ -992,6 +1253,117 @@ def format_tier_name(tier: str) -> str:
     return korean
 
 
+def translate_champion_name(name: str) -> str:
+    """OP.GG의 영문 챔피언 이름을 한국어 이름으로 바꾼다. 모르는 이름은 그대로 둔다."""
+    text = (name or "").strip()
+    if not text:
+        return ""
+    key = _normalize_opgg_key(text)
+    return _OPGG_CHAMPION_KO_REMOTE.get(key) or OPGG_CHAMPION_KO_INDEX.get(key) or text
+
+
+def translate_position(position: str) -> str:
+    """OP.GG의 포지션 코드(TOP/MID/ADC 등)를 한국어로 바꾼다."""
+    text = (position or "").strip()
+    if not text:
+        return ""
+    return OPGG_POSITION_NAMES_KO_INDEX.get(_normalize_opgg_key(text), text)
+
+
+def translate_queue_name(queue_name: str) -> str:
+    """OP.GG의 게임 모드/큐 이름을 한국어로 바꾼다."""
+    text = (queue_name or "").strip()
+    if not text:
+        return ""
+    key = _normalize_opgg_key(text)
+    if key in OPGG_QUEUE_NAMES_KO_INDEX:
+        return OPGG_QUEUE_NAMES_KO_INDEX[key]
+    # 'ARAM Mayhem', 'Ranked Solo/Duo 5v5'처럼 살짝 다른 표기도 키워드로 맞춘다.
+    if "swift" in key:
+        return "신속 대전"
+    if "aram" in key:
+        return "무작위 총력전"
+    if "urf" in key:
+        return "우르프"
+    if "arena" in key:
+        return "아레나"
+    if "custom" in key:
+        return "사용자 설정"
+    if "flex" in key:
+        return "자유랭크"
+    if "solo" in key:
+        return "솔로랭크"
+    if any(word in key for word in ("coop", "intermediate", "beginner", "intro", "bot")):
+        return "AI 상대 대전"
+    if any(word in key for word in ("normal", "quick", "draft", "blind")):
+        return "일반"
+    return text
+
+
+def _parse_ddragon_champion_ko(payload) -> Dict[str, str]:
+    """Data Dragon champion.json 응답에서 {정규화된 id: 한국어 이름}을 뽑는다."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return {}
+    mapping: Dict[str, str] = {}
+    for champ in data.values():
+        if not isinstance(champ, dict):
+            continue
+        champ_id = str(champ.get("id") or "").strip()
+        korean = str(champ.get("name") or "").strip()
+        if champ_id and korean:
+            mapping[_normalize_opgg_key(champ_id)] = korean
+    return mapping
+
+
+async def _fetch_ddragon_champion_ko(session) -> Dict[str, str]:
+    """최신 버전 확인 → ko_KR champion.json 순서로 Data Dragon을 읽는다."""
+    async with session.get(DDRAGON_VERSIONS_URL) as resp:
+        if resp.status != 200:
+            return {}
+        versions_text = await resp.text(errors="replace")
+    versions = json.loads(versions_text)
+    if not isinstance(versions, list) or not versions:
+        return {}
+    version = str(versions[0]).strip()
+    if not version:
+        return {}
+    url = DDRAGON_CHAMPION_URL_TEMPLATE.format(version=version)
+    async with session.get(url) as resp:
+        if resp.status != 200:
+            return {}
+        champion_text = await resp.text(errors="replace")
+    return _parse_ddragon_champion_ko(json.loads(champion_text))
+
+
+async def ensure_champion_ko_names(session=None) -> None:
+    """Riot Data Dragon의 ko_KR 챔피언 목록을 프로세스당 한 번만 불러와 캐시한다.
+
+    짧은 타임아웃으로 시도하고, 실패하거나 시간이 초과돼도 내장 OPGG_CHAMPION_KO
+    매핑이 있으므로 한국어 이름은 항상 나온다.
+    """
+    global _DDRAGON_CHAMPION_LOAD_ATTEMPTED
+    if _DDRAGON_CHAMPION_LOAD_ATTEMPTED:
+        return
+    _DDRAGON_CHAMPION_LOAD_ATTEMPTED = True
+    try:
+        if session is not None:
+            mapping = await asyncio.wait_for(
+                _fetch_ddragon_champion_ko(session), timeout=DDRAGON_TIMEOUT_SECONDS
+            )
+        else:
+            timeout_cfg = aiohttp.ClientTimeout(total=DDRAGON_TIMEOUT_SECONDS)
+            async with aiohttp.ClientSession(
+                headers=OPGG_HEADERS, timeout=timeout_cfg
+            ) as own_session:
+                mapping = await _fetch_ddragon_champion_ko(own_session)
+    except Exception as exc:
+        logger.debug("Data Dragon 챔피언 한국어 목록 로드 실패 — 내장 매핑 사용: %s", exc)
+        return
+    if mapping:
+        _OPGG_CHAMPION_KO_REMOTE.update(mapping)
+
+
 def format_win_rate(value: float) -> str:
     try:
         number = float(value)
@@ -1013,7 +1385,7 @@ def format_rank_value(rank: Optional[RankInfo]) -> str:
 
 
 def format_champion_line(champ: ChampionStat) -> str:
-    name = safe_plain_text(champ.name, 30)
+    name = safe_plain_text(translate_champion_name(champ.name), 30)
     parts = [
         f"**{name}**",
         f"{champ.games}판",
@@ -1024,21 +1396,36 @@ def format_champion_line(champ: ChampionStat) -> str:
     return " · ".join(parts)
 
 
+def format_recent_game_kda(game: RecentGame) -> str:
+    """최근 게임 KDA 문자열. 퍼펙트 KDA는 굵게 강조한다."""
+    raw = (game.kda_text or "").strip()
+    if raw:
+        bare = re.sub(r"^kda\s*", "", raw, flags=re.IGNORECASE).strip()
+        if bare.lower() == "perfect":
+            return "**KDA Perfect**"
+        return f"KDA {bare}"
+    if game.deaths <= 0 and (game.kills + game.assists) > 0:
+        return "**KDA Perfect**"
+    ratio = (game.kills + game.assists) / max(game.deaths, 1)
+    return f"KDA {ratio:.2f}:1"
+
+
 def format_recent_game_line(game: RecentGame) -> str:
+    result = (game.result or "").strip()
     label = OPGG_RESULT_LABELS.get(
-        (game.result or "").upper(), f"⚪ {game.result or '결과 없음'}"
+        result.upper(), f"**{safe_plain_text(result or '결과 없음', 12)}**"
     )
-    champion = safe_plain_text(game.champion, 30)
-    position = f" ({safe_plain_text(game.position, 12)})" if game.position else ""
-    kda_text = game.kda_text or (
-        f"{(game.kills + game.assists) / max(game.deaths, 1):.2f}:1"
-    )
+    champion = safe_plain_text(translate_champion_name(game.champion), 30)
+    position = translate_position(game.position)
+    position_text = f" ({safe_plain_text(position, 12)})" if position else ""
+    queue_name = translate_queue_name(game.queue_name)
     line = (
-        f"{label} · **{champion}**{position} · "
-        f"{game.kills}/{game.deaths}/{game.assists} · KDA {kda_text}"
+        f"{label} · **{champion}**{position_text} · "
+        f"{game.kills}/{game.deaths}/{game.assists} · {format_recent_game_kda(game)}"
     )
-    if game.queue_name and "Solo" not in game.queue_name:
-        line += f" · {safe_plain_text(game.queue_name, 30)}"
+    # 최근 게임은 어떤 모드로 했는지 매번 보여 준다(솔로랭크 포함).
+    if queue_name:
+        line += f" · {safe_plain_text(queue_name, 30)}"
     return line
 
 
@@ -2563,31 +2950,39 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, f"🔀 대기열 {len(items)}곡의 순서를 섞었어요!")
 
     # ----- OP.GG 전적 -----
+    @staticmethod
+    def _add_record_spacer(embed: discord.Embed) -> None:
+        """섹션 사이에 빈 줄을 하나 넣어 임베드가 빽빽해 보이지 않게 한다."""
+        embed.add_field(name=OPGG_EMBED_SPACER, value=OPGG_EMBED_SPACER, inline=False)
+
     def build_record_embed(self, profile: SummonerProfile) -> discord.Embed:
         display_name = safe_plain_text(profile.name, 40)
         display_tag = safe_plain_text(profile.tag, 20)
         embed = discord.Embed(
-            title=f"🎮 {display_name}#{display_tag} 전적",
+            title=f"{display_name}#{display_tag} 전적",
             url=profile.url or None,
             color=COLOR_PLAYING,
         )
         if profile.level is not None:
-            embed.description = f"**Lv. {profile.level}**"
+            level_text = f"**Lv. {profile.level}**"
         else:
-            embed.description = "**Lv. 정보 없음**"
+            level_text = "**Lv. 정보 없음**"
+        # 레벨과 랭크 필드 사이에 여백을 한 줄 둔다.
+        embed.description = f"{level_text}\n{OPGG_EMBED_SPACER}"
         if profile.profile_icon_url:
             embed.set_thumbnail(url=profile.profile_icon_url)
 
         embed.add_field(
-            name="🏆 솔로/듀오",
+            name="솔로/듀오",
             value=_clip_embed_value(format_rank_value(profile.solo_rank)),
             inline=True,
         )
         embed.add_field(
-            name="👥 자유랭크",
+            name="자유랭크",
             value=_clip_embed_value(format_rank_value(profile.flex_rank)),
             inline=True,
         )
+        self._add_record_spacer(embed)
 
         if profile.champions:
             champ_lines = [
@@ -2596,25 +2991,26 @@ class MusicBot(commands.Bot):
                     profile.champions[:OPGG_MAX_CHAMPIONS], start=1
                 )
             ]
-            champ_value = "\n".join(champ_lines)
+            champ_value = "\n\n".join(champ_lines)
         else:
             champ_value = "챔피언 기록이 없어요."
         embed.add_field(
-            name="🔥 모스트 챔피언",
+            name="모스트 챔피언",
             value=_clip_embed_value(champ_value),
             inline=False,
         )
+        self._add_record_spacer(embed)
 
         if profile.recent_games:
             game_lines = [
                 format_recent_game_line(game)
                 for game in profile.recent_games[:OPGG_MAX_RECENT_GAMES]
             ]
-            recent_value = "\n".join(game_lines)
+            recent_value = "\n\n".join(game_lines)
         else:
             recent_value = "최근 게임 기록이 없어요."
         embed.add_field(
-            name="🕹️ 최근 게임",
+            name="최근 게임",
             value=_clip_embed_value(recent_value),
             inline=False,
         )
