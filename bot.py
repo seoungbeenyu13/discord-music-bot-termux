@@ -57,6 +57,25 @@ BOT_PREFIX = resolve_bot_prefix()
 LOG_LEVEL = (os.getenv("LOG_LEVEL") or "INFO").upper()
 COOKIES_FILE = (os.getenv("YTDL_COOKIES_FILE") or "").strip()
 
+# 봇 코드가 있는 폴더 (?업데이트 의 git 작업 디렉토리)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def resolve_bot_owner_id(environ=None) -> int:
+    """`?업데이트` 를 허용할 디스코드 사용자 ID 를 환경변수 BOT_OWNER_ID 에서 읽는다.
+
+    비어 있거나 숫자가 아니면 0을 돌려주고, 그때는 discord.py 의 `is_owner()`
+    (봇 토큰 계정의 주인)로 판단한다.
+    """
+    env = os.environ if environ is None else environ
+    raw = (env.get("BOT_OWNER_ID") or "").strip()
+    return int(raw) if raw.isdigit() else 0
+
+
+BOT_OWNER_ID = resolve_bot_owner_id()
+UPDATE_TIMEOUT_SECONDS = 30.0          # git pull --ff-only 최대 대기 시간(초)
+UPDATE_COMMIT_TIMEOUT_SECONDS = 10.0   # git log -1 --oneline 최대 대기 시간(초)
+
 COLOR_PLAYING = 0x5865F2
 COLOR_IDLE = 0x95A5A6
 
@@ -452,7 +471,9 @@ class MusicError(Exception):
 # ---------------------------------------------------------------------------
 OPGG_REGION = "kr"
 OPGG_DEFAULT_TAG = "KR1"
-OPGG_TIMEOUT_SECONDS = 10.0
+OPGG_TIMEOUT_SECONDS = 20.0
+OPGG_SOCK_CONNECT_SECONDS = 10.0
+OPGG_MAX_ATTEMPTS = 2  # 첫 시도 + 타임아웃·연결 오류 시 1회 자동 재시도
 OPGG_MAX_CHAMPIONS = 3
 OPGG_MAX_RECENT_GAMES = 5
 OPGG_USER_AGENT = (
@@ -843,8 +864,10 @@ def parse_summoner_query(raw: str) -> SummonerQuery:
 
 
 def build_opgg_url(name: str, tag: str) -> str:
+    # https://op.gg/summoners/... 는 308 리다이렉트를 한 번 더 거치므로
+    # 리다이렉트 없이 바로 열리는 /lol/summoners/ 경로를 쓴다.
     return (
-        f"https://op.gg/summoners/{OPGG_REGION}/"
+        f"https://op.gg/lol/summoners/{OPGG_REGION}/"
         f"{urllib.parse.quote(name)}-{urllib.parse.quote(tag)}"
     )
 
@@ -1186,28 +1209,52 @@ async def fetch_opgg_summoner(
 ) -> SummonerProfile:
     page_url = build_opgg_url(query.name, query.tag)
     ai_url = build_opgg_ai_url(query.name, query.tag)
-    timeout_cfg = aiohttp.ClientTimeout(total=timeout)
-    try:
-        async with aiohttp.ClientSession(headers=OPGG_HEADERS, timeout=timeout_cfg) as session:
-            (page_status, page_text), (ai_status, ai_text), _ = await asyncio.gather(
-                _fetch_opgg_text(session, page_url),
-                _fetch_opgg_ai_text(session, ai_url),
-                ensure_champion_ko_names(session),
-            )
-    except (asyncio.TimeoutError, TimeoutError) as exc:
-        raise OpggError(
-            "OP.GG 응답이 너무 늦어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
-        ) from exc
-    except aiohttp.ClientError as exc:
-        logger.warning("OP.GG 요청 실패: %s", exc)
-        raise OpggError(
-            "OP.GG에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
-        ) from exc
-    except Exception as exc:
-        logger.warning("OP.GG 요청 중 오류: %s", exc)
-        raise OpggError(
-            "OP.GG 전적을 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
-        ) from exc
+    timeout_cfg = aiohttp.ClientTimeout(
+        total=timeout, sock_connect=min(OPGG_SOCK_CONNECT_SECONDS, timeout)
+    )
+    page_status, page_text, ai_status, ai_text = 0, "", 0, ""
+    for attempt in range(1, OPGG_MAX_ATTEMPTS + 1):
+        try:
+            async with aiohttp.ClientSession(
+                headers=OPGG_HEADERS, timeout=timeout_cfg
+            ) as session:
+                (page_status, page_text), (ai_status, ai_text), _ = await asyncio.gather(
+                    _fetch_opgg_text(session, page_url),
+                    _fetch_opgg_ai_text(session, ai_url),
+                    ensure_champion_ko_names(session),
+                )
+            break
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            if attempt < OPGG_MAX_ATTEMPTS:
+                logger.warning(
+                    "OP.GG 응답 시간 초과(%d/%d회) — 자동 재시도: %s",
+                    attempt,
+                    OPGG_MAX_ATTEMPTS,
+                    exc,
+                )
+                continue
+            logger.warning("OP.GG 응답 시간 초과(%d/%d회): %s", attempt, OPGG_MAX_ATTEMPTS, exc)
+            raise OpggError(
+                "OP.GG 응답이 너무 늦어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
+            ) from exc
+        except aiohttp.ClientError as exc:
+            if attempt < OPGG_MAX_ATTEMPTS:
+                logger.warning(
+                    "OP.GG 요청 실패(%d/%d회) — 자동 재시도: %s",
+                    attempt,
+                    OPGG_MAX_ATTEMPTS,
+                    exc,
+                )
+                continue
+            logger.warning("OP.GG 요청 실패: %s", exc)
+            raise OpggError(
+                "OP.GG에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
+            ) from exc
+        except Exception as exc:
+            logger.warning("OP.GG 요청 중 오류: %s", exc)
+            raise OpggError(
+                "OP.GG 전적을 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
+            ) from exc
 
     if page_status == 404:
         raise OpggError(OPGG_NOT_FOUND_MESSAGE, not_found=True)
@@ -3304,6 +3351,124 @@ class GuildState:
 
 
 # ---------------------------------------------------------------------------
+# 봇 주인 전용 업데이트 (?업데이트) — git pull + 프로세스 재시작
+# ---------------------------------------------------------------------------
+UPDATE_OWNER_ONLY_MESSAGE = "봇 주인만 사용할 수 있는 명령어예요."
+UPDATE_ALREADY_LATEST_MESSAGE = "이미 최신 버전이에요."
+
+
+async def _run_git(
+    args: List[str],
+    *,
+    directory: str = BASE_DIR,
+    timeout: float = UPDATE_TIMEOUT_SECONDS,
+) -> Tuple[int, str, str]:
+    """shell 없이 git 명령을 실행하고 (종료 코드, stdout, stderr)를 돌려준다."""
+    env = os.environ.copy()
+    # 비밀번호·인증 프롬프트로 멈춰 30초를 기다리다 끊기는 일을 막는다.
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    proc = await asyncio.create_subprocess_exec(
+        "git",
+        *args,
+        cwd=directory,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            await proc.wait()
+        except Exception:
+            pass
+        raise
+    return (
+        proc.returncode if proc.returncode is not None else 1,
+        (stdout or b"").decode("utf-8", errors="replace"),
+        (stderr or b"").decode("utf-8", errors="replace"),
+    )
+
+
+async def run_git_pull(
+    directory: str = BASE_DIR,
+    timeout: float = UPDATE_TIMEOUT_SECONDS,
+) -> Tuple[int, str, str]:
+    """`git pull --ff-only` 를 실행한다 (되돌리기 어려운 merge 커밋은 만들지 않음)."""
+    return await _run_git(
+        ["pull", "--ff-only"], directory=directory, timeout=timeout
+    )
+
+
+async def fetch_git_latest_commit(
+    directory: str = BASE_DIR,
+    timeout: float = UPDATE_COMMIT_TIMEOUT_SECONDS,
+) -> str:
+    """`git log -1 --oneline` 의 첫 줄을 돌려준다. 실패하면 빈 문자열."""
+    try:
+        returncode, stdout, _ = await _run_git(
+            ["log", "-1", "--oneline"], directory=directory, timeout=timeout
+        )
+    except Exception:
+        return ""
+    if returncode != 0:
+        return ""
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
+
+
+def is_git_up_to_date_output(output: str) -> bool:
+    """`git pull` 출력이 이미 최신 상태인지 알려 준다 (영어·한국어 git)."""
+    text = output or ""
+    lowered = text.lower()
+    return (
+        "already up to date" in lowered
+        or "already up-to-date" in lowered
+        or "이미 최신" in text
+        or "이미 업데이트" in text
+    )
+
+
+def summarize_git_error(stdout: str, stderr: str, limit: int = 160) -> str:
+    """git 오류 출력에서 사용자에게 보여 줄 짧은 한 줄을 고른다."""
+    text = (stderr or "").strip() or (stdout or "").strip()
+    if not text:
+        return ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    chosen = lines[0]
+    for line in lines:
+        lowered = line.lower()
+        if lowered.startswith("fatal:") or lowered.startswith("error:"):
+            chosen = line
+            break
+    return safe_plain_text(chosen, limit)
+
+
+def build_restart_argv() -> List[str]:
+    """재시작할 때 os.execv 에 넘길 인자 목록."""
+    return [sys.executable, os.path.abspath(__file__), *sys.argv[1:]]
+
+
+def restart_process() -> None:
+    """표준 출력·오류를 비운 뒤 현재 프로세스를 새 코드로 교체한다 (os.execv)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+    os.execv(sys.executable, build_restart_argv())
+
+
+# ---------------------------------------------------------------------------
 # 봇 본체
 # ---------------------------------------------------------------------------
 class MusicBot(commands.Bot):
@@ -4975,6 +5140,87 @@ class MusicBot(commands.Bot):
     async def handle_status(self, ctx: commands.Context) -> None:
         await safe_send(ctx, embed=self.build_status_embed())
 
+    # ----- 봇 주인 전용 업데이트 (?업데이트) -----
+    async def is_bot_owner(self, user) -> bool:
+        """BOT_OWNER_ID 가 있으면 그 ID 로, 없으면 봇 토큰 계정의 주인인지 확인한다."""
+        if BOT_OWNER_ID:
+            return getattr(user, "id", None) == BOT_OWNER_ID
+        try:
+            return await self.is_owner(user)
+        except Exception:
+            logger.exception("봇 주인 확인 중 오류")
+            return False
+
+    async def restart_after_update(self) -> None:
+        """정상 종료 표시를 남기고 봇을 정리한 뒤 같은 인자로 프로세스를 다시 실행한다."""
+        # 재시작 직전에 정상 종료 시각을 남겨 ?상태 가 크래시로 보지 않게 한다.
+        self.mark_clean_shutdown()
+        try:
+            await self.close()
+        except Exception:
+            logger.exception("재시작 전 종료 정리 중 오류 — 그래도 재시작합니다")
+        restart_process()
+
+    async def handle_update(self, ctx: commands.Context) -> None:
+        if not await self.is_bot_owner(ctx.author):
+            await safe_send(ctx, UPDATE_OWNER_ONLY_MESSAGE)
+            return
+
+        await safe_defer(ctx)
+        try:
+            returncode, stdout, stderr = await run_git_pull()
+        except asyncio.TimeoutError:
+            await safe_send(
+                ctx,
+                f"❌ 업데이트가 {int(UPDATE_TIMEOUT_SECONDS)}초 안에 끝나지 않아 중단했어요. "
+                "인터넷 연결을 확인하고 다시 시도해 주세요.",
+            )
+            return
+        except FileNotFoundError:
+            await safe_send(
+                ctx,
+                "❌ git을 찾을 수 없어요. Termux에서 `pkg install git` 후 다시 시도해 주세요.",
+            )
+            return
+        except OSError as exc:
+            logger.warning("git pull 실행 오류: %s", exc)
+            await safe_send(
+                ctx,
+                f"❌ 업데이트 명령을 실행하지 못했어요: {safe_plain_text(str(exc), 120)}",
+            )
+            return
+
+        combined = f"{stdout}\n{stderr}"
+        if returncode != 0:
+            detail = summarize_git_error(stdout, stderr)
+            if detail:
+                await safe_send(ctx, f"❌ 업데이트에 실패했어요: {detail}")
+            else:
+                await safe_send(ctx, "❌ 업데이트에 실패했어요. 잠시 후 다시 시도해 주세요.")
+            return
+
+        if is_git_up_to_date_output(combined):
+            await safe_send(ctx, UPDATE_ALREADY_LATEST_MESSAGE)
+            return
+
+        commit = await fetch_git_latest_commit()
+        message = "업데이트 완료. 봇을 재시작할게요."
+        if commit:
+            # 커밋 메시지에 @everyone 같은 멘션이 있어도 알림이 가지 않게 @를 끊는다.
+            commit_line = safe_plain_text(commit, 120).replace("@", "@\u200b")
+            message = f"{message}\n{commit_line}"
+        await safe_send(ctx, message)
+
+        try:
+            await self.restart_after_update()
+        except Exception as exc:
+            logger.exception("봇 재시작 실패")
+            await safe_send(
+                ctx,
+                "❌ 업데이트는 됐지만 자동 재시작에 실패했어요. "
+                f"터미널에서 봇을 다시 켜 주세요. ({safe_plain_text(str(exc), 80)})",
+            )
+
     # ----- 아침 브리핑 (?브리핑 / ?브리핑설정) -----
     def start_briefing_scheduler(self) -> None:
         task = self._briefing_task
@@ -5555,6 +5801,15 @@ async def briefing_config_command(ctx: commands.Context, *, option: str = "") ->
 
 
 @bot.hybrid_command(
+    name="업데이트",
+    aliases=["업뎃", "update"],
+    description="봇 주인 전용: 깃허브 최신 코드를 받아 봇을 재시작합니다.",
+)
+async def update_command(ctx: commands.Context) -> None:
+    await bot.handle_update(ctx)
+
+
+@bot.hybrid_command(
     name="도움말",
     aliases=["help", "h", "명령어"],
     description="사용할 수 있는 명령어를 보여줍니다.",
@@ -5614,6 +5869,11 @@ async def help_command(ctx: commands.Context) -> None:
     embed.add_field(
         name=f"{BOT_PREFIX}시간표",
         value="강원중학교 오늘·내일 시간표 확인 (수업)",
+        inline=True,
+    )
+    embed.add_field(
+        name=f"{BOT_PREFIX}업데이트",
+        value="봇 주인 전용: 깃허브 최신 코드 받아 재시작 (업뎃, update)",
         inline=True,
     )
     embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)

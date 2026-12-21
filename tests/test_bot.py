@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import types
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -2616,20 +2617,34 @@ def test_parse_summoner_query_rejects_empty_name(raw):
 def test_build_opgg_url_encodes_name_and_tag():
     assert (
         bot_module.build_opgg_url("Hide on bush", "KR1")
-        == "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+        == "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
     )
     assert (
         bot_module.build_opgg_url("Faker", "KR 1")
-        == "https://op.gg/summoners/kr/Faker-KR%201"
+        == "https://op.gg/lol/summoners/kr/Faker-KR%201"
     )
     assert (
         bot_module.build_opgg_url("페이커", "KR1")
-        == "https://op.gg/summoners/kr/%ED%8E%98%EC%9D%B4%EC%BB%A4-KR1"
+        == "https://op.gg/lol/summoners/kr/%ED%8E%98%EC%9D%B4%EC%BB%A4-KR1"
     )
     assert (
         bot_module.build_opgg_ai_url("Hide on bush", "KR1")
         == "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
     )
+
+
+def test_build_opgg_url_uses_lol_path_directly_without_redirect():
+    # 예전 https://op.gg/summoners/... 경로는 308 리다이렉트를 한 번 더 거쳤다.
+    url = bot_module.build_opgg_url("Hide on bush", "KR1")
+    parsed = urllib.parse.urlparse(url)
+    assert parsed.scheme == "https"
+    assert parsed.netloc == "op.gg"
+    assert parsed.path == "/lol/summoners/kr/Hide%20on%20bush-KR1"
+    assert parsed.path.startswith("/lol/summoners/")
+
+
+def test_opgg_timeout_seconds_is_20():
+    assert bot_module.OPGG_TIMEOUT_SECONDS == 20.0
 
 
 def test_extract_opgg_flight_joins_scripts_and_skips_invalid_chunks():
@@ -2671,7 +2686,7 @@ def test_parse_opgg_page_extracts_identity_level_rank_and_champions():
     assert profile.champions[0].win_rate == 49.0
     assert profile.champions[0].kda == 2.43
     assert profile.recent_games == []
-    assert profile.url == "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    assert profile.url == "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
 
 
 def test_parse_opgg_page_parses_ranked_flex_section():
@@ -2725,7 +2740,7 @@ def test_parse_opgg_page_unranked_player_uses_unranked_rank_info():
     assert fields["자유랭크"] == "언랭크"
     assert fields["모스트 챔피언"] == "챔피언 기록이 없어요."
     assert fields["최근 게임"] == "최근 게임 기록이 없어요."
-    assert profile.url == "https://op.gg/summoners/kr/FAKER-KR%201"
+    assert profile.url == "https://op.gg/lol/summoners/kr/FAKER-KR%201"
     # 모스트 챔피언·최근 게임 위 스페이서 필드 없이 랭크 → 모스트 → 최근 게임 순서
     assert [field.name for field in embed.fields] == [
         "솔로/듀오",
@@ -2868,14 +2883,14 @@ def test_build_record_embed_formats_all_required_sections():
                 queue_name="Ranked Solo/Duo",
             ),
         ],
-        url="https://op.gg/summoners/kr/Hide%20on%20bush-KR1",
+        url="https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1",
     )
 
     embed = bot.build_record_embed(profile)
     fields = {field.name: field for field in embed.fields}
 
     assert embed.title == "Hide on bush#KR1 전적"
-    assert embed.url == "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    assert embed.url == "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
     assert embed.description == f"**Lv. 946**\n{bot_module.OPGG_EMBED_SPACER}"
     assert embed.thumbnail.url == (
         "https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon6.jpg"
@@ -2926,7 +2941,7 @@ def test_build_record_embed_handles_missing_level_icon_and_caps_long_values():
             bot_module.RecentGame(result="WIN", champion="Akali", kills=1, deaths=2, assists=3),
             bot_module.RecentGame(result="WIN", champion="Yone", kills=3, deaths=2, assists=2),
         ],
-        url="https://op.gg/summoners/kr/Hide%20on%20bush-KR1",
+        url="https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1",
     )
 
     embed = bot.build_record_embed(profile)
@@ -2953,7 +2968,7 @@ def test_handle_record_fetches_and_sends_embed(monkeypatch):
         tag="KR1",
         level=946,
         solo_rank=bot_module.RankInfo(tier="Diamond 1", lp=75, wins=448, losses=371, win_rate=55.0),
-        url="https://op.gg/summoners/kr/Hide%20on%20bush-KR1",
+        url="https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1",
     )
 
     async def fake_fetch(query, **kwargs):
@@ -3086,10 +3101,32 @@ def _patch_fake_session(monkeypatch, responses):
     return sessions
 
 
+def _patch_scripted_fake_sessions(monkeypatch, responses_per_session):
+    """호출 순서대로 응답 묶음을 바꿔 주는 가짜 세션 팩토리(재시도 테스트용)."""
+    sessions = []
+
+    def factory(**kwargs):
+        index = min(len(sessions), len(responses_per_session) - 1)
+        session = _FakeHttpSession(responses_per_session[index], **kwargs)
+        sessions.append(session)
+        return session
+
+    monkeypatch.setattr(
+        bot_module,
+        "aiohttp",
+        types.SimpleNamespace(
+            ClientSession=factory,
+            ClientTimeout=aiohttp.ClientTimeout,
+            ClientError=aiohttp.ClientError,
+        ),
+    )
+    return sessions
+
+
 def test_fetch_opgg_summoner_returns_profile_and_sends_browser_headers(monkeypatch):
     monkeypatch.setattr(bot_module, "_DDRAGON_CHAMPION_LOAD_ATTEMPTED", True)
     html = _mock_opgg_profile_html()
-    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
     ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
     sessions = _patch_fake_session(
         monkeypatch, {page_url: (200, html), ai_url: (200, json.dumps(_mock_ai_data()))}
@@ -3114,7 +3151,7 @@ def test_fetch_opgg_summoner_returns_profile_and_sends_browser_headers(monkeypat
 
 
 def test_fetch_opgg_summoner_works_when_ai_json_fails(monkeypatch):
-    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
     ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
     _patch_fake_session(
         monkeypatch,
@@ -3143,7 +3180,7 @@ def test_fetch_opgg_summoner_raises_not_found_on_404(monkeypatch):
 
 
 def test_fetch_opgg_summoner_reports_http_error_status(monkeypatch):
-    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
     _patch_fake_session(monkeypatch, {page_url: (429, "Too Many Requests")})
 
     with pytest.raises(bot_module.OpggError) as excinfo:
@@ -3156,7 +3193,7 @@ def test_fetch_opgg_summoner_reports_http_error_status(monkeypatch):
 
 
 def test_fetch_opgg_summoner_reports_timeout_and_connection_error(monkeypatch):
-    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
 
     _patch_fake_session(monkeypatch, {page_url: asyncio.TimeoutError()})
     with pytest.raises(bot_module.OpggError) as excinfo:
@@ -3173,8 +3210,74 @@ def test_fetch_opgg_summoner_reports_timeout_and_connection_error(monkeypatch):
     assert "연결하지 못했어요" in str(excinfo.value)
 
 
+def test_fetch_opgg_summoner_retries_once_after_timeout_and_succeeds(monkeypatch):
+    monkeypatch.setattr(bot_module, "_DDRAGON_CHAMPION_LOAD_ATTEMPTED", True)
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
+    ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
+    sessions = _patch_scripted_fake_sessions(
+        monkeypatch,
+        [
+            {page_url: asyncio.TimeoutError(), ai_url: asyncio.TimeoutError()},
+            {
+                page_url: (200, _mock_opgg_profile_html()),
+                ai_url: (200, json.dumps(_mock_ai_data())),
+            },
+        ],
+    )
+
+    profile = asyncio.run(
+        bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+    )
+
+    assert profile.name == "Hide on bush"
+    assert profile.solo_rank.tier == "Diamond 1"
+    assert len(sessions) == 2
+    assert sessions[0].requested_urls == [page_url, ai_url]
+    assert sessions[1].requested_urls == [page_url, ai_url]
+    assert all(session.closed for session in sessions)
+
+
+def test_fetch_opgg_summoner_raises_timeout_error_after_retry_also_times_out(monkeypatch):
+    monkeypatch.setattr(bot_module, "_DDRAGON_CHAMPION_LOAD_ATTEMPTED", True)
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
+    sessions = _patch_scripted_fake_sessions(
+        monkeypatch, [{page_url: asyncio.TimeoutError()}]
+    )
+
+    with pytest.raises(bot_module.OpggError) as excinfo:
+        asyncio.run(
+            bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+        )
+
+    assert len(sessions) == 2  # 첫 시도 + 자동 재시도 1회
+    assert "응답이 너무 늦어요" in str(excinfo.value)
+
+
+def test_fetch_opgg_summoner_retries_once_after_connection_error(monkeypatch):
+    monkeypatch.setattr(bot_module, "_DDRAGON_CHAMPION_LOAD_ATTEMPTED", True)
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
+    ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
+    sessions = _patch_scripted_fake_sessions(
+        monkeypatch,
+        [
+            {page_url: aiohttp.ClientConnectionError("refused")},
+            {
+                page_url: (200, _mock_opgg_profile_html()),
+                ai_url: (200, json.dumps(_mock_ai_data())),
+            },
+        ],
+    )
+
+    profile = asyncio.run(
+        bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+    )
+
+    assert profile.name == "Hide on bush"
+    assert len(sessions) == 2
+
+
 def test_fetch_opgg_summoner_handles_unparseable_page(monkeypatch):
-    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
     _patch_fake_session(monkeypatch, {page_url: (200, "<html><body>oops</body></html>")})
 
     with pytest.raises(bot_module.OpggError) as excinfo:
@@ -3186,7 +3289,7 @@ def test_fetch_opgg_summoner_handles_unparseable_page(monkeypatch):
 
 
 def test_fetch_opgg_summoner_detects_not_found_marker_in_200_page(monkeypatch):
-    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
     _patch_fake_session(
         monkeypatch, {page_url: (200, "<html><body>Couldn't find summoner</body></html>")}
     )
@@ -3366,7 +3469,7 @@ def test_build_record_embed_shows_korean_queue_for_every_recent_game_and_bolds_p
                 queue_name="ARAM",
             ),
         ],
-        url="https://op.gg/summoners/kr/%EC%9C%A0%EC%84%B1%EB%A7%A4%EC%A7%81-21331",
+        url="https://op.gg/lol/summoners/kr/%EC%9C%A0%EC%84%B1%EB%A7%A4%EC%A7%81-21331",
     )
 
     embed = bot.build_record_embed(profile)
@@ -3416,7 +3519,7 @@ def test_format_recent_game_kda_bolds_perfect(game, expected):
 
 
 def test_fetch_opgg_summoner_loads_ddragon_champion_ko_once(monkeypatch):
-    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
     ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
     versions_url = bot_module.DDRAGON_VERSIONS_URL
     champion_url = bot_module.DDRAGON_CHAMPION_URL_TEMPLATE.format(version="99.1.1")
@@ -3456,7 +3559,7 @@ def test_fetch_opgg_summoner_loads_ddragon_champion_ko_once(monkeypatch):
 
 
 def test_fetch_opgg_summoner_keeps_builtin_korean_names_when_ddragon_fails(monkeypatch):
-    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    page_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1"
     ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
     versions_url = bot_module.DDRAGON_VERSIONS_URL
     monkeypatch.setattr(bot_module, "_DDRAGON_CHAMPION_LOAD_ATTEMPTED", False)
@@ -7256,3 +7359,407 @@ def test_readme_and_env_example_document_timetable_command_and_env():
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     for key in ("SCHOOL_GRADE=1", "SCHOOL_CLASS=2", "NEIS_API_KEY="):
         assert key in env_example
+
+
+# ---------------------------------------------------------------------------
+# 봇 주인 전용 업데이트 (?업데이트 / /업데이트)
+# ---------------------------------------------------------------------------
+class _FakeGitProcess:
+    def __init__(self, stdout: bytes = b"", stderr: bytes = b"", returncode: int = 0, delay: float = 0.0) -> None:
+        self._stdout = stdout
+        self._stderr = stderr
+        self.returncode = returncode
+        self._delay = delay
+        self.killed = False
+        self.waited = False
+
+    async def communicate(self):
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        return self._stdout, self._stderr
+
+    def kill(self) -> None:
+        self.killed = True
+
+    async def wait(self) -> int:
+        self.waited = True
+        return self.returncode
+
+
+def _make_owner_update_bot(monkeypatch, tmp_path, owner_id: int = 1):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_bot_with_fake_user()
+    bot.owner_id = owner_id
+    bot.status_file_path = str(tmp_path / ".bot_status.json")
+    return bot
+
+
+def test_update_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("업데이트")
+
+    assert command is not None
+    assert command.name == "업데이트"
+    assert set(command.aliases) == {"업뎃", "update"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert command.app_command.name == "업데이트"
+    assert list(command.app_command.parameters) == []
+    assert registered_bot.tree.get_command("업데이트") is not None
+
+    called = []
+
+    async def fake_handle_update(context):
+        called.append(context)
+
+    monkeypatch.setattr(registered_bot, "handle_update", fake_handle_update)
+
+    for content in ["?업데이트", "?업뎃", "?update"]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "업데이트"
+        asyncio.run(registered_bot.invoke(ctx))
+    assert len(called) == 3
+
+
+def test_resolve_bot_owner_id_parses_digits_only():
+    assert bot_module.resolve_bot_owner_id({"BOT_OWNER_ID": "123456789"}) == 123456789
+    assert bot_module.resolve_bot_owner_id({"BOT_OWNER_ID": " 42 "}) == 42
+    assert bot_module.resolve_bot_owner_id({"BOT_OWNER_ID": ""}) == 0
+    assert bot_module.resolve_bot_owner_id({"BOT_OWNER_ID": "abc"}) == 0
+    assert bot_module.resolve_bot_owner_id({}) == 0
+
+
+def test_is_bot_owner_uses_env_override_then_bot_owner(monkeypatch):
+    bot = _make_bot_with_fake_user()
+    bot.owner_id = 777
+
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 1)
+    assert asyncio.run(bot.is_bot_owner(types.SimpleNamespace(id=1))) is True
+    assert asyncio.run(bot.is_bot_owner(types.SimpleNamespace(id=777))) is False
+
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    assert asyncio.run(bot.is_bot_owner(types.SimpleNamespace(id=777))) is True
+    assert asyncio.run(bot.is_bot_owner(types.SimpleNamespace(id=1))) is False
+
+
+def test_handle_update_rejects_non_owner_without_git_or_restart(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path, owner_id=777)
+    ctx = FakeContext(FakeGuild(301, FakeVoiceClient()))  # author id=1 (주인이 아님)
+
+    async def fail_git(*args, **kwargs):
+        raise AssertionError("비주인에게 git pull 을 실행하면 안 됨")
+
+    def fail_restart(*args, **kwargs):
+        raise AssertionError("비주인에게 재시작을 호출하면 안 됨")
+
+    monkeypatch.setattr(bot_module, "run_git_pull", fail_git)
+    monkeypatch.setattr(bot_module, "restart_process", fail_restart)
+
+    asyncio.run(bot.handle_update(ctx))
+
+    assert ctx.sent[-1][0][0] == "봇 주인만 사용할 수 있는 명령어예요."
+    assert ctx.defer_calls == 0
+    assert not (tmp_path / ".bot_status.json").exists()
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "Already up to date.\n",
+        "Already up-to-date.\n",
+        "이미 최신 상태입니다.\n",
+    ],
+)
+def test_handle_update_already_up_to_date_does_not_restart(monkeypatch, tmp_path, output):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeContext(FakeGuild(302, FakeVoiceClient()))
+    restarts = []
+
+    async def fake_pull(*args, **kwargs):
+        return 0, output, ""
+
+    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    assert ctx.sent[-1][0][0] == "이미 최신 버전이에요."
+    assert restarts == []
+    assert ctx.defer_calls == 1
+
+
+@pytest.mark.parametrize(
+    "stdout,stderr,expected_fragment",
+    [
+        (
+            "",
+            "fatal: unable to access 'https://github.com/seoungbeenyu13/discord-music-bot-termux.git/': Could not resolve host: github.com\n",
+            "업데이트에 실패했어요",
+        ),
+        (
+            "",
+            "error: Your local changes to the following files would be overwritten by merge:\n\tbot.py\n",
+            "error: Your local changes",
+        ),
+        ("", "", "업데이트에 실패했어요"),
+    ],
+)
+def test_handle_update_git_pull_failure_reports_error_without_restart(
+    monkeypatch, tmp_path, stdout, stderr, expected_fragment
+):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeContext(FakeGuild(303, FakeVoiceClient()))
+    restarts = []
+
+    async def fake_pull(*args, **kwargs):
+        return 1, stdout, stderr
+
+    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    message = ctx.sent[-1][0][0]
+    assert expected_fragment in message
+    assert "Traceback" not in message
+    assert restarts == []
+    assert not (tmp_path / ".bot_status.json").exists()
+
+
+def test_handle_update_timeout_reports_clean_error_without_restart(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeContext(FakeGuild(304, FakeVoiceClient()))
+    restarts = []
+
+    async def fake_pull(*args, **kwargs):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    message = ctx.sent[-1][0][0]
+    assert "30초" in message
+    assert "업데이트가" in message
+    assert restarts == []
+
+
+def test_handle_update_missing_git_reports_clean_error_without_restart(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeContext(FakeGuild(305, FakeVoiceClient()))
+    restarts = []
+
+    async def fake_pull(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    assert "git을 찾을 수 없어요" in ctx.sent[-1][0][0]
+    assert restarts == []
+
+
+def test_handle_update_success_replies_commit_and_restarts(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeContext(FakeGuild(306, FakeVoiceClient()))
+    restarts = []
+
+    async def fake_pull(*args, **kwargs):
+        return (
+            0,
+            "Updating 1111111..2222222\nFast-forward\n bot.py | 10 +++++-----\n",
+            "",
+        )
+
+    async def fake_commit(*args, **kwargs):
+        return "2222222 업데이트 명령 추가"
+
+    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    monkeypatch.setattr(bot_module, "fetch_git_latest_commit", fake_commit)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    message = ctx.sent[-1][0][0]
+    assert message.startswith("업데이트 완료. 봇을 재시작할게요.")
+    assert "2222222 업데이트 명령 추가" in message
+    assert restarts == ["restart"]
+    assert ctx.defer_calls == 1
+    # ?상태 가 크래시로 보지 않도록 정상 종료 표시가 남는다
+    record = json.loads((tmp_path / ".bot_status.json").read_text(encoding="utf-8"))
+    assert "stopped_at" in record
+    assert record["stopped_at"] == record["last_alive_at"]
+
+
+def test_handle_update_success_without_commit_summary_still_restarts(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeContext(FakeGuild(307, FakeVoiceClient()))
+    restarts = []
+
+    async def fake_pull(*args, **kwargs):
+        return 0, "Fast-forward\n", ""
+
+    async def fake_commit(*args, **kwargs):
+        return ""
+
+    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    monkeypatch.setattr(bot_module, "fetch_git_latest_commit", fake_commit)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    assert ctx.sent[-1][0][0] == "업데이트 완료. 봇을 재시작할게요."
+    assert restarts == ["restart"]
+
+
+def test_restart_after_update_marks_clean_shutdown_then_execv(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    events = []
+
+    original_mark = bot.mark_clean_shutdown
+
+    def spy_mark(*args, **kwargs):
+        events.append("mark_clean_shutdown")
+        return original_mark(*args, **kwargs)
+
+    original_close = bot.close
+
+    async def spy_close():
+        events.append("close")
+        await original_close()
+
+    monkeypatch.setattr(bot, "mark_clean_shutdown", spy_mark)
+    monkeypatch.setattr(bot, "close", spy_close)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: events.append("execv"))
+
+    asyncio.run(bot.restart_after_update())
+
+    assert events == ["mark_clean_shutdown", "close", "execv"]
+    record = json.loads((tmp_path / ".bot_status.json").read_text(encoding="utf-8"))
+    assert record["stopped_at"] == record["last_alive_at"]
+
+
+def test_restart_process_flushes_streams_and_calls_execv_with_same_args(monkeypatch):
+    calls = []
+    flushed = []
+    monkeypatch.setattr(
+        bot_module.os,
+        "execv",
+        lambda exe, argv: calls.append((exe, argv)),
+    )
+    monkeypatch.setattr(
+        bot_module.sys,
+        "stdout",
+        types.SimpleNamespace(flush=lambda: flushed.append("stdout")),
+    )
+    monkeypatch.setattr(
+        bot_module.sys,
+        "stderr",
+        types.SimpleNamespace(flush=lambda: flushed.append("stderr")),
+    )
+    monkeypatch.setattr(bot_module.sys, "argv", ["bot.py", "--시험"])
+
+    bot_module.restart_process()
+
+    expected_argv = [
+        bot_module.sys.executable,
+        str((PROJECT_ROOT / "bot.py").resolve()),
+        "--시험",
+    ]
+    assert calls == [(bot_module.sys.executable, expected_argv)]
+    assert flushed == ["stdout", "stderr"]
+
+
+def test_run_git_pull_uses_subprocess_exec_without_shell_in_base_dir(monkeypatch):
+    recorded = {}
+
+    async def fake_exec(*args, **kwargs):
+        recorded["args"] = args
+        recorded["kwargs"] = kwargs
+        return _FakeGitProcess(stdout=b"Already up to date.\n")
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
+
+    returncode, stdout, stderr = asyncio.run(bot_module.run_git_pull())
+
+    assert returncode == 0
+    assert stdout == "Already up to date.\n"
+    assert stderr == ""
+    assert recorded["args"] == ("git", "pull", "--ff-only")
+    assert recorded["kwargs"]["cwd"] == bot_module.BASE_DIR
+    assert "shell" not in recorded["kwargs"]
+    assert recorded["kwargs"]["stdout"] == bot_module.asyncio.subprocess.PIPE
+    assert recorded["kwargs"]["stderr"] == bot_module.asyncio.subprocess.PIPE
+    assert recorded["kwargs"]["env"]["GIT_TERMINAL_PROMPT"] == "0"
+
+
+def test_run_git_pull_kills_process_and_raises_on_timeout(monkeypatch):
+    proc = _FakeGitProcess(delay=0.5)
+
+    async def fake_exec(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(bot_module.run_git_pull(timeout=0.05))
+
+    assert proc.killed is True
+    assert proc.waited is True
+
+
+def test_fetch_git_latest_commit_returns_first_line_or_empty(monkeypatch):
+    async def fake_exec(*args, **kwargs):
+        assert args == ("git", "log", "-1", "--oneline")
+        return _FakeGitProcess(stdout="abc1234 업데이트 명령 추가\n".encode("utf-8"))
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
+    assert asyncio.run(bot_module.fetch_git_latest_commit()) == "abc1234 업데이트 명령 추가"
+
+    async def failing_exec(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", failing_exec)
+    assert asyncio.run(bot_module.fetch_git_latest_commit()) == ""
+
+
+def test_is_git_up_to_date_output_detects_english_and_korean():
+    assert bot_module.is_git_up_to_date_output("Already up to date.\n") is True
+    assert bot_module.is_git_up_to_date_output("Already up-to-date.\n") is True
+    assert bot_module.is_git_up_to_date_output("이미 최신 상태입니다.\n") is True
+    assert bot_module.is_git_up_to_date_output("Updating 111..222\nFast-forward\n") is False
+
+
+def test_help_embed_lists_update_command_without_description_or_footer():
+    ctx = FakeContext(FakeGuild(98, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["?업데이트"] == "봇 주인 전용: 깃허브 최신 코드 받아 재시작 (업뎃, update)"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert all(name.startswith("?") for name in fields)
+    assert not _contains_emoji(fields["?업데이트"])
+    assert not _contains_emoji("?업데이트")
+
+
+def test_readme_and_env_example_document_update_command_and_owner_env():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    update_row = next(
+        line for line in readme.splitlines() if line.startswith("| `/업데이트")
+    )
+    assert "`?업데이트`" in update_row
+    assert "`?업뎃`" in update_row
+    assert "`?update`" in update_row
+    assert "봇 주인 전용" in update_row
+    assert "`?업데이트`" in readme
+    assert "BOT_OWNER_ID" in readme
+    assert "git pull --ff-only" in readme
+
+    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "BOT_OWNER_ID=" in env_example
