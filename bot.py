@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import xml.etree.ElementTree as ET
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -1933,7 +1934,7 @@ def format_environment_text() -> str:
 
 
 # ---------------------------------------------------------------------------
-# 아침 브리핑 (?브리핑) — 춘천 날씨·미세먼지·강원중 급식
+# 아침 브리핑 (?브리핑) — 춘천 날씨·미세먼지·강원중 급식·주요 뉴스
 # ---------------------------------------------------------------------------
 BRIEFING_CONFIG_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), ".briefing_config.json"
@@ -1967,10 +1968,21 @@ OPEN_METEO_WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 OPEN_METEO_AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 NEIS_MEAL_URL = "https://open.neis.go.kr/hub/mealServiceDietInfo"
 
+# 주요 뉴스 (Google News 한국 RSS) — 표준 라이브러리 xml.etree.ElementTree 로 파싱
+NEWS_RSS_URL = "https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko"
+NEWS_TIMEOUT_SECONDS = 8.0
+NEWS_USER_AGENT = "Mozilla/5.0"
+NEWS_RSS_HEADERS = {"User-Agent": NEWS_USER_AGENT}
+MAX_BRIEFING_NEWS = 4
+NEWS_TITLE_LIMIT = 80
+NEWS_FIELD_CHAR_BUDGET = 1000  # Discord 필드 값 한도(1024자)보다 여유 있게
+
 BRIEFING_MEAL_EMPTY_MESSAGE = "오늘은 등록된 급식이 없어요. (주말·방학·휴교일)"
 BRIEFING_WEATHER_ERROR_MESSAGE = "날씨 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
 BRIEFING_AIR_ERROR_MESSAGE = "미세먼지 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
 BRIEFING_MEAL_ERROR_MESSAGE = "급식 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
+BRIEFING_NEWS_ERROR_MESSAGE = "뉴스를 불러오지 못했어요."
+BRIEFING_NEWS_EMPTY_MESSAGE = "표시할 주요 뉴스가 없어요."
 BRIEFING_GENERIC_ERROR_MESSAGE = "브리핑을 불러오는 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
 
 KOREAN_WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
@@ -2028,13 +2040,21 @@ class AirQualityInfo:
 
 
 @dataclass
+class NewsItem:
+    title: str
+    link: str = ""
+
+
+@dataclass
 class BriefingData:
     weather: Optional[WeatherInfo] = None
     air_quality: Optional[AirQualityInfo] = None
     meal_menu: Optional[List[str]] = None  # None = 등록된 급식 없음
+    news: List[NewsItem] = field(default_factory=list)
     weather_failed: bool = False
     air_failed: bool = False
     meal_failed: bool = False
+    news_failed: bool = False
 
 
 def _coerce_float(value: object) -> Optional[float]:
@@ -2324,6 +2344,96 @@ def parse_meal_payload(payload: object) -> Optional[List[str]]:
     return lines or None
 
 
+def parse_news_rss(
+    xml_text: object, limit: int = MAX_BRIEFING_NEWS
+) -> Optional[List[NewsItem]]:
+    """Google News 한국 RSS XML에서 상위 기사(제목·링크)를 뽑는다.
+
+    XML이 깨져 있거나 형식이 어긋나면 None(실패), 정상 XML이면 기사 목록(0개일 수 있음)을 돌려준다.
+    """
+    if isinstance(xml_text, str):
+        if not xml_text.strip():
+            return None
+        payload: object = xml_text.encode("utf-8")
+    elif isinstance(xml_text, (bytes, bytearray)):
+        payload = bytes(xml_text)
+    else:
+        return None
+    try:
+        root = ET.fromstring(payload)
+    except (ET.ParseError, ValueError, TypeError):
+        return None
+    channel = root.find("channel")
+    if channel is None:
+        return None
+    items: List[NewsItem] = []
+    for item in channel.findall("item"):
+        if len(items) >= limit:
+            break
+        title = re.sub(r"\s+", " ", item.findtext("title") or "").strip()
+        if not title:
+            continue
+        link = (item.findtext("link") or "").strip()
+        items.append(NewsItem(title=title, link=link))
+    return items
+
+
+def _sanitize_news_link(link: object) -> str:
+    """`[제목](링크)` 마크다운을 깨뜨리는 문자를 링크에서 제거한다."""
+    url = str(link or "").strip()
+    if not url or not re.match(r"^https?://", url, re.IGNORECASE):
+        return ""
+    if any(ch.isspace() for ch in url) or any(ch in url for ch in "()<>"):
+        url = (
+            url.replace("<", "%3C")
+            .replace(">", "%3E")
+            .replace("(", "%28")
+            .replace(")", "%29")
+        )
+        url = re.sub(r"\s", "%20", url)
+    return url
+
+
+def format_news_text(
+    items: Iterable[NewsItem],
+    *,
+    max_items: int = MAX_BRIEFING_NEWS,
+    budget: int = NEWS_FIELD_CHAR_BUDGET,
+) -> str:
+    """주요 뉴스 목록을 임베드 필드용 텍스트로 만든다.
+
+    `1. [제목](링크)` 형식을 기본으로 하고, 링크까지 넣으면 글자 예산(budget)을 넘는 기사는
+    링크 없이 `1. 제목`으로 남긴다. 제목만으로도 예산을 넘으면 뒤에서부터 덜어 낸다.
+    """
+    selected = [
+        item for item in (items or []) if re.sub(r"\s+", " ", item.title or "").strip()
+    ][:max_items]
+    if not selected:
+        return ""
+
+    plain_lines: List[str] = []
+    linked_lines: List[Optional[str]] = []
+    for index, item in enumerate(selected, start=1):
+        title = safe_title(item.title, NEWS_TITLE_LIMIT)
+        plain_line = f"{index}. {title}"
+        link = _sanitize_news_link(item.link)
+        plain_lines.append(plain_line)
+        linked_lines.append(f"{index}. [{title}]({link})" if link else None)
+
+    while len(plain_lines) > 1 and len("\n".join(plain_lines)) > budget:
+        plain_lines.pop()
+        linked_lines.pop()
+
+    lines = list(plain_lines)
+    for index, linked_line in enumerate(linked_lines):
+        if linked_line is None:
+            continue
+        candidate = lines[:index] + [linked_line] + lines[index + 1:]
+        if len("\n".join(candidate)) <= budget:
+            lines = candidate
+    return "\n".join(lines)[:budget]
+
+
 def build_weather_url() -> str:
     query = urllib.parse.urlencode(
         {
@@ -2379,6 +2489,24 @@ async def _briefing_get_json(
         return status, None
 
 
+async def _briefing_get_text(
+    session: aiohttp.ClientSession,
+    url: str,
+    *,
+    headers: Optional[Dict[str, str]] = None,
+    timeout: Optional[float] = None,
+) -> Tuple[int, str]:
+    kwargs: Dict[str, object] = {}
+    if headers:
+        kwargs["headers"] = headers
+    if timeout is not None:
+        kwargs["timeout"] = aiohttp.ClientTimeout(total=timeout)
+    async with session.get(url, **kwargs) as resp:
+        status = resp.status
+        text = await resp.text(errors="replace")
+    return status, text or ""
+
+
 def _briefing_ok_payload(result: object) -> Optional[object]:
     if isinstance(result, BaseException) or not isinstance(result, tuple):
         return None
@@ -2388,25 +2516,47 @@ def _briefing_ok_payload(result: object) -> Optional[object]:
     return payload
 
 
+async def fetch_news_rss(
+    session: aiohttp.ClientSession, url: Optional[str] = None
+) -> Optional[List[NewsItem]]:
+    """Google News 한국 RSS를 받아 파싱한다. 실패(HTTP 오류·깨진 XML)하면 None."""
+    status, text = await _briefing_get_text(
+        session,
+        url or NEWS_RSS_URL,
+        headers=NEWS_RSS_HEADERS,
+        timeout=NEWS_TIMEOUT_SECONDS,
+    )
+    if status != 200 or not text.strip():
+        return None
+    return parse_news_rss(text)
+
+
 async def fetch_briefing_data(
     moment: Optional[datetime] = None, *, timeout: float = BRIEFING_TIMEOUT_SECONDS
 ) -> BriefingData:
-    """춘천 날씨·미세먼지·강원중 급식을 한 번에 조회한다. 실패한 항목은 플래그만 세운다."""
+    """춘천 날씨·미세먼지·강원중 급식·주요 뉴스를 한 번에 조회한다. 실패한 항목은 플래그만 세운다."""
     kst_now = to_kst(moment)
     ymd = kst_now.strftime("%Y%m%d")
     timeout_cfg = aiohttp.ClientTimeout(total=timeout)
     data = BriefingData()
     try:
         async with aiohttp.ClientSession(timeout=timeout_cfg) as session:
-            weather_res, air_res, meal_res = await asyncio.gather(
+            weather_res, air_res, meal_res, news_res = await asyncio.gather(
                 _briefing_get_json(session, build_weather_url()),
                 _briefing_get_json(session, build_air_quality_url()),
                 _briefing_get_json(session, build_meal_url(ymd)),
+                # 뉴스는 8초 제한·브라우저 User-Agent 로 따로 요청한다.
+                fetch_news_rss(session, NEWS_RSS_URL),
                 return_exceptions=True,
             )
     except Exception as exc:
         logger.warning("아침 브리핑 조회 실패: %s", exc)
-        return BriefingData(weather_failed=True, air_failed=True, meal_failed=True)
+        return BriefingData(
+            weather_failed=True,
+            air_failed=True,
+            meal_failed=True,
+            news_failed=True,
+        )
 
     weather_payload = _briefing_ok_payload(weather_res)
     if weather_payload is None:
@@ -2432,6 +2582,12 @@ async def fetch_briefing_data(
         data.meal_failed = True
     else:
         data.meal_menu = parse_meal_payload(meal_payload)
+
+    if isinstance(news_res, BaseException) or not isinstance(news_res, list):
+        logger.warning("아침 브리핑 뉴스 조회 실패: %s", news_res)
+        data.news_failed = True
+    else:
+        data.news = news_res
     return data
 
 
@@ -2494,6 +2650,15 @@ def build_briefing_embed(
     else:
         meal_value = BRIEFING_MEAL_EMPTY_MESSAGE
 
+    if data.news_failed:
+        news_value = BRIEFING_NEWS_ERROR_MESSAGE
+    elif data.news:
+        news_value = format_news_text(data.news)
+        if not news_value:
+            news_value = BRIEFING_NEWS_EMPTY_MESSAGE
+    else:
+        news_value = BRIEFING_NEWS_EMPTY_MESSAGE
+
     embed.add_field(
         name=f"{WEATHER_CITY_NAME} 날씨",
         value=_clip_embed_value(weather_value),
@@ -2501,6 +2666,7 @@ def build_briefing_embed(
     )
     embed.add_field(name="미세먼지", value=_clip_embed_value(air_value), inline=False)
     embed.add_field(name="강원중학교 급식", value=_clip_embed_value(meal_value), inline=False)
+    embed.add_field(name="주요 뉴스", value=_clip_embed_value(news_value), inline=False)
     return embed
 
 

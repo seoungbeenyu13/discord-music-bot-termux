@@ -3040,6 +3040,7 @@ class _FakeHttpSession:
         self.headers = kwargs.get("headers")
         self.timeout = kwargs.get("timeout")
         self.requested_urls = []
+        self.request_kwargs = []
         self.closed = False
 
     async def __aenter__(self):
@@ -3049,8 +3050,9 @@ class _FakeHttpSession:
         self.closed = True
         return False
 
-    def get(self, url: str):
+    def get(self, url: str, **kwargs):
         self.requested_urls.append(url)
+        self.request_kwargs.append(kwargs)
         result = self.responses.get(url, (404, "not found"))
         if isinstance(result, Exception):
             raise result
@@ -4511,11 +4513,31 @@ def _briefing_meal_payload():
     }
 
 
+def _briefing_news_rss(items=None):
+    entries = items if items is not None else [
+        ("[속보] 춘천 아침 한파", "https://news.google.com/rss/articles/news-1?oc=5"),
+        ("오늘의 주요 뉴스 2", "https://news.google.com/rss/articles/news-2?oc=5"),
+        ("오늘의 주요 뉴스 3", "https://news.google.com/rss/articles/news-3?oc=5"),
+        ("오늘의 주요 뉴스 4", "https://news.google.com/rss/articles/news-4?oc=5"),
+        ("상위 4개에서 잘릴 기사 5", "https://news.google.com/rss/articles/news-5?oc=5"),
+    ]
+    body = "".join(
+        f"<item><title>{title}</title><link>{link}</link></item>"
+        for title, link in entries
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<rss version="2.0"><channel><title>주요 뉴스 - Google 뉴스</title>'
+        f"{body}</channel></rss>"
+    )
+
+
 def _briefing_data_full():
     return bot_module.BriefingData(
         weather=bot_module.parse_weather_payload(_briefing_weather_payload()),
         air_quality=bot_module.parse_air_quality_payload(_briefing_air_payload()),
         meal_menu=bot_module.parse_meal_payload(_briefing_meal_payload()),
+        news=bot_module.parse_news_rss(_briefing_news_rss()),
     )
 
 
@@ -4857,6 +4879,7 @@ def test_fetch_briefing_data_parses_all_three_sources(monkeypatch):
             weather_url: (200, json.dumps(_briefing_weather_payload())),
             air_url: (200, json.dumps(_briefing_air_payload())),
             meal_url: (200, json.dumps(_briefing_meal_payload(), ensure_ascii=False)),
+            bot_module.NEWS_RSS_URL: (200, _briefing_news_rss()),
         },
     )
 
@@ -4865,6 +4888,7 @@ def test_fetch_briefing_data_parses_all_three_sources(monkeypatch):
     assert data.weather_failed is False
     assert data.air_failed is False
     assert data.meal_failed is False
+    assert data.news_failed is False
     assert data.weather is not None and data.weather.temperature == -2.1
     assert data.weather.weather_code == 1
     assert data.weather.temp_max == 6.2
@@ -4876,7 +4900,24 @@ def test_fetch_briefing_data_parses_all_three_sources(monkeypatch):
         "해물볶음우동",
         "감귤(생과)",
     ]
-    assert set(sessions[0].requested_urls) == {weather_url, air_url, meal_url}
+    assert [item.title for item in data.news] == [
+        "[속보] 춘천 아침 한파",
+        "오늘의 주요 뉴스 2",
+        "오늘의 주요 뉴스 3",
+        "오늘의 주요 뉴스 4",
+    ]
+    assert set(sessions[0].requested_urls) == {
+        weather_url,
+        air_url,
+        meal_url,
+        bot_module.NEWS_RSS_URL,
+    }
+    news_index = sessions[0].requested_urls.index(bot_module.NEWS_RSS_URL)
+    news_kwargs = sessions[0].request_kwargs[news_index]
+    assert news_kwargs["headers"] == {"User-Agent": "Mozilla/5.0"}
+    assert news_kwargs["timeout"].total == 8.0
+    assert bot_module.NEWS_TIMEOUT_SECONDS == 8.0
+    assert bot_module.NEWS_RSS_URL == "https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko"
     assert sessions[0].closed is True
     assert sessions[0].timeout.total == bot_module.BRIEFING_TIMEOUT_SECONDS
 
@@ -4898,6 +4939,7 @@ def test_fetch_briefing_data_marks_partial_failures_and_no_meal_independently(mo
                     ensure_ascii=False,
                 ),
             ),
+            bot_module.NEWS_RSS_URL: (503, "unavailable"),
         },
     )
 
@@ -4907,6 +4949,8 @@ def test_fetch_briefing_data_marks_partial_failures_and_no_meal_independently(mo
     assert data.air_failed is True
     assert data.meal_failed is False
     assert data.meal_menu is None
+    assert data.news_failed is True
+    assert data.news == []
 
 
 def test_fetch_briefing_data_handles_non_json_meal_response_as_failure(monkeypatch):
@@ -4920,6 +4964,7 @@ def test_fetch_briefing_data_handles_non_json_meal_response_as_failure(monkeypat
             weather_url: (200, "<html>oops</html>"),
             air_url: (200, json.dumps(_briefing_air_payload())),
             meal_url: (200, "not json"),
+            bot_module.NEWS_RSS_URL: (200, _briefing_news_rss()),
         },
     )
 
@@ -4928,6 +4973,71 @@ def test_fetch_briefing_data_handles_non_json_meal_response_as_failure(monkeypat
     assert data.weather_failed is True
     assert data.air_failed is False
     assert data.meal_failed is True
+    assert data.news_failed is False
+    assert len(data.news) == 4
+
+
+@pytest.mark.parametrize(
+    "news_response",
+    [
+        (200, "<rss><channel><item><title>깨진 XML"),
+        (200, "<html>oops</html>"),
+        (200, ""),
+        (500, "internal error"),
+        aiohttp.ClientError("news down"),
+    ],
+)
+def test_fetch_briefing_data_news_failure_does_not_break_other_sections(
+    monkeypatch, news_response
+):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    weather_url = bot_module.build_weather_url()
+    air_url = bot_module.build_air_quality_url()
+    meal_url = bot_module.build_meal_url("20261222")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            weather_url: (200, json.dumps(_briefing_weather_payload())),
+            air_url: (200, json.dumps(_briefing_air_payload())),
+            meal_url: (200, json.dumps(_briefing_meal_payload(), ensure_ascii=False)),
+            bot_module.NEWS_RSS_URL: news_response,
+        },
+    )
+
+    data = asyncio.run(bot_module.fetch_briefing_data(moment))
+
+    assert data.weather_failed is False
+    assert data.air_failed is False
+    assert data.meal_failed is False
+    assert data.weather is not None
+    assert data.air_quality is not None
+    assert data.meal_menu is not None
+    assert data.news_failed is True
+    assert data.news == []
+
+
+def test_fetch_briefing_data_news_empty_feed_is_not_a_failure(monkeypatch):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    weather_url = bot_module.build_weather_url()
+    air_url = bot_module.build_air_quality_url()
+    meal_url = bot_module.build_meal_url("20261222")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            weather_url: (200, json.dumps(_briefing_weather_payload())),
+            air_url: (200, json.dumps(_briefing_air_payload())),
+            meal_url: (200, json.dumps(_briefing_meal_payload(), ensure_ascii=False)),
+            bot_module.NEWS_RSS_URL: (
+                200,
+                '<rss version="2.0"><channel><title>주요 뉴스</title></channel></rss>',
+            ),
+        },
+    )
+
+    data = asyncio.run(bot_module.fetch_briefing_data(moment))
+
+    assert data.news_failed is False
+    assert data.news == []
 
 
 def test_build_briefing_embed_is_clean_without_emoji_and_has_all_fields(monkeypatch):
@@ -4939,7 +5049,12 @@ def test_build_briefing_embed_is_clean_without_emoji_and_has_all_fields(monkeypa
     assert embed.title == "2026년 12월 22일 (화요일) 아침 브리핑"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
-    assert [field.name for field in embed.fields] == ["춘천 날씨", "미세먼지", "강원중학교 급식"]
+    assert [field.name for field in embed.fields] == [
+        "춘천 날씨",
+        "미세먼지",
+        "강원중학교 급식",
+        "주요 뉴스",
+    ]
     assert all(field.inline is False for field in embed.fields)
     fields = _embed_fields(embed)
     assert fields["춘천 날씨"] == (
@@ -4949,6 +5064,12 @@ def test_build_briefing_embed_is_clean_without_emoji_and_has_all_fields(monkeypa
     assert fields["미세먼지"] == "미세먼지(PM10) 40 (보통) · 초미세먼지(PM2.5) 34 (보통)"
     assert fields["강원중학교 급식"] == (
         "찰보리밥\n한우샤브샤브\n물미역오이초무침\n해물볶음우동\n감귤(생과)"
+    )
+    assert fields["주요 뉴스"] == (
+        "1. [(속보) 춘천 아침 한파](https://news.google.com/rss/articles/news-1?oc=5)\n"
+        "2. [오늘의 주요 뉴스 2](https://news.google.com/rss/articles/news-2?oc=5)\n"
+        "3. [오늘의 주요 뉴스 3](https://news.google.com/rss/articles/news-3?oc=5)\n"
+        "4. [오늘의 주요 뉴스 4](https://news.google.com/rss/articles/news-4?oc=5)"
     )
     all_text = "\n".join(
         [embed.title or ""]
@@ -4986,7 +5107,12 @@ def test_build_briefing_embed_shows_no_meal_message_for_info_200():
 def test_build_briefing_embed_shows_error_messages_for_failed_parts():
     moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
     embed = bot_module.build_briefing_embed(
-        bot_module.BriefingData(weather_failed=True, air_failed=True, meal_failed=True),
+        bot_module.BriefingData(
+            weather_failed=True,
+            air_failed=True,
+            meal_failed=True,
+            news_failed=True,
+        ),
         moment,
     )
 
@@ -4994,6 +5120,175 @@ def test_build_briefing_embed_shows_error_messages_for_failed_parts():
     assert fields["춘천 날씨"] == bot_module.BRIEFING_WEATHER_ERROR_MESSAGE
     assert fields["미세먼지"] == bot_module.BRIEFING_AIR_ERROR_MESSAGE
     assert fields["강원중학교 급식"] == bot_module.BRIEFING_MEAL_ERROR_MESSAGE
+    assert fields["주요 뉴스"] == "뉴스를 불러오지 못했어요."
+    assert [field.name for field in embed.fields][-1] == "주요 뉴스"
+    assert not _contains_emoji(fields["주요 뉴스"])
+
+
+def test_build_briefing_embed_shows_empty_news_message_and_places_field_after_meal():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    data = _briefing_data_full()
+    data.news = []
+
+    embed = bot_module.build_briefing_embed(data, moment)
+
+    assert [field.name for field in embed.fields] == [
+        "춘천 날씨",
+        "미세먼지",
+        "강원중학교 급식",
+        "주요 뉴스",
+    ]
+    news_field = _embed_fields(embed)["주요 뉴스"]
+    assert news_field == "표시할 주요 뉴스가 없어요."
+    assert not _contains_emoji(news_field)
+    assert not _contains_emoji("주요 뉴스")
+
+
+def test_build_briefing_embed_news_field_never_exceeds_discord_1024_limit():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    data = _briefing_data_full()
+    data.news = [
+        bot_module.NewsItem(
+            f"[{i}번] " + "긴제목" * 30,
+            "https://news.google.com/rss/articles/" + "x" * 500,
+        )
+        for i in range(1, 5)
+    ]
+
+    embed = bot_module.build_briefing_embed(data, moment)
+
+    news_field = _embed_fields(embed)["주요 뉴스"]
+    assert len(news_field) <= 1024
+    assert len(news_field) <= bot_module.NEWS_FIELD_CHAR_BUDGET
+    assert news_field.startswith("1. [")
+    # 링크가 너무 길어 일부 기사는 링크 없이 제목만 남는다.
+    assert news_field.count("](") < 4
+    lines = news_field.splitlines()
+    assert 1 <= len(lines) <= 4
+    assert all(line.startswith(f"{idx}. ") for idx, line in enumerate(lines, start=1))
+    assert not _contains_emoji(news_field)
+
+
+def test_parse_news_rss_takes_top_four_items_in_order():
+    items = bot_module.parse_news_rss(_briefing_news_rss())
+
+    assert items is not None
+    assert bot_module.MAX_BRIEFING_NEWS == 4
+    assert len(items) == 4
+    assert [item.title for item in items] == [
+        "[속보] 춘천 아침 한파",
+        "오늘의 주요 뉴스 2",
+        "오늘의 주요 뉴스 3",
+        "오늘의 주요 뉴스 4",
+    ]
+    assert items[0].link == "https://news.google.com/rss/articles/news-1?oc=5"
+    assert all("잘릴 기사 5" not in item.title for item in items)
+
+
+def test_parse_news_rss_accepts_bytes_and_skips_blank_titles():
+    xml = _briefing_news_rss(
+        [
+            ("   ", "https://example.com/blank"),
+            ("앞뒤   공백   정리", "https://example.com/a"),
+        ]
+    ).encode("utf-8")
+
+    items = bot_module.parse_news_rss(xml)
+
+    assert items == [bot_module.NewsItem("앞뒤 공백 정리", "https://example.com/a")]
+
+
+def test_parse_news_rss_returns_empty_list_for_valid_xml_without_items():
+    xml = '<rss version="2.0"><channel><title>주요 뉴스</title></channel></rss>'
+    assert bot_module.parse_news_rss(xml) == []
+
+
+@pytest.mark.parametrize(
+    "xml_text",
+    [
+        "",
+        "   ",
+        "<rss><channel><item><title>깨진 XML",
+        "<html>oops</html>",
+        None,
+        123,
+    ],
+)
+def test_parse_news_rss_returns_none_for_malformed_or_bad_input(xml_text):
+    assert bot_module.parse_news_rss(xml_text) is None
+
+
+def test_format_news_text_escapes_brackets_and_builds_markdown_links():
+    items = [
+        bot_module.NewsItem(
+            "[속보] [단독] 제목_테스트",
+            "https://news.google.com/rss/articles/abc(1)?oc=5",
+        )
+    ]
+
+    text = bot_module.format_news_text(items)
+
+    assert text.startswith("1. [")
+    assert "[속보]" not in text
+    assert "(속보) (단독)" in text
+    assert "제목\\_테스트" in text
+    assert "](https://news.google.com/rss/articles/abc%281%29?oc=5)" in text
+    # 제목 안에 대괄호가 없어 `[제목](링크)` 링크가 깨지지 않는다.
+    assert text.count("](") == 1
+    assert not _contains_emoji(text)
+
+
+def test_format_news_text_uses_plain_line_when_link_missing_or_invalid():
+    items = [
+        bot_module.NewsItem("링크 없는 기사", ""),
+        bot_module.NewsItem("javascript 링크 기사", "javascript:alert(1)"),
+    ]
+
+    assert bot_module.format_news_text(items) == (
+        "1. 링크 없는 기사\n2. javascript 링크 기사"
+    )
+
+
+def test_format_news_text_returns_empty_string_for_no_items():
+    assert bot_module.format_news_text([]) == ""
+    assert bot_module.format_news_text([bot_module.NewsItem("   ", "https://example.com")]) == ""
+
+
+def test_format_news_text_falls_back_to_plain_lines_when_links_exceed_1000_chars():
+    items = [
+        bot_module.NewsItem(
+            f"뉴스 제목 {i}",
+            f"https://news.google.com/rss/articles/{'a' * 300}-{i}?oc=5",
+        )
+        for i in range(1, 5)
+    ]
+
+    text = bot_module.format_news_text(items)
+
+    assert len(text) <= 1000
+    lines = text.splitlines()
+    assert len(lines) == 4
+    assert lines[0].startswith("1. [뉴스 제목 1](")
+    # 링크까지 넣으면 예산을 넘는 기사는 링크 없이 번호와 제목만 남는다.
+    plain_lines = [line for line in lines if "](" not in line]
+    assert plain_lines
+    assert all(line == f"{idx}. 뉴스 제목 {idx}" for idx, line in enumerate(lines, start=1) if "](" not in line)
+
+
+def test_format_news_text_trims_items_when_even_plain_titles_exceed_budget():
+    items = [
+        bot_module.NewsItem(f"아주 긴 제목 {i} " + "가" * 60, f"https://example.com/{i}")
+        for i in range(1, 5)
+    ]
+
+    text = bot_module.format_news_text(items, budget=120)
+
+    assert len(text) <= 120
+    lines = text.splitlines()
+    assert 1 <= len(lines) < 4
+    assert lines[0].startswith("1. ")
+    assert "아주 긴 제목 1" in lines[0]
+    assert "아주 긴 제목 4" not in text
 
 
 def test_format_weather_and_air_text_handles_missing_values():
@@ -5344,7 +5639,12 @@ def test_run_briefing_tick_sends_at_0700_kst_and_never_twice_same_day(tmp_path, 
     assert len(channel.sent) == 1
     embed = channel.sent[0]["embed"]
     assert embed.title == "2026년 12월 22일 (화요일) 아침 브리핑"
-    assert [field.name for field in embed.fields] == ["춘천 날씨", "미세먼지", "강원중학교 급식"]
+    assert [field.name for field in embed.fields] == [
+        "춘천 날씨",
+        "미세먼지",
+        "강원중학교 급식",
+        "주요 뉴스",
+    ]
     assert len(calls) == 1
 
     # 같은 날 다시 확인해도 중복 발송하지 않는다
@@ -5606,7 +5906,12 @@ def test_handle_briefing_sends_embed(monkeypatch):
     assert ctx.defer_calls == 1
     embed = ctx.sent[-1][1]["embed"]
     assert embed.title.endswith("아침 브리핑")
-    assert [field.name for field in embed.fields] == ["춘천 날씨", "미세먼지", "강원중학교 급식"]
+    assert [field.name for field in embed.fields] == [
+        "춘천 날씨",
+        "미세먼지",
+        "강원중학교 급식",
+        "주요 뉴스",
+    ]
 
 
 def test_handle_briefing_sends_error_message_when_fetch_raises(monkeypatch):
