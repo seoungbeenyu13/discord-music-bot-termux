@@ -1,0 +1,151 @@
+# 🎵 폰용 디스코드 노래봇 (Termux)
+
+남는 안드로이드 폰에서 **Termux**로 돌리는 가벼운 유튜브 노래봇입니다.
+Java/Lavalink 없이 **Python + discord.py[voice] + yt-dlp + ffmpeg** 만으로 동작해서 RAM과 배터리를 아껴요.
+
+## 폴더 구성
+
+| 파일 | 역할 |
+|---|---|
+| `bot.py` | 봇 본체 (슬래시 명령 + `!` 접두사 명령 + 버튼 UI) |
+| `requirements.txt` | 파이썬 패키지 목록 |
+| `setup_termux.sh` | Termux 원클릭 설치 스크립트 |
+| `.env.example` | 토큰 설정 예시 (복사해서 `.env` 로 사용) |
+| `README.md` | 이 안내서 |
+
+---
+
+## 1. Termux 설치
+
+- **F-Droid (권장)**: https://f-droid.org/packages/com.termux/
+- **GitHub 공식 releases (권장)**: https://github.com/termux/termux-app/releases
+
+> ⚠️ **Play 스토어판 Termux는 구버전이라 패키지 설치·빌드가 자주 실패해요.** 꼭 F-Droid나 GitHub 공식판을 쓰세요.
+
+---
+
+## 2. 디스코드 봇 만들기 & 서버에 초대
+
+1. https://discord.com/developers/applications 접속 → **New Application** → 이름 입력 → Create
+2. 왼쪽 **Bot** 탭 → **Reset Token** → 표시된 토큰 복사
+   - 토큰은 창을 닫으면 다시 못 보니 바로 메모해 두세요.
+3. 같은 **Bot** 탭 아래 **Privileged Gateway Intents** → **Message Content Intent** 를 **켜기(ON)**
+   - `!재생` 같은 접두사 명령에 필요해요.
+   - Server Members Intent, Presence Intent는 꺼 둬도 됩니다.
+4. 왼쪽 **OAuth2** → **URL Generator**
+   - **Scopes**: `bot`, `applications.commands` 체크
+   - **Bot Permissions**: `View Channels`, `Send Messages`, `Embed Links`, `Read Message History`, `Connect`, `Speak` 체크
+   - 아래에 생성된 URL을 복사해 브라우저에서 열고 → 봇을 넣을 서버를 고른 뒤 **승인(초대)**
+
+---
+
+## 3. 폰에 옮기고 설치하기
+
+1. `discord-music-bot-termux.zip` 을 폰의 **Download(다운로드)** 폴더에 복사
+2. Termux 앱을 열고 아래 명령을 한 줄씩 입력:
+
+```bash
+pkg install -y unzip
+termux-setup-storage
+cd ~/storage/downloads
+unzip discord-music-bot-termux.zip
+cd discord-music-bot-termux
+chmod +x setup_termux.sh
+./setup_termux.sh
+```
+
+- `termux-setup-storage` 를 처음 실행하면 파일 접근 허용 창이 떠요 → **허용**
+- `setup_termux.sh` 가 아래를 자동으로 처리해요:
+  - `pkg update -y && pkg upgrade -y`
+  - `python`, `ffmpeg`, `git`, `clang`, `make`, `libsodium`, `libffi`, `openssl` 설치
+  - `python-pynacl` 설치 시도 + `SODIUM_INSTALL=system pip install --no-cache-dir -r requirements.txt`
+  - `.env` 파일 생성 (없을 때만)
+  - `termux-wake-lock` 실행 (백그라운드 종료 방지)
+- 중간에 `y/N` 을 물으면 `y` 입력. 처음 설치는 폰 성능에 따라 몇 분 걸릴 수 있어요.
+
+---
+
+## 4. 봇 토큰 넣기
+
+```bash
+nano .env
+```
+
+`DISCORD_TOKEN=여기에_봇_토큰을_붙여넣으세요` 의 `=` 뒤를 지우고 2단계에서 복사한 토큰을 붙여넣으세요.
+
+저장: `Ctrl+O` → `Enter` → `Ctrl+X` 로 나오기
+
+---
+
+## 5. 실행
+
+```bash
+termux-wake-lock
+python bot.py
+```
+
+- `로그인 완료: ...` 가 뜨면 성공! 🎉
+- `termux-wake-lock` 은 화면을 꺼도 봇이 계속 돌게 해 줘요. (Termux 알림창의 **Acquire wakelock** 버튼을 눌러도 됩니다)
+- 끄려면 Termux에서 `Ctrl+C` (끈 뒤 `termux-wake-unlock` 으로 웨이크락 해제)
+- 다음부터 켤 때는:
+
+```bash
+cd ~/storage/downloads/discord-music-bot-termux
+termux-wake-lock
+python bot.py
+```
+
+> 💡 폰 설정 → 앱 → Termux → 배터리 → **제한 없음(최적화 예외)** 으로 해 두면 화면을 꺼도 잘 안 꺼져요.
+
+---
+
+## 6. 디스코드에서 사용하기
+
+1. 봇이 초대된 서버의 **음성 채널에 들어가기** (봇은 `/재생` 할 때 같은 채널로 자동 입장해요)
+2. 채팅창에 `/` 를 치면 명령어 목록이 떠요. 예: `/재생 아이유 좋은날`
+3. 재생 메시지 아래 버튼 **⏯️ ⏭️ 🔁 ⏹️** 로도 조작할 수 있어요.
+
+### 명령어
+
+| 슬래시 명령 | 접두사(`!`) | 설명 |
+|---|---|---|
+| `/재생 <검색어 또는 URL>` | `!재생 ...` (`!p`, `!play`) | 유튜브 검색 또는 URL로 재생·대기열 추가 |
+| `/스킵` | `!스킵` (`!skip`, `!s`) | 현재 곡 건너뛰기 |
+| `/일시정지` | `!일시정지` (`!pause`) | 일시정지 |
+| `/재개` | `!재개` (`!resume`) | 다시 재생 |
+| `/정지` | `!정지` (`!stop`) | 재생 멈추고 대기열 비우기 (채널은 유지) |
+| `/대기열` | `!대기열` (`!q`, `!queue`) | 대기열 보기 |
+| `/현재곡` | `!현재곡` (`!np`) | 지금 재생 중인 곡 보기 |
+| `/반복 [꺼짐/한곡/전체]` | `!반복 [꺼짐/한곡/전체]` | 반복 모드 (인자 빼면 꺼짐 → 한 곡 → 전체 순환) |
+| `/셔플` | `!셔플` (`!shuffle`) | 대기열 순서 무작위로 섞기 |
+| `/나가기` | `!나가기` (`!leave`) | 음성 채널에서 나가기 |
+| `/도움말` | `!도움말` (`!help`) | 명령어 목록 보기 |
+
+> `ytsearch5:검색어` 처럼 입력하면 검색 결과 최대 5곡을 한 번에 대기열에 넣을 수 있어요.
+> 플레이리스트 URL은 폰 부담을 줄이려고 첫 영상만 재생합니다.
+
+### 버튼 UI
+
+| 버튼 | 동작 |
+|---|---|
+| ⏯️ 일시정지/재개 | 재생 중이면 일시정지, 멈춰 있으면 다시 재생 |
+| ⏭️ 스킵 | 현재 곡 건너뛰기 |
+| 🔁 반복 | 반복 모드 순환 (꺼짐 → 한 곡 → 전체) |
+| ⏹️ 정지 | 재생 멈추고 대기열 비우기 |
+
+---
+
+## 7. 자주 나는 문제
+
+- **`PyNaCl` / `libopus` 빌드 오류**: `pkg install -y python-pynacl` 후 `SODIUM_INSTALL=system pip install --no-cache-dir -r requirements.txt` 다시 실행
+- **`ffmpeg: not found`**: `pkg install -y ffmpeg`
+- **슬래시 명령어가 안 보여요**: 전역 동기화는 최대 1시간 걸릴 수 있어요. 빨리 쓰려면 `.env` 에 `GUILD_ID=서버ID`(숫자)를 넣고 `python bot.py` 다시 실행
+  - 서버 ID 복사: 디스코드 설정 → 고급 → **개발자 모드** 켜기 → 서버 우클릭 → **서버 ID 복사**
+- **`Message Content Intent` 오류 / `!명령` 무반응**: Developer Portal > Bot > Privileged Gateway Intents 에서 **Message Content Intent** 가 켜져 있는지 확인
+- **유튜브가 "Sign in to confirm you're not a bot" 오류를 내요**:
+  1. `pip install -U yt-dlp` 로 업데이트 후 다시 시도
+  2. `pkg install -y nodejs` 설치 후 재시도
+  3. 그래도 안 되면 유튜브 로그인 상태에서 만든 `cookies.txt` 를 폰에 두고 `.env` 에 `YTDL_COOKIES_FILE=/sdcard/Download/cookies.txt` 추가
+- **화면을 끄면 봇이 멈춰요**: `termux-wake-lock` 실행 + 배터리 최적화 예외 설정 확인
+- **토큰을 바꾸고 싶어요**: Developer Portal > Bot > **Reset Token** 으로 새 토큰을 받아 `.env` 의 `DISCORD_TOKEN` 만 바꾸고 다시 실행
+- **봇을 다른 서버에서도 쓰고 싶어요**: 2단계의 초대 URL로 그 서버에 다시 초대하면 돼요 (서버별 대기열은 따로 관리됩니다)
