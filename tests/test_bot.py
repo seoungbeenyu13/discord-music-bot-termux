@@ -2,9 +2,11 @@ import asyncio
 import logging
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 import discord
@@ -1782,3 +1784,209 @@ def test_advance_does_not_wait_for_slow_player_edit_or_notify(monkeypatch):
             task.cancel()
 
     asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# 5) 명령어 접두사 (?)
+# ---------------------------------------------------------------------------
+def _make_bot_with_fake_user(name: str = "testbot", user_id: int = 999):
+    bot = bot_module.MusicBot()
+    bot._connection.user = types.SimpleNamespace(id=user_id, name=name)
+    return bot
+
+
+def _make_prefix_message(content: str):
+    return types.SimpleNamespace(
+        content=content,
+        author=types.SimpleNamespace(id=1),
+        guild=None,
+        channel=None,
+        attachments=[],
+        _state=None,
+    )
+
+
+@pytest.fixture
+def registered_bot(monkeypatch):
+    """명령어가 등록된 모듈 전역 봇에 가짜 사용자 정보를 붙여 반환한다."""
+    monkeypatch.setattr(
+        bot_module.bot._connection,
+        "user",
+        types.SimpleNamespace(id=999, name="testbot"),
+    )
+    return bot_module.bot
+
+
+def test_default_command_prefix_is_question_mark():
+    assert bot_module.BOT_PREFIX == "?"
+    assert not hasattr(bot_module, "PREFIX")
+
+
+def test_termux_prefix_env_var_is_not_used_for_bot_prefix():
+    termux_prefix = "/data/data/com.termux/files/usr"
+    assert bot_module.resolve_bot_prefix({"PREFIX": termux_prefix}) == "?"
+    assert bot_module.resolve_bot_prefix({"PREFIX": termux_prefix, "BOT_PREFIX": "!"}) == "!"
+    assert bot_module.resolve_bot_prefix({"BOT_PREFIX": "  "}) == "?"
+    assert bot_module.resolve_bot_prefix({}) == "?"
+
+
+def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monkeypatch):
+    monkeypatch.setenv("PREFIX", "/data/data/com.termux/files/usr")
+    monkeypatch.delenv("BOT_PREFIX", raising=False)
+
+    script = (
+        "import asyncio, bot\n"
+        "class C:\n"
+        "    def __init__(self): self.sent = []\n"
+        "    async def send(self, *a, **k): self.sent.append((a, k))\n"
+        "    async def defer(self, **k): pass\n"
+        "ctx = C()\n"
+        "asyncio.run(bot.help_command.callback(ctx))\n"
+        "embed = ctx.sent[-1][1]['embed']\n"
+        "print(bot.BOT_PREFIX)\n"
+        "print(embed.title)\n"
+        "print(embed.fields[0].name)\n"
+        "ok = (embed.description is None\n"
+        "      and all(f.name.startswith('?') for f in embed.fields)\n"
+        "      and '/data/data' not in str(embed.to_dict()))\n"
+        "print('OK' if ok else 'BAD')\n"
+    )
+    env = os.environ.copy()
+    env["PREFIX"] = "/data/data/com.termux/files/usr"
+    env.pop("BOT_PREFIX", None)
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(PROJECT_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lines = result.stdout.strip().splitlines()
+    assert lines[0] == "?"
+    assert lines[1] == "🎵 디스코드 노래봇 사용법"
+    assert lines[2].startswith("?재생")
+    assert lines[-1] == "OK"
+
+    # BOT_PREFIX 를 명시하면 Termux PREFIX 가 있어도 그 값이 쓰인다
+    env["BOT_PREFIX"] = "!"
+    result_explicit = subprocess.run(
+        [sys.executable, "-c", "import bot; print(bot.BOT_PREFIX)"],
+        cwd=str(PROJECT_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result_explicit.stdout.strip() == "!"
+
+
+def test_music_bot_instance_ignores_termux_prefix_env(monkeypatch):
+    monkeypatch.setenv("PREFIX", "/data/data/com.termux/files/usr")
+    monkeypatch.delenv("BOT_PREFIX", raising=False)
+    monkeypatch.setattr(bot_module, "BOT_PREFIX", bot_module.resolve_bot_prefix())
+    bot = _make_bot_with_fake_user()
+
+    prefixes = asyncio.run(bot.get_prefix(_make_prefix_message("?재생")))
+    assert "?" in prefixes
+    assert all("/data/data" not in prefix for prefix in prefixes)
+
+
+@pytest.mark.parametrize(
+    "content,expected_command,expected_with",
+    [
+        ("?재생 아이유 좋은날", "재생", "재생"),
+        ("?p 아이유 좋은날", "재생", "p"),
+        ("?play 아이유 좋은날", "재생", "play"),
+        ("?볼륨 50", "볼륨", "볼륨"),
+        ("?v 30", "볼륨", "v"),
+        ("?도움말", "도움말", "도움말"),
+    ],
+)
+def test_question_mark_prefix_parses_commands_and_aliases(
+    registered_bot, content, expected_command, expected_with
+):
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+
+    assert ctx.valid
+    assert ctx.prefix == "?"
+    assert ctx.invoked_with == expected_with
+    assert ctx.command is not None
+    assert ctx.command.name == expected_command
+
+
+def test_exclamation_prefix_is_not_recognized_by_default(registered_bot):
+    bot = registered_bot
+
+    prefixes = asyncio.run(bot.get_prefix(_make_prefix_message("!재생 아이유")))
+    assert "?" in prefixes
+    assert "!" not in prefixes
+
+    ctx = asyncio.run(bot.get_context(_make_prefix_message("!재생 아이유")))
+    assert not ctx.valid
+    assert ctx.command is None
+
+
+def test_mention_prefix_still_works_alongside_question_mark(registered_bot):
+    prefixes = asyncio.run(registered_bot.get_prefix(_make_prefix_message("?재생")))
+    assert "<@999> " in prefixes
+    assert "<@!999> " in prefixes
+    assert "?" in prefixes
+
+
+def test_prefix_override_is_respected(monkeypatch):
+    monkeypatch.setattr(bot_module, "BOT_PREFIX", "!")
+    bot = _make_bot_with_fake_user()
+
+    @bot.command(name="재생")
+    async def _dummy_play(ctx):
+        pass
+
+    prefixes = asyncio.run(bot.get_prefix(_make_prefix_message("!재생")))
+    assert "!" in prefixes
+    ctx = asyncio.run(bot.get_context(_make_prefix_message("!재생 아이유")))
+    assert ctx.valid
+    assert ctx.prefix == "!"
+    assert ctx.command is not None and ctx.command.name == "재생"
+
+
+def test_help_embed_uses_question_mark_prefix():
+    ctx = FakeContext(FakeGuild(80, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    args, kwargs = ctx.sent[-1]
+    embed = kwargs["embed"]
+    # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
+    assert embed.title == "🎵 디스코드 노래봇 사용법"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    field_names = [field.name for field in embed.fields]
+    assert field_names
+    assert all(name.startswith("?") for name in field_names)
+    assert not any("!" in name for name in field_names)
+    assert not any("/data/data" in name for name in field_names)
+    assert [field.value for field in embed.fields]
+
+
+def test_now_playing_embed_footer_uses_question_mark_prefix():
+    bot = _make_bot_with_fake_user()
+    state = bot.get_state(81)
+    state.current = make_track()
+
+    embed = bot.build_now_playing_embed(state)
+
+    assert embed.footer.text.startswith("?도움말")
+
+
+def test_readme_and_env_example_document_question_mark_prefix():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "접두사(`?`)" in readme
+    assert "`?재생" in readme
+    assert "`!재생" not in readme
+
+    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "(기본: ?)" in env_example
+    assert "# BOT_PREFIX=?" in env_example
+    assert "# PREFIX=?" not in env_example
+    assert "# PREFIX=!" not in env_example

@@ -7,7 +7,7 @@ Java/Lavalink 없이 **Python + discord.py[voice] + yt-dlp + ffmpeg** 만으로 
 
 | 파일 | 역할 |
 |---|---|
-| `bot.py` | 봇 본체 (슬래시 명령 + `!` 접두사 명령 + 버튼 UI) |
+| `bot.py` | 봇 본체 (슬래시 명령 + `?` 접두사 명령 + 버튼 UI) |
 | `requirements.txt` | 파이썬 패키지 목록 |
 | `setup_termux.sh` | Termux 원클릭 설치 스크립트 |
 | `.env.example` | 토큰 설정 예시 (복사해서 `.env` 로 사용) |
@@ -30,7 +30,7 @@ Java/Lavalink 없이 **Python + discord.py[voice] + yt-dlp + ffmpeg** 만으로 
 2. 왼쪽 **Bot** 탭 → **Reset Token** → 표시된 토큰 복사
    - 토큰은 창을 닫으면 다시 못 보니 바로 메모해 두세요.
 3. 같은 **Bot** 탭 아래 **Privileged Gateway Intents** → **Message Content Intent** 를 **켜기(ON)**
-   - `!재생` 같은 접두사 명령에 필요해요.
+   - `?재생` 같은 접두사 명령에 필요해요.
    - Server Members Intent, Presence Intent는 꺼 둬도 됩니다.
 4. 왼쪽 **OAuth2** → **URL Generator**
    - **Scopes**: `bot`, `applications.commands` 체크
@@ -107,20 +107,23 @@ python bot.py
 
 ### 명령어
 
-| 슬래시 명령 | 접두사(`!`) | 설명 |
+> 접두사 명령의 기본 기호는 `?` 이며, `.env` 의 `BOT_PREFIX` 값으로 바꿀 수 있어요.
+> (Termux는 설치 경로를 `PREFIX` 환경변수에 넣기 때문에 봇은 `PREFIX` 대신 `BOT_PREFIX` 를 사용합니다.)
+
+| 슬래시 명령 | 접두사(`?`) | 설명 |
 |---|---|---|
-| `/재생 <검색어 또는 URL>` | `!재생 ...` (`!p`, `!play`) | 유튜브 검색 또는 URL로 재생·대기열 추가 |
-| `/스킵` | `!스킵` (`!skip`, `!s`) | 현재 곡 건너뛰기 |
-| `/일시정지` | `!일시정지` (`!pause`) | 일시정지 |
-| `/재개` | `!재개` (`!resume`) | 다시 재생 |
-| `/정지` | `!정지` (`!stop`) | 재생 멈추고 대기열 비우기 (채널은 유지) |
-| `/대기열` | `!대기열` (`!q`, `!queue`) | 대기열 보기 |
-| `/현재곡` | `!현재곡` (`!np`) | 지금 재생 중인 곡 보기 |
-| `/반복 [꺼짐/한곡/전체]` | `!반복 [꺼짐/한곡/전체]` | 반복 모드 (인자 빼면 꺼짐 → 한 곡 → 전체 순환) |
-| `/볼륨 [0~100]` | `!볼륨 [0~100]` (`!vol`, `!volume`, `!v`) | 볼륨을 0~100% 사이에서 조절 (인자 빼면 현재 볼륨 확인) |
-| `/셔플` | `!셔플` (`!shuffle`) | 대기열 순서 무작위로 섞기 |
-| `/나가기` | `!나가기` (`!leave`) | 음성 채널에서 나가기 |
-| `/도움말` | `!도움말` (`!help`) | 명령어 목록 보기 |
+| `/재생 <검색어 또는 URL>` | `?재생 ...` (`?p`, `?play`) | 유튜브 검색 또는 URL로 재생·대기열 추가 |
+| `/스킵` | `?스킵` (`?skip`, `?s`) | 현재 곡 건너뛰기 |
+| `/일시정지` | `?일시정지` (`?pause`) | 일시정지 |
+| `/재개` | `?재개` (`?resume`) | 다시 재생 |
+| `/정지` | `?정지` (`?stop`) | 재생 멈추고 대기열 비우기 (채널은 유지) |
+| `/대기열` | `?대기열` (`?q`, `?queue`) | 대기열 보기 |
+| `/현재곡` | `?현재곡` (`?np`) | 지금 재생 중인 곡 보기 |
+| `/반복 [꺼짐/한곡/전체]` | `?반복 [꺼짐/한곡/전체]` | 반복 모드 (인자 빼면 꺼짐 → 한 곡 → 전체 순환) |
+| `/볼륨 [0~100]` | `?볼륨 [0~100]` (`?vol`, `?volume`, `?v`) | 볼륨을 0~100% 사이에서 조절 (인자 빼면 현재 볼륨 확인) |
+| `/셔플` | `?셔플` (`?shuffle`) | 대기열 순서 무작위로 섞기 |
+| `/나가기` | `?나가기` (`?leave`) | 음성 채널에서 나가기 |
+| `/도움말` | `?도움말` (`?help`) | 명령어 목록 보기 |
 
 > `ytsearch5:검색어` 처럼 입력하면 검색 결과 최대 5곡을 한 번에 대기열에 넣을 수 있어요.
 > 플레이리스트 URL은 폰 부담을 줄이려고 첫 영상만 재생합니다.
@@ -144,7 +147,7 @@ python bot.py
 - **`ffmpeg: not found`**: `pkg install -y ffmpeg`
 - **슬래시 명령어가 안 보여요**: 전역 동기화는 최대 1시간 걸릴 수 있어요. 빨리 쓰려면 `.env` 에 `GUILD_ID=서버ID`(숫자)를 넣고 `python bot.py` 다시 실행
   - 서버 ID 복사: 디스코드 설정 → 고급 → **개발자 모드** 켜기 → 서버 우클릭 → **서버 ID 복사**
-- **`Message Content Intent` 오류 / `!명령` 무반응**: Developer Portal > Bot > Privileged Gateway Intents 에서 **Message Content Intent** 가 켜져 있는지 확인
+- **`Message Content Intent` 오류 / `?명령` 무반응**: Developer Portal > Bot > Privileged Gateway Intents 에서 **Message Content Intent** 가 켜져 있는지 확인
 - **유튜브가 "Sign in to confirm you're not a bot" 오류를 내요**:
   1. `pip install -U yt-dlp` 로 업데이트 후 다시 시도
   2. `pkg install -y nodejs` 설치 후 재시도

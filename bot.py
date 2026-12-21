@@ -34,7 +34,19 @@ load_dotenv()
 # ---------------------------------------------------------------------------
 TOKEN = (os.getenv("DISCORD_TOKEN") or "").strip()
 GUILD_ID_RAW = (os.getenv("GUILD_ID") or "").strip()
-PREFIX = (os.getenv("PREFIX") or "!").strip() or "!"
+
+
+def resolve_bot_prefix(environ=None) -> str:
+    """명령 접두사를 환경변수에서 읽는다. (기본: ?)
+
+    Termux는 설치 경로를 PREFIX 환경변수(/data/data/com.termux/files/usr)에 넣기 때문에
+    봇 명령 접두사는 BOT_PREFIX 에서만 읽고, PREFIX 는 절대 사용하지 않는다.
+    """
+    env = os.environ if environ is None else environ
+    return (env.get("BOT_PREFIX") or "?").strip() or "?"
+
+
+BOT_PREFIX = resolve_bot_prefix()
 LOG_LEVEL = (os.getenv("LOG_LEVEL") or "INFO").upper()
 COOKIES_FILE = (os.getenv("YTDL_COOKIES_FILE") or "").strip()
 
@@ -224,12 +236,13 @@ def ensure_opus_loaded() -> bool:
         pass
 
     candidates = []
-    prefix = os.environ.get("PREFIX")
-    if prefix:
+    # Termux가 설치 경로를 넣어 두는 PREFIX 환경변수 (봇 명령 접두사 BOT_PREFIX와 무관)
+    termux_prefix = os.environ.get("PREFIX")
+    if termux_prefix:
         candidates.extend(
             [
-                os.path.join(prefix, "lib", "libopus.so"),
-                os.path.join(prefix, "lib", "libopus.so.0"),
+                os.path.join(termux_prefix, "lib", "libopus.so"),
+                os.path.join(termux_prefix, "lib", "libopus.so.0"),
             ]
         )
     candidates.extend(["libopus.so.0", "libopus.so", "opus"])
@@ -487,10 +500,10 @@ class GuildState:
 class MusicBot(commands.Bot):
     def __init__(self) -> None:
         intents = discord.Intents.default()
-        intents.message_content = True  # `!재생` 같은 접두사 명령어에 필요
+        intents.message_content = True  # `?재생` 같은 접두사 명령어에 필요
         intents.voice_states = True
         super().__init__(
-            command_prefix=commands.when_mentioned_or(PREFIX),
+            command_prefix=commands.when_mentioned_or(BOT_PREFIX),
             intents=intents,
             help_command=None,
         )
@@ -895,7 +908,7 @@ class MusicBot(commands.Bot):
             embed.add_field(name="📺 채널", value=safe_title(track.uploader, 40), inline=True)
         if track.thumbnail:
             embed.set_thumbnail(url=track.thumbnail)
-        embed.set_footer(text=f"{PREFIX}도움말 = 명령어 목록 · 아래 버튼으로 조작")
+        embed.set_footer(text=f"{BOT_PREFIX}도움말 = 명령어 목록 · 아래 버튼으로 조작")
         return embed
 
     def build_queue_embed(self, state: GuildState) -> discord.Embed:
@@ -1754,7 +1767,7 @@ class MusicBot(commands.Bot):
             await safe_send(
                 ctx,
                 f"❌ `{ctx.command.qualified_name}` 에 `{error.param.name}` 값을 넣어 주세요. "
-                f"예: `{PREFIX}재생 아이유 좋은날`",
+                f"예: `{BOT_PREFIX}재생 아이유 좋은날`",
             )
             return
         logger.error("명령어 처리 오류: %s", getattr(ctx.command, "qualified_name", "?"), exc_info=error)
@@ -2046,31 +2059,26 @@ async def leave_command(ctx: commands.Context) -> None:
 async def help_command(ctx: commands.Context) -> None:
     embed = discord.Embed(
         title="🎵 디스코드 노래봇 사용법",
-        description=(
-            f"슬래시 명령어(`/`) 또는 접두사(`{PREFIX}`) 둘 다 사용할 수 있어요.\n"
-            f"예: `/재생 아이유 좋은날`  또는  `{PREFIX}재생 아이유 좋은날`"
-        ),
         color=COLOR_PLAYING,
     )
     embed.add_field(
-        name=f"{PREFIX}재생 <검색어 또는 URL>",
+        name=f"{BOT_PREFIX}재생 <검색어 또는 URL>",
         value="노래를 대기열에 추가하고 재생 (별칭: p, play)",
         inline=False,
     )
-    embed.add_field(name=f"{PREFIX}스킵", value="현재 곡 건너뛰기 (s, skip)", inline=True)
-    embed.add_field(name=f"{PREFIX}일시정지 / {PREFIX}재개", value="일시정지 / 다시 재생", inline=True)
-    embed.add_field(name=f"{PREFIX}정지", value="재생 멈추고 대기열 비우기", inline=True)
-    embed.add_field(name=f"{PREFIX}대기열", value="대기열 보기 (q, queue)", inline=True)
-    embed.add_field(name=f"{PREFIX}현재곡", value="지금 재생 중인 곡 보기 (np)", inline=True)
+    embed.add_field(name=f"{BOT_PREFIX}스킵", value="현재 곡 건너뛰기 (s, skip)", inline=True)
+    embed.add_field(name=f"{BOT_PREFIX}일시정지 / {BOT_PREFIX}재개", value="일시정지 / 다시 재생", inline=True)
+    embed.add_field(name=f"{BOT_PREFIX}정지", value="재생 멈추고 대기열 비우기", inline=True)
+    embed.add_field(name=f"{BOT_PREFIX}대기열", value="대기열 보기 (q, queue)", inline=True)
+    embed.add_field(name=f"{BOT_PREFIX}현재곡", value="지금 재생 중인 곡 보기 (np)", inline=True)
     embed.add_field(
-        name=f"{PREFIX}반복 [꺼짐|한곡|전체]",
+        name=f"{BOT_PREFIX}반복 [꺼짐|한곡|전체]",
         value="반복 모드 바꾸기 (빼면 순서대로 순환)",
         inline=True,
     )
-    embed.add_field(name=f"{PREFIX}볼륨 [0~100]", value="볼륨 조절 (빼면 현재 볼륨 확인)", inline=True)
-    embed.add_field(name=f"{PREFIX}셔플", value="대기열 순서 섞기", inline=True)
-    embed.add_field(name=f"{PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
-    embed.set_footer(text="재생 중에는 메시지 아래 버튼(⏯️ ⏭️ 🔁 ⏹️ · 🔉 🔊)으로도 조작할 수 있어요.")
+    embed.add_field(name=f"{BOT_PREFIX}볼륨 [0~100]", value="볼륨 조절 (빼면 현재 볼륨 확인)", inline=True)
+    embed.add_field(name=f"{BOT_PREFIX}셔플", value="대기열 순서 섞기", inline=True)
+    embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
     await safe_send(ctx, embed=embed, ephemeral=True)
 
 
