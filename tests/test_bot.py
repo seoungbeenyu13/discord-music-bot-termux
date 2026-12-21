@@ -4538,11 +4538,53 @@ def _briefing_news_rss(items=None):
     )
 
 
+def _briefing_timetable_payload():
+    return {
+        "ok": True,
+        "data": [
+            {"date": "20261222", "grade": "1", "class": "2", "period": 1, "subject": "(자)주제선택활동", "classroom": None},
+            {"date": "20261222", "grade": "1", "class": "2", "period": 2, "subject": "수학", "classroom": None},
+            {"date": "20261222", "grade": "1", "class": "2", "period": 3, "subject": "국어", "classroom": None},
+            {"date": "20261222", "grade": "1", "class": "2", "period": 4, "subject": "과학", "classroom": None},
+            {"date": "20261222", "grade": "1", "class": "2", "period": 5, "subject": "(창)동아리활동", "classroom": None},
+            {"date": "20261222", "grade": "1", "class": "2", "period": 6, "subject": "체육", "classroom": None},
+            {"date": "20261222", "grade": "1", "class": "2", "period": 7, "subject": "체육", "classroom": None},
+        ],
+        "meta": {"count": 7, "eduCode": "K10", "schoolCode": "7812108", "kind": "mis", "source": "NEIS"},
+    }
+
+
+def _briefing_neis_timetable_payload():
+    rows = [
+        {
+            "AY": "2026",
+            "ALL_TI_YMD": "20261222",
+            "GRADE": "1",
+            "CLASS_NM": "2",
+            "PERIO": str(row["period"]),
+            "ITRT_CNTNT": row["subject"],
+        }
+        for row in _briefing_timetable_payload()["data"]
+    ]
+    return {
+        "misTimetable": [
+            {
+                "head": [
+                    {"list_total_count": len(rows)},
+                    {"RESULT": {"CODE": "INFO-000", "MESSAGE": "정상 처리되었습니다."}},
+                ]
+            },
+            {"row": rows},
+        ]
+    }
+
+
 def _briefing_data_full():
     return bot_module.BriefingData(
         weather=bot_module.parse_weather_payload(_briefing_weather_payload()),
         air_quality=bot_module.parse_air_quality_payload(_briefing_air_payload()),
         meal_menu=bot_module.parse_meal_payload(_briefing_meal_payload()),
+        timetable=bot_module.parse_kschoolinfo_timetable(_briefing_timetable_payload()),
         news=bot_module.parse_news_rss(_briefing_news_rss()),
     )
 
@@ -4879,12 +4921,14 @@ def test_fetch_briefing_data_parses_all_three_sources(monkeypatch):
     weather_url = bot_module.build_weather_url()
     air_url = bot_module.build_air_quality_url()
     meal_url = bot_module.build_meal_url("20261222")
+    timetable_url = bot_module.build_timetable_url("20261222")
     sessions = _patch_fake_session(
         monkeypatch,
         {
             weather_url: (200, json.dumps(_briefing_weather_payload())),
             air_url: (200, json.dumps(_briefing_air_payload())),
             meal_url: (200, json.dumps(_briefing_meal_payload(), ensure_ascii=False)),
+            timetable_url: (200, json.dumps(_briefing_timetable_payload(), ensure_ascii=False)),
             bot_module.NEWS_RSS_URL: (200, _briefing_news_rss()),
         },
     )
@@ -4894,6 +4938,7 @@ def test_fetch_briefing_data_parses_all_three_sources(monkeypatch):
     assert data.weather_failed is False
     assert data.air_failed is False
     assert data.meal_failed is False
+    assert data.timetable_failed is False
     assert data.news_failed is False
     assert data.weather is not None and data.weather.temperature == -2.1
     assert data.weather.weather_code == 1
@@ -4905,6 +4950,15 @@ def test_fetch_briefing_data_parses_all_three_sources(monkeypatch):
         "물미역오이초무침",
         "해물볶음우동",
         "감귤(생과)",
+    ]
+    assert data.timetable == [
+        (1, "(자)주제선택활동"),
+        (2, "수학"),
+        (3, "국어"),
+        (4, "과학"),
+        (5, "(창)동아리활동"),
+        (6, "체육"),
+        (7, "체육"),
     ]
     assert [item.title for item in data.news] == [
         "[속보] 춘천 아침 한파",
@@ -4918,6 +4972,7 @@ def test_fetch_briefing_data_parses_all_three_sources(monkeypatch):
         meal_url,
         bot_module.NEWS_RSS_URL,
     }
+    assert sessions[1].requested_urls == [timetable_url]
     news_index = sessions[0].requested_urls.index(bot_module.NEWS_RSS_URL)
     news_kwargs = sessions[0].request_kwargs[news_index]
     assert news_kwargs["headers"] == {"User-Agent": "Mozilla/5.0"}
@@ -5059,6 +5114,7 @@ def test_build_briefing_embed_is_clean_without_emoji_and_has_all_fields(monkeypa
         "춘천 날씨",
         "미세먼지",
         "강원중학교 급식",
+        "오늘 시간표 (1학년 2반)",
         "주요 뉴스",
     ]
     assert all(field.inline is False for field in embed.fields)
@@ -5070,6 +5126,15 @@ def test_build_briefing_embed_is_clean_without_emoji_and_has_all_fields(monkeypa
     assert fields["미세먼지"] == "미세먼지(PM10) 40 (보통) · 초미세먼지(PM2.5) 34 (보통)"
     assert fields["강원중학교 급식"] == (
         "찰보리밥\n★ **한우샤브샤브**\n물미역오이초무침\n★ **해물볶음우동**\n감귤(생과)"
+    )
+    assert fields["오늘 시간표 (1학년 2반)"] == (
+        "1교시 (자)주제선택활동\n"
+        "2교시 수학\n"
+        "3교시 국어\n"
+        "4교시 과학\n"
+        "5교시 (창)동아리활동\n"
+        "6교시 체육\n"
+        "7교시 체육"
     )
     assert fields["주요 뉴스"] == (
         "1. [(속보) 춘천 아침 한파](https://news.google.com/rss/articles/news-1?oc=5)\n"
@@ -5117,6 +5182,7 @@ def test_build_briefing_embed_shows_error_messages_for_failed_parts():
             weather_failed=True,
             air_failed=True,
             meal_failed=True,
+            timetable_failed=True,
             news_failed=True,
         ),
         moment,
@@ -5126,9 +5192,11 @@ def test_build_briefing_embed_shows_error_messages_for_failed_parts():
     assert fields["춘천 날씨"] == bot_module.BRIEFING_WEATHER_ERROR_MESSAGE
     assert fields["미세먼지"] == bot_module.BRIEFING_AIR_ERROR_MESSAGE
     assert fields["강원중학교 급식"] == bot_module.BRIEFING_MEAL_ERROR_MESSAGE
+    assert fields["오늘 시간표 (1학년 2반)"] == "시간표를 불러오지 못했어요."
     assert fields["주요 뉴스"] == "뉴스를 불러오지 못했어요."
     assert [field.name for field in embed.fields][-1] == "주요 뉴스"
     assert not _contains_emoji(fields["주요 뉴스"])
+    assert not _contains_emoji(fields["오늘 시간표 (1학년 2반)"])
 
 
 def test_build_briefing_embed_shows_empty_news_message_and_places_field_after_meal():
@@ -5142,6 +5210,7 @@ def test_build_briefing_embed_shows_empty_news_message_and_places_field_after_me
         "춘천 날씨",
         "미세먼지",
         "강원중학교 급식",
+        "오늘 시간표 (1학년 2반)",
         "주요 뉴스",
     ]
     news_field = _embed_fields(embed)["주요 뉴스"]
@@ -5649,6 +5718,7 @@ def test_run_briefing_tick_sends_at_0700_kst_and_never_twice_same_day(tmp_path, 
         "춘천 날씨",
         "미세먼지",
         "강원중학교 급식",
+        "오늘 시간표 (1학년 2반)",
         "주요 뉴스",
     ]
     assert len(calls) == 1
@@ -5916,6 +5986,7 @@ def test_handle_briefing_sends_embed(monkeypatch):
         "춘천 날씨",
         "미세먼지",
         "강원중학교 급식",
+        "오늘 시간표 (1학년 2반)",
         "주요 뉴스",
     ]
 
@@ -6550,3 +6621,638 @@ def test_readme_documents_dedicated_meal_command_separately_from_briefing():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "SCHOOL_NAME" in env_example
+
+
+# ---------------------------------------------------------------------------
+# 11) 시간표 (?시간표 / /시간표) — 강원중학교 오늘·내일 시간표
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "content,expected_with",
+    [
+        ("?시간표", "시간표"),
+        ("?수업", "수업"),
+        ("?시간표 내일", "시간표"),
+    ],
+)
+def test_timetable_prefix_commands_are_recognized(registered_bot, content, expected_with):
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+
+    assert ctx.valid
+    assert ctx.command.name == "시간표"
+    assert ctx.invoked_with == expected_with
+
+
+def test_timetable_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("시간표")
+
+    assert command is not None
+    assert command.name == "시간표"
+    assert set(command.aliases) == {"수업"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert command.app_command.name == "시간표"
+    params = list(command.app_command.parameters)
+    assert [param.name for param in params] == ["option"]
+    assert params[0].required is False
+    # 슬래시 명령 `/시간표`으로도 등록된다
+    assert registered_bot.tree.get_command("시간표") is not None
+
+    called = []
+
+    async def fake_handle_timetable(context, option="", **kwargs):
+        called.append(option)
+
+    monkeypatch.setattr(registered_bot, "handle_timetable", fake_handle_timetable)
+
+    for content, expected_option in [
+        ("?시간표", ""),
+        ("?수업", ""),
+        ("?시간표 내일", "내일"),
+    ]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "시간표"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert called[-1] == expected_option
+    assert len(called) == 3
+
+
+def test_build_timetable_url_uses_env_defaults_and_overrides(monkeypatch):
+    url = bot_module.build_timetable_url("20261222")
+    assert url.startswith("https://kschoolinfo.com/api/v1/timetable?")
+    assert "eduCode=K10" in url
+    assert "schoolCode=7812108" in url
+    assert "grade=1" in url
+    assert "class=2" in url
+    assert "date=20261222" in url
+
+    monkeypatch.setattr(bot_module, "NEIS_OFFICE_CODE", "B10")
+    monkeypatch.setattr(bot_module, "NEIS_SCHOOL_CODE", "1234567")
+    monkeypatch.setattr(bot_module, "SCHOOL_GRADE", "2")
+    monkeypatch.setattr(bot_module, "SCHOOL_CLASS", "3")
+    overridden = bot_module.build_timetable_url("20261223")
+    assert "eduCode=B10" in overridden
+    assert "schoolCode=1234567" in overridden
+    assert "grade=2" in overridden
+    assert "class=3" in overridden
+    assert "date=20261223" in overridden
+
+
+def test_build_neis_timetable_url_includes_key_only_when_set(monkeypatch):
+    monkeypatch.setattr(bot_module, "NEIS_API_KEY", "")
+    url = bot_module.build_neis_timetable_url("20261222")
+    assert url.startswith("https://open.neis.go.kr/hub/misTimetable?")
+    assert "Type=json" in url
+    assert "pIndex=1" in url
+    assert "pSize=20" in url
+    assert "ATPT_OFCDC_SC_CODE=K10" in url
+    assert "SD_SCHUL_CODE=7812108" in url
+    assert "AY=2026" in url
+    assert "ALL_TI_YMD=20261222" in url
+    assert "GRADE=1" in url
+    assert "CLASS_NM=2" in url
+    assert "KEY=" not in url
+
+    monkeypatch.setattr(bot_module, "NEIS_API_KEY", "test-key")
+    with_key = bot_module.build_neis_timetable_url("20261222")
+    assert "KEY=test-key" in with_key
+
+    direct = bot_module.build_neis_timetable_url(
+        "20261223", office_code="C10", school_code="9999999", grade="2", class_nm="4", api_key=""
+    )
+    assert "ATPT_OFCDC_SC_CODE=C10" in direct
+    assert "SD_SCHUL_CODE=9999999" in direct
+    assert "GRADE=2" in direct
+    assert "CLASS_NM=4" in direct
+    assert "KEY=" not in direct
+
+
+def test_parse_kschoolinfo_timetable_sorts_and_filters_placeholders():
+    payload = {
+        "ok": True,
+        "data": [
+            {"period": 3, "subject": "국어", "classroom": None},
+            {"period": 1, "subject": "(자)주제선택활동", "classroom": None},
+            {"period": 2, "subject": "  수학  ", "classroom": None},
+            {"period": 4, "subject": "", "classroom": None},
+            {"period": 5, "subject": None, "classroom": None},
+            {"period": 6, "subject": "토요휴업일", "classroom": None},
+            {"period": 7, "subject": "재량휴업일", "classroom": None},
+            {"period": "x", "subject": "체육", "classroom": None},
+        ],
+    }
+
+    assert bot_module.parse_kschoolinfo_timetable(payload) == [
+        (1, "(자)주제선택활동"),
+        (2, "수학"),
+        (3, "국어"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {},
+        {"ok": False, "error": "not found"},
+        {"ok": True, "data": None},
+        {"ok": True, "data": "nope"},
+    ],
+)
+def test_parse_kschoolinfo_timetable_returns_empty_for_bad_payload(payload):
+    assert bot_module.parse_kschoolinfo_timetable(payload) == []
+
+
+def test_parse_kschoolinfo_timetable_treats_weekend_placeholder_as_empty():
+    payload = {
+        "ok": True,
+        "data": [
+            {"period": 1, "subject": "토요휴업일", "classroom": None},
+            {"period": 2, "subject": "토요휴업일", "classroom": None},
+        ],
+    }
+    assert bot_module.parse_kschoolinfo_timetable(payload) == []
+
+
+def test_parse_neis_timetable_extracts_period_and_subject_sorted():
+    payload = {
+        "misTimetable": [
+            {
+                "head": [
+                    {"list_total_count": 5},
+                    {"RESULT": {"CODE": "INFO-000", "MESSAGE": "정상 처리되었습니다."}},
+                ]
+            },
+            {
+                "row": [
+                    {"PERIO": "3", "ITRT_CNTNT": "국어"},
+                    {"PERIO": "1", "ITRT_CNTNT": "(자)주제선택활동"},
+                    {"PERIO": "2", "ITRT_CNTNT": "수학"},
+                    {"PERIO": "4", "ITRT_CNTNT": " "},
+                    {"PERIO": "5", "ITRT_CNTNT": "토요휴업일"},
+                ]
+            },
+        ]
+    }
+
+    assert bot_module.parse_neis_timetable(payload) == [
+        (1, "(자)주제선택활동"),
+        (2, "수학"),
+        (3, "국어"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {},
+        {"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}},
+        {"misTimetable": []},
+        {"misTimetable": [{"head": []}, {"row": []}]},
+    ],
+)
+def test_parse_neis_timetable_returns_empty_for_no_schedule_or_bad_payload(payload):
+    assert bot_module.parse_neis_timetable(payload) == []
+
+
+def test_format_timetable_lines_joins_strips_blank_and_includes_classroom():
+    entries = [
+        (1, "(자)주제선택활동"),
+        (2, "  "),
+        (3, "수학", "과학실"),
+        (4, "체육", None),
+        None,
+    ]
+
+    assert bot_module.format_timetable_lines(entries) == (
+        "1교시 (자)주제선택활동\n"
+        "3교시 수학 (과학실)\n"
+        "4교시 체육"
+    )
+    assert bot_module.format_timetable_lines([]) == ""
+    assert bot_module.format_timetable_lines(None) == ""
+
+
+def test_fetch_timetable_uses_kschoolinfo_first_with_kst_date(monkeypatch):
+    # 2026-12-21 22:30 UTC == 2026-12-22 07:30 KST
+    moment = datetime(2026, 12, 21, 22, 30, tzinfo=timezone.utc)
+    timetable_url = bot_module.build_timetable_url("20261222")
+    neis_url = bot_module.build_neis_timetable_url("20261222")
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {
+            timetable_url: (200, json.dumps(_briefing_timetable_payload(), ensure_ascii=False)),
+            neis_url: (200, json.dumps(_briefing_neis_timetable_payload(), ensure_ascii=False)),
+        },
+    )
+
+    entries = asyncio.run(bot_module.fetch_timetable(moment))
+
+    assert entries == [
+        (1, "(자)주제선택활동"),
+        (2, "수학"),
+        (3, "국어"),
+        (4, "과학"),
+        (5, "(창)동아리활동"),
+        (6, "체육"),
+        (7, "체육"),
+    ]
+    assert sessions[0].requested_urls == [timetable_url]
+    assert "date=20261222" in sessions[0].requested_urls[0]
+    assert sessions[0].closed is True
+    # 1차가 성공하면 NEIS 대체 조회는 하지 않는다
+    assert len(sessions) == 1
+
+
+@pytest.mark.parametrize(
+    "primary_response",
+    [
+        (500, "server error"),
+        (200, "not json"),
+        (200, json.dumps({"ok": False, "error": "not found"})),
+        aiohttp.ClientError("down"),
+        asyncio.TimeoutError(),
+    ],
+)
+def test_fetch_timetable_falls_back_to_neis_when_kschoolinfo_fails(monkeypatch, primary_response):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    timetable_url = bot_module.build_timetable_url("20261222")
+    neis_url = bot_module.build_neis_timetable_url("20261222")
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {
+            timetable_url: primary_response,
+            neis_url: (200, json.dumps(_briefing_neis_timetable_payload(), ensure_ascii=False)),
+        },
+    )
+
+    entries = asyncio.run(bot_module.fetch_timetable(moment))
+
+    assert entries[0] == (1, "(자)주제선택활동")
+    assert len(entries) == 7
+    assert sessions[0].requested_urls == [timetable_url]
+    assert sessions[1].requested_urls == [neis_url]
+
+
+def test_fetch_timetable_returns_empty_for_holiday_or_empty_schedule(monkeypatch):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    timetable_url = bot_module.build_timetable_url("20261222")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            timetable_url: (
+                200,
+                json.dumps({"ok": True, "data": [], "meta": {"count": 0}}),
+            )
+        },
+    )
+
+    assert asyncio.run(bot_module.fetch_timetable(moment)) == []
+
+
+def test_fetch_timetable_returns_empty_for_saturday_placeholder(monkeypatch):
+    moment = datetime(2026, 12, 19, 9, 0, tzinfo=bot_module.KST)
+    timetable_url = bot_module.build_timetable_url("20261219")
+    saturday_payload = {
+        "ok": True,
+        "data": [
+            {"period": 1, "subject": "토요휴업일", "classroom": None},
+            {"period": 2, "subject": "토요휴업일", "classroom": None},
+        ],
+    }
+    _patch_fake_session(
+        monkeypatch,
+        {timetable_url: (200, json.dumps(saturday_payload, ensure_ascii=False))},
+    )
+
+    assert asyncio.run(bot_module.fetch_timetable(moment)) == []
+
+
+@pytest.mark.parametrize(
+    "neis_response",
+    [
+        (500, "server error"),
+        (200, "not json"),
+        (200, json.dumps({"RESULT": {"CODE": "ERROR-600", "MESSAGE": "오류"}})),
+        aiohttp.ClientError("down"),
+    ],
+)
+def test_fetch_timetable_raises_timetable_error_when_both_sources_fail(monkeypatch, neis_response):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    timetable_url = bot_module.build_timetable_url("20261222")
+    neis_url = bot_module.build_neis_timetable_url("20261222")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            timetable_url: (503, "unavailable"),
+            neis_url: neis_response,
+        },
+    )
+
+    with pytest.raises(bot_module.TimetableError) as excinfo:
+        asyncio.run(bot_module.fetch_timetable(moment))
+
+    assert str(excinfo.value) == "시간표를 불러오지 못했어요."
+
+
+def test_fetch_timetable_neis_info_200_is_empty_not_error(monkeypatch):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    timetable_url = bot_module.build_timetable_url("20261222")
+    neis_url = bot_module.build_neis_timetable_url("20261222")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            timetable_url: (500, "server error"),
+            neis_url: (
+                200,
+                json.dumps({"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}}),
+            ),
+        },
+    )
+
+    assert asyncio.run(bot_module.fetch_timetable(moment)) == []
+
+
+def test_build_timetable_embed_is_clean_no_emoji_and_only_has_timetable(monkeypatch):
+    monkeypatch.setattr(bot_module, "SCHOOL_NAME", "강원중학교")
+    monkeypatch.setattr(bot_module, "SCHOOL_GRADE", "1")
+    monkeypatch.setattr(bot_module, "SCHOOL_CLASS", "2")
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    entries = bot_module.parse_kschoolinfo_timetable(_briefing_timetable_payload())
+
+    embed = bot_module.build_timetable_embed(entries, moment)
+
+    assert embed.title == "2026년 12월 22일 (화요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == (
+        "1교시 (자)주제선택활동\n"
+        "2교시 수학\n"
+        "3교시 국어\n"
+        "4교시 과학\n"
+        "5교시 (창)동아리활동\n"
+        "6교시 체육\n"
+        "7교시 체육"
+    )
+    assert embed.fields == []
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert not _contains_emoji(f"{embed.title}\n{embed.description}")
+
+
+def test_build_timetable_embed_shows_empty_message():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+
+    embed = bot_module.build_timetable_embed([], moment)
+
+    assert embed.title == "2026년 12월 22일 (화요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "등록된 시간표가 없어요. (주말·방학·휴교일)"
+    assert embed.fields == []
+
+
+def test_build_timetable_embed_shows_error_message_on_failure():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+
+    embed = bot_module.build_timetable_embed(None, moment, failed=True)
+
+    assert embed.title == "2026년 12월 22일 (화요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "시간표를 불러오지 못했어요."
+    assert embed.fields == []
+
+
+def test_build_timetable_embed_uses_school_grade_class_env_and_kst_date(monkeypatch):
+    monkeypatch.setattr(bot_module, "SCHOOL_NAME", "테스트중학교")
+    monkeypatch.setattr(bot_module, "SCHOOL_GRADE", "2")
+    monkeypatch.setattr(bot_module, "SCHOOL_CLASS", "3")
+
+    embed = bot_module.build_timetable_embed(
+        [(1, "수학")],
+        datetime(2026, 12, 21, 22, 0, tzinfo=timezone.utc),
+    )
+
+    assert embed.title == "2026년 12월 22일 (화요일) 테스트중학교 2학년 3반 시간표"
+    assert embed.description == "1교시 수학"
+
+
+def _patch_fixed_kst(monkeypatch, fixed):
+    real_to_kst = bot_module.to_kst
+    monkeypatch.setattr(
+        bot_module,
+        "to_kst",
+        lambda moment=None: fixed if moment is None else real_to_kst(moment),
+    )
+
+
+def test_handle_timetable_sends_today_timetable(monkeypatch):
+    fixed = datetime(2026, 12, 22, 8, 0, tzinfo=bot_module.KST)
+    _patch_fixed_kst(monkeypatch, fixed)
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+    seen = []
+
+    async def fake_fetch(moment=None, **kwargs):
+        seen.append(moment)
+        return [(1, "(자)주제선택활동"), (2, "수학")]
+
+    monkeypatch.setattr(bot_module, "fetch_timetable", fake_fetch)
+
+    asyncio.run(bot.handle_timetable(ctx, ""))
+
+    assert ctx.defer_calls == 1
+    embed = ctx.sent[-1][1]["embed"]
+    assert seen and seen[0].date().isoformat() == "2026-12-22"
+    assert embed.title == "2026년 12월 22일 (화요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "1교시 (자)주제선택활동\n2교시 수학"
+    assert embed.fields == []
+    assert embed.color is not None
+
+
+def test_handle_timetable_sends_tomorrow_timetable_for_naeil(monkeypatch):
+    fixed = datetime(2026, 12, 22, 8, 0, tzinfo=bot_module.KST)
+    _patch_fixed_kst(monkeypatch, fixed)
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+    seen = []
+
+    async def fake_fetch(moment=None, **kwargs):
+        seen.append(moment)
+        return [(1, "보건"), (2, "체육")]
+
+    monkeypatch.setattr(bot_module, "fetch_timetable", fake_fetch)
+
+    asyncio.run(bot.handle_timetable(ctx, "내일"))
+
+    assert ctx.defer_calls == 1
+    assert seen and seen[0].date().isoformat() == "2026-12-23"
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "2026년 12월 23일 (수요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "1교시 보건\n2교시 체육"
+    assert embed.fields == []
+
+
+def test_handle_timetable_sends_empty_message_for_holiday(monkeypatch):
+    fixed = datetime(2026, 12, 20, 8, 0, tzinfo=bot_module.KST)
+    _patch_fixed_kst(monkeypatch, fixed)
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+
+    async def fake_fetch(moment=None, **kwargs):
+        return []
+
+    monkeypatch.setattr(bot_module, "fetch_timetable", fake_fetch)
+
+    asyncio.run(bot.handle_timetable(ctx))
+
+    assert ctx.defer_calls == 1
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "2026년 12월 20일 (일요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "등록된 시간표가 없어요. (주말·방학·휴교일)"
+    assert embed.fields == []
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        bot_module.TimetableError(bot_module.TIMETABLE_ERROR_MESSAGE),
+        RuntimeError("network down"),
+    ],
+)
+def test_handle_timetable_sends_error_embed_when_fetch_fails(monkeypatch, exc):
+    fixed = datetime(2026, 12, 22, 8, 0, tzinfo=bot_module.KST)
+    _patch_fixed_kst(monkeypatch, fixed)
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+
+    async def broken_fetch(moment=None, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(bot_module, "fetch_timetable", broken_fetch)
+
+    asyncio.run(bot.handle_timetable(ctx))
+
+    assert ctx.defer_calls == 1
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "2026년 12월 22일 (화요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "시간표를 불러오지 못했어요."
+    assert embed.fields == []
+
+
+def test_briefing_timetable_field_shows_lines_and_no_emoji():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    data = _briefing_data_full()
+
+    embed = bot_module.build_briefing_embed(data, moment)
+
+    timetable_field = _embed_fields(embed)["오늘 시간표 (1학년 2반)"]
+    assert timetable_field == bot_module.format_timetable_lines(data.timetable)
+    assert timetable_field.startswith("1교시 (자)주제선택활동\n2교시 수학")
+    assert not _contains_emoji(timetable_field)
+    assert not _contains_emoji("오늘 시간표 (1학년 2반)")
+
+
+def test_briefing_timetable_field_shows_empty_message_for_no_schedule():
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    data = _briefing_data_full()
+    data.timetable = []
+
+    embed = bot_module.build_briefing_embed(data, moment)
+
+    assert _embed_fields(embed)["오늘 시간표 (1학년 2반)"] == "등록된 시간표가 없어요."
+
+    data.timetable = None
+    embed_none = bot_module.build_briefing_embed(data, moment)
+    assert _embed_fields(embed_none)["오늘 시간표 (1학년 2반)"] == "등록된 시간표가 없어요."
+
+
+def test_fetch_briefing_data_timetable_failure_does_not_break_other_sections(monkeypatch):
+    moment = datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST)
+    weather_url = bot_module.build_weather_url()
+    air_url = bot_module.build_air_quality_url()
+    meal_url = bot_module.build_meal_url("20261222")
+    timetable_url = bot_module.build_timetable_url("20261222")
+    neis_url = bot_module.build_neis_timetable_url("20261222")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            weather_url: (200, json.dumps(_briefing_weather_payload())),
+            air_url: (200, json.dumps(_briefing_air_payload())),
+            meal_url: (200, json.dumps(_briefing_meal_payload(), ensure_ascii=False)),
+            timetable_url: (500, "server error"),
+            neis_url: (500, "server error"),
+            bot_module.NEWS_RSS_URL: (200, _briefing_news_rss()),
+        },
+    )
+
+    data = asyncio.run(bot_module.fetch_briefing_data(moment))
+
+    assert data.timetable_failed is True
+    assert data.timetable is None
+    # 다른 섹션은 그대로 살아 있다
+    assert data.weather_failed is False
+    assert data.air_failed is False
+    assert data.meal_failed is False
+    assert data.news_failed is False
+    assert len(data.news) == 4
+
+    embed = bot_module.build_briefing_embed(data, moment)
+    fields = _embed_fields(embed)
+    assert fields["오늘 시간표 (1학년 2반)"] == "시간표를 불러오지 못했어요."
+    assert fields["춘천 날씨"].startswith("현재 -2.1°C")
+    assert fields["강원중학교 급식"].startswith("찰보리밥")
+    assert "1. [" in fields["주요 뉴스"]
+
+
+def test_fetch_briefing_data_timetable_empty_schedule_is_not_failure(monkeypatch):
+    moment = datetime(2026, 12, 20, 7, 0, tzinfo=bot_module.KST)
+    weather_url = bot_module.build_weather_url()
+    air_url = bot_module.build_air_quality_url()
+    meal_url = bot_module.build_meal_url("20261220")
+    timetable_url = bot_module.build_timetable_url("20261220")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            weather_url: (200, json.dumps(_briefing_weather_payload())),
+            air_url: (200, json.dumps(_briefing_air_payload())),
+            meal_url: (200, json.dumps({"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}})),
+            timetable_url: (200, json.dumps({"ok": True, "data": [], "meta": {"count": 0}})),
+            bot_module.NEWS_RSS_URL: (200, _briefing_news_rss()),
+        },
+    )
+
+    data = asyncio.run(bot_module.fetch_briefing_data(moment))
+
+    assert data.timetable_failed is False
+    assert data.timetable == []
+    embed = bot_module.build_briefing_embed(data, moment)
+    assert _embed_fields(embed)["오늘 시간표 (1학년 2반)"] == "등록된 시간표가 없어요."
+
+
+def test_help_embed_lists_timetable_command_without_description_or_footer():
+    ctx = FakeContext(FakeGuild(98, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["?시간표"] == "강원중학교 오늘·내일 시간표 확인 (수업)"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert all(name.startswith("?") for name in fields)
+    assert not _contains_emoji(fields["?시간표"])
+    assert not _contains_emoji("?시간표")
+
+
+def test_readme_and_env_example_document_timetable_command_and_env():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    timetable_row = next(
+        line for line in readme.splitlines() if line.startswith("| `/시간표")
+    )
+    assert "`/시간표" in timetable_row
+    assert "`?시간표" in timetable_row
+    assert "`?수업`" in timetable_row
+    assert "내일" in timetable_row
+    assert "시간표" in readme
+    for key in ("SCHOOL_GRADE", "SCHOOL_CLASS", "NEIS_API_KEY"):
+        assert key in readme
+
+    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+    for key in ("SCHOOL_GRADE=1", "SCHOOL_CLASS=2", "NEIS_API_KEY="):
+        assert key in env_example

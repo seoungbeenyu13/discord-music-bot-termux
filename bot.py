@@ -1958,6 +1958,9 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 NEIS_OFFICE_CODE = (os.getenv("NEIS_OFFICE_CODE") or "K10").strip() or "K10"
 NEIS_SCHOOL_CODE = (os.getenv("NEIS_SCHOOL_CODE") or "7812108").strip() or "7812108"
 SCHOOL_NAME = (os.getenv("SCHOOL_NAME") or "강원중학교").strip() or "강원중학교"
+SCHOOL_GRADE = (os.getenv("SCHOOL_GRADE") or "1").strip() or "1"
+SCHOOL_CLASS = (os.getenv("SCHOOL_CLASS") or "2").strip() or "2"
+NEIS_API_KEY = (os.getenv("NEIS_API_KEY") or "").strip()
 WEATHER_CITY_NAME = (os.getenv("WEATHER_CITY_NAME") or "춘천").strip() or "춘천"
 BRIEFING_HOUR = _env_int("BRIEFING_HOUR", 7, 0, 23)
 BRIEFING_MINUTE = _env_int("BRIEFING_MINUTE", 0, 0, 59)
@@ -1968,6 +1971,10 @@ WEATHER_LONGITUDE = 127.7298
 OPEN_METEO_WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 OPEN_METEO_AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 NEIS_MEAL_URL = "https://open.neis.go.kr/hub/mealServiceDietInfo"
+# 시간표 — kschoolinfo(1순위, 키 없이 7교시 전체) → NEIS(대체, 키가 없으면 5줄까지)
+KSCHOOLINFO_TIMETABLE_URL = "https://kschoolinfo.com/api/v1/timetable"
+NEIS_TIMETABLE_URL = "https://open.neis.go.kr/hub/misTimetable"
+TIMETABLE_TIMEOUT_SECONDS = 10.0
 
 # 주요 뉴스 (Google News 한국 RSS) — 표준 라이브러리 xml.etree.ElementTree 로 파싱
 NEWS_RSS_URL = "https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko"
@@ -1989,6 +1996,12 @@ BRIEFING_GENERIC_ERROR_MESSAGE = "브리핑을 불러오는 중 문제가 생겼
 # 급식 전용 명령 (?급식) — 급식 메뉴만 보여 준다.
 MEAL_EMPTY_MESSAGE = "오늘은 등록된 급식이 없어요. (주말·방학·휴교일)"
 MEAL_ERROR_MESSAGE = "급식 정보를 불러오지 못했어요."
+
+# 시간표 전용 명령 (?시간표) 과 브리핑 시간표 필드
+TIMETABLE_EMPTY_MESSAGE = "등록된 시간표가 없어요. (주말·방학·휴교일)"
+TIMETABLE_ERROR_MESSAGE = "시간표를 불러오지 못했어요."
+BRIEFING_TIMETABLE_EMPTY_MESSAGE = "등록된 시간표가 없어요."
+BRIEFING_TIMETABLE_ERROR_MESSAGE = "시간표를 불러오지 못했어요."
 
 KOREAN_WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
 
@@ -2055,10 +2068,12 @@ class BriefingData:
     weather: Optional[WeatherInfo] = None
     air_quality: Optional[AirQualityInfo] = None
     meal_menu: Optional[List[str]] = None  # None = 등록된 급식 없음
+    timetable: Optional[List[Tuple[int, str]]] = None  # None/[] = 등록된 시간표 없음
     news: List[NewsItem] = field(default_factory=list)
     weather_failed: bool = False
     air_failed: bool = False
     meal_failed: bool = False
+    timetable_failed: bool = False
     news_failed: bool = False
 
 
@@ -2546,12 +2561,14 @@ async def fetch_briefing_data(
     data = BriefingData()
     try:
         async with aiohttp.ClientSession(timeout=timeout_cfg) as session:
-            weather_res, air_res, meal_res, news_res = await asyncio.gather(
+            weather_res, air_res, meal_res, news_res, timetable_res = await asyncio.gather(
                 _briefing_get_json(session, build_weather_url()),
                 _briefing_get_json(session, build_air_quality_url()),
                 _briefing_get_json(session, build_meal_url(ymd)),
                 # 뉴스는 8초 제한·브라우저 User-Agent 로 따로 요청한다.
                 fetch_news_rss(session, NEWS_RSS_URL),
+                # 시간표는 kschoolinfo → NEIS 폴백을 자체 세션으로 처리한다.
+                fetch_timetable(kst_now, timeout=timeout),
                 return_exceptions=True,
             )
     except Exception as exc:
@@ -2560,6 +2577,7 @@ async def fetch_briefing_data(
             weather_failed=True,
             air_failed=True,
             meal_failed=True,
+            timetable_failed=True,
             news_failed=True,
         )
 
@@ -2587,6 +2605,12 @@ async def fetch_briefing_data(
         data.meal_failed = True
     else:
         data.meal_menu = parse_meal_payload(meal_payload)
+
+    if isinstance(timetable_res, BaseException) or not isinstance(timetable_res, list):
+        logger.warning("아침 브리핑 시간표 조회 실패: %s", timetable_res)
+        data.timetable_failed = True
+    else:
+        data.timetable = timetable_res
 
     if isinstance(news_res, BaseException) or not isinstance(news_res, list):
         logger.warning("아침 브리핑 뉴스 조회 실패: %s", news_res)
@@ -2655,6 +2679,15 @@ def build_briefing_embed(
     else:
         meal_value = BRIEFING_MEAL_EMPTY_MESSAGE
 
+    if data.timetable_failed:
+        timetable_value = BRIEFING_TIMETABLE_ERROR_MESSAGE
+    elif data.timetable:
+        timetable_value = (
+            format_timetable_lines(data.timetable) or BRIEFING_TIMETABLE_EMPTY_MESSAGE
+        )
+    else:
+        timetable_value = BRIEFING_TIMETABLE_EMPTY_MESSAGE
+
     if data.news_failed:
         news_value = BRIEFING_NEWS_ERROR_MESSAGE
     elif data.news:
@@ -2671,6 +2704,11 @@ def build_briefing_embed(
     )
     embed.add_field(name="미세먼지", value=_clip_embed_value(air_value), inline=False)
     embed.add_field(name="강원중학교 급식", value=_clip_embed_value(meal_value), inline=False)
+    embed.add_field(
+        name=f"오늘 시간표 ({SCHOOL_GRADE}학년 {SCHOOL_CLASS}반)",
+        value=_clip_embed_value(timetable_value),
+        inline=False,
+    )
     embed.add_field(name="주요 뉴스", value=_clip_embed_value(news_value), inline=False)
     return embed
 
@@ -2815,6 +2853,241 @@ def build_meal_embed(
         description = MEAL_ERROR_MESSAGE
     else:
         description = format_meal_lines(menu) or MEAL_EMPTY_MESSAGE
+    return discord.Embed(
+        title=title,
+        description=_clip_embed_value(description, 4096),
+        color=COLOR_PLAYING,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 시간표 (?시간표 · /시간표) — 강원중학교 오늘·내일 시간표
+# ---------------------------------------------------------------------------
+# kschoolinfo(1순위) → NEIS(대체) 순서로 조회한다. 둘 다 키 없이 동작하지만
+# NEIS 는 키가 없으면 한 번에 5교시까지만 돌려주므로 kschoolinfo 를 먼저 쓴다.
+HOLIDAY_SUBJECT_SUFFIXES: Tuple[str, ...] = ("휴업일", "휴무일", "휴일")
+HOLIDAY_SUBJECT_WORDS: Tuple[str, ...] = ("방학", "개교기념일", "재량휴업", "공휴일")
+
+
+class TimetableError(Exception):
+    """사용자에게 그대로 보여 줄 수 있는 시간표 조회 오류."""
+
+
+def _is_placeholder_subject(subject: str) -> bool:
+    """토요휴업일·방학·공휴일처럼 수업이 없는 날 표시만 담긴 과목인지 판단한다."""
+    text = re.sub(r"\s+", "", subject or "")
+    if not text:
+        return True
+    if text.endswith(HOLIDAY_SUBJECT_SUFFIXES):
+        return True
+    return any(word in text for word in HOLIDAY_SUBJECT_WORDS)
+
+
+def build_timetable_url(
+    date_str: str,
+    office_code: Optional[str] = None,
+    school_code: Optional[str] = None,
+    grade: Optional[str] = None,
+    class_nm: Optional[str] = None,
+) -> str:
+    """kschoolinfo 시간표 API(1순위) URL을 만든다. date_str 은 YYYYMMDD."""
+    query = urllib.parse.urlencode(
+        {
+            "eduCode": office_code if office_code is not None else NEIS_OFFICE_CODE,
+            "schoolCode": school_code if school_code is not None else NEIS_SCHOOL_CODE,
+            "grade": grade if grade is not None else SCHOOL_GRADE,
+            "class": class_nm if class_nm is not None else SCHOOL_CLASS,
+            "date": date_str,
+        }
+    )
+    return f"{KSCHOOLINFO_TIMETABLE_URL}?{query}"
+
+
+def build_neis_timetable_url(
+    date_str: str,
+    office_code: Optional[str] = None,
+    school_code: Optional[str] = None,
+    grade: Optional[str] = None,
+    class_nm: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> str:
+    """NEIS 시간표 API(대체) URL을 만든다. NEIS_API_KEY 가 있으면 KEY 로 붙인다."""
+    params = {
+        "Type": "json",
+        "pIndex": "1",
+        "pSize": "20",
+        "ATPT_OFCDC_SC_CODE": office_code if office_code is not None else NEIS_OFFICE_CODE,
+        "SD_SCHUL_CODE": school_code if school_code is not None else NEIS_SCHOOL_CODE,
+        "AY": date_str[:4],
+        "ALL_TI_YMD": date_str,
+        "GRADE": grade if grade is not None else SCHOOL_GRADE,
+        "CLASS_NM": class_nm if class_nm is not None else SCHOOL_CLASS,
+    }
+    key = NEIS_API_KEY if api_key is None else api_key
+    if key:
+        params["KEY"] = key
+    return f"{NEIS_TIMETABLE_URL}?{urllib.parse.urlencode(params)}"
+
+
+def parse_kschoolinfo_timetable(payload: object) -> List[Tuple[int, str]]:
+    """kschoolinfo 응답에서 (교시, 과목) 목록을 교시 순으로 뽑는다."""
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        return []
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        return []
+    entries: List[Tuple[int, str]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        subject_raw = row.get("subject")
+        subject = str(subject_raw).strip() if subject_raw is not None else ""
+        if not subject or _is_placeholder_subject(subject):
+            continue
+        try:
+            period = int(row.get("period"))
+        except (TypeError, ValueError):
+            continue
+        entries.append((period, subject))
+    entries.sort(key=lambda item: (item[0], item[1]))
+    return entries
+
+
+def _neis_timetable_result_code(payload: object) -> Optional[str]:
+    """NEIS 시간표 응답의 RESULT 코드(최상위 또는 head 안)를 대문자로 꺼낸다."""
+    if not isinstance(payload, dict):
+        return None
+    top_result = payload.get("RESULT")
+    if isinstance(top_result, dict) and top_result.get("CODE"):
+        return str(top_result.get("CODE")).strip().upper()
+    sections = payload.get("misTimetable")
+    if isinstance(sections, list):
+        for section in sections:
+            head = section.get("head") if isinstance(section, dict) else None
+            if not isinstance(head, list):
+                continue
+            for item in head:
+                if not isinstance(item, dict):
+                    continue
+                result = item.get("RESULT")
+                if isinstance(result, dict) and result.get("CODE"):
+                    return str(result.get("CODE")).strip().upper()
+    return None
+
+
+def parse_neis_timetable(payload: object) -> List[Tuple[int, str]]:
+    """NEIS misTimetable 응답에서 (교시, 과목) 목록을 교시 순으로 뽑는다."""
+    if not isinstance(payload, dict):
+        return []
+    sections = payload.get("misTimetable")
+    if not isinstance(sections, list):
+        return []
+    entries: List[Tuple[int, str]] = []
+    for section in sections:
+        rows = section.get("row") if isinstance(section, dict) else None
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            subject_raw = row.get("ITRT_CNTNT")
+            subject = str(subject_raw).strip() if subject_raw is not None else ""
+            if not subject or _is_placeholder_subject(subject):
+                continue
+            period_raw = row.get("PERIO", row.get("PERIOD"))
+            try:
+                period = int(str(period_raw).strip())
+            except (TypeError, ValueError):
+                continue
+            entries.append((period, subject))
+    entries.sort(key=lambda item: (item[0], item[1]))
+    return entries
+
+
+def format_timetable_lines(entries: Optional[Iterable[object]]) -> str:
+    """시간표 (교시, 과목[, 교실]) 목록을 `1교시 수학` 형태의 줄바꿈 텍스트로 만든다."""
+    if not entries:
+        return ""
+    lines: List[str] = []
+    for entry in entries:
+        classroom = None
+        if isinstance(entry, dict):
+            period = entry.get("period")
+            subject = entry.get("subject")
+            classroom = entry.get("classroom")
+        else:
+            try:
+                period = entry[0]
+                subject = entry[1]
+                classroom = entry[2] if len(entry) > 2 else None
+            except (TypeError, IndexError, KeyError):
+                continue
+        subject_text = str(subject).strip() if subject is not None else ""
+        period_text = str(period).strip() if period is not None else ""
+        if not subject_text or not period_text:
+            continue
+        line = f"{period_text}교시 {subject_text}"
+        classroom_text = str(classroom).strip() if classroom else ""
+        if classroom_text:
+            line += f" ({classroom_text})"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+async def fetch_timetable(
+    moment: Optional[datetime] = None, *, timeout: float = TIMETABLE_TIMEOUT_SECONDS
+) -> List[Tuple[int, str]]:
+    """오늘(KST) 강원중학교 시간표를 kschoolinfo → NEIS 순서로 가져온다.
+
+    주말·방학·휴교일처럼 등록된 시간표가 없으면 빈 목록을 돌려주고,
+    두 곳 모두 실패하면 TimetableError를 던진다.
+    """
+    date_str = to_kst(moment).strftime("%Y%m%d")
+    timeout_cfg = aiohttp.ClientTimeout(total=timeout)
+    primary_failed: object = None
+    try:
+        async with aiohttp.ClientSession(timeout=timeout_cfg) as session:
+            status, payload = await _briefing_get_json(session, build_timetable_url(date_str))
+        if status == 200 and isinstance(payload, dict) and payload.get("ok"):
+            return parse_kschoolinfo_timetable(payload)
+        primary_failed = f"HTTP {status}"
+    except Exception as exc:  # 시간 초과·연결 오류 등
+        primary_failed = exc
+
+    logger.warning("시간표 1차 조회(kschoolinfo) 실패: %s — NEIS로 대체", primary_failed)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout_cfg) as session:
+            status, payload = await _briefing_get_json(
+                session, build_neis_timetable_url(date_str)
+            )
+        if status != 200 or not isinstance(payload, dict):
+            raise ValueError(f"HTTP {status}")
+        code = _neis_timetable_result_code(payload)
+        if code is not None and code not in ("INFO-000", "INFO-200"):
+            raise ValueError(f"NEIS {code}")
+        return parse_neis_timetable(payload)
+    except Exception as exc:
+        logger.warning("시간표 2차 조회(NEIS) 실패: %s", exc)
+        raise TimetableError(TIMETABLE_ERROR_MESSAGE) from exc
+
+
+def build_timetable_embed(
+    entries: Optional[Iterable[object]],
+    moment: Optional[datetime] = None,
+    *,
+    failed: bool = False,
+) -> discord.Embed:
+    """시간표 임베드 — 이모지 없는 깔끔한 텍스트 스타일. 시간표만 담는다."""
+    kst_now = to_kst(moment)
+    weekday = KOREAN_WEEKDAYS[kst_now.weekday()]
+    title = (
+        f"{kst_now.year}년 {kst_now.month:02d}월 {kst_now.day:02d}일 "
+        f"({weekday}) {SCHOOL_NAME} {SCHOOL_GRADE}학년 {SCHOOL_CLASS}반 시간표"
+    )
+    if failed:
+        description = TIMETABLE_ERROR_MESSAGE
+    else:
+        description = format_timetable_lines(entries) or TIMETABLE_EMPTY_MESSAGE
     return discord.Embed(
         title=title,
         description=_clip_embed_value(description, 4096),
@@ -4791,6 +5064,24 @@ class MusicBot(commands.Bot):
             return
         await safe_send(ctx, embed=build_meal_embed(menu, moment))
 
+    async def handle_timetable(self, ctx: commands.Context, option: str = "") -> None:
+        """오늘 또는 내일(옵션: 내일)의 시간표를 조회해 임베드로 보낸다 (?시간표 / /시간표)."""
+        await safe_defer(ctx)
+        kst_now = to_kst()
+        text = (option or "").strip()
+        day_offset = 1 if "내일" in text else 0
+        target = kst_now + timedelta(days=day_offset)
+        try:
+            entries = await fetch_timetable(target)
+        except TimetableError:
+            await safe_send(ctx, embed=build_timetable_embed(None, target, failed=True))
+            return
+        except Exception:
+            logger.exception("시간표 조회 중 예외")
+            await safe_send(ctx, embed=build_timetable_embed(None, target, failed=True))
+            return
+        await safe_send(ctx, embed=build_timetable_embed(entries, target))
+
     async def handle_briefing(self, ctx: commands.Context) -> None:
         await safe_defer(ctx)
         try:
@@ -5227,6 +5518,16 @@ async def meal_command(ctx: commands.Context) -> None:
 
 
 @bot.hybrid_command(
+    name="시간표",
+    aliases=["수업"],
+    description="강원중학교 오늘·내일 시간표를 확인합니다.",
+)
+@app_commands.describe(option="비우면 오늘 · `내일`을 넣으면 내일 시간표")
+async def timetable_command(ctx: commands.Context, *, option: str = "") -> None:
+    await bot.handle_timetable(ctx, option)
+
+
+@bot.hybrid_command(
     name="브리핑",
     aliases=["아침브리핑", "날씨"],
     description="오늘의 춘천 날씨·미세먼지·강원중학교 급식을 바로 보여줍니다. (`설정 ...`으로 자동 브리핑 설정)",
@@ -5308,6 +5609,11 @@ async def help_command(ctx: commands.Context) -> None:
     embed.add_field(
         name=f"{BOT_PREFIX}급식",
         value="강원중학교 오늘 급식만 확인 (점심, 메뉴)",
+        inline=True,
+    )
+    embed.add_field(
+        name=f"{BOT_PREFIX}시간표",
+        value="강원중학교 오늘·내일 시간표 확인 (수업)",
         inline=True,
     )
     embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
