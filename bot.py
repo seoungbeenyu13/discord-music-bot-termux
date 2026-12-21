@@ -15,6 +15,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+import time
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass, field
@@ -47,6 +48,20 @@ VOLUME_MIN = 0          # 볼륨 최소 (%)
 VOLUME_MAX = 100        # 볼륨 최대 (%)
 VOLUME_STEP = 10        # 버튼 한 번에 바뀌는 볼륨 (%)
 VOLUME_RANGE_ERROR = "0~100 사이의 숫자를 입력해 주세요."
+
+# 플레이어 메시지 수정 최소 간격(초). Discord 메시지 수정 Rate Limit(약 5회/5초) 대응.
+PLAYER_EDIT_DEBOUNCE_SECONDS = 1.0
+# 플레이어 메시지 HTTP 요청이 무한정 대기하지 않도록 하는 타임아웃(초)
+PLAYER_EDIT_TIMEOUT_SECONDS = 10.0
+
+# ffmpeg가 오류 없이(error=None) 너무 일찍 끝났을 때도 스트리밍 실패로 간주하는 기준
+STREAM_EARLY_EXIT_SECONDS = 8.0          # 재생 시작 후 이 시간 안에 종료되면 실패로 본다
+STREAM_FAILURE_MIN_DURATION = 30.0       # 길이 비교는 이 길이 이상인 곡에만 적용
+STREAM_FAILURE_RATIO = 0.5               # 곡 길이의 절반 미만에서 끊기면 실패
+STREAM_FAILURE_CAP_SECONDS = 20.0        # 절반 기준의 상한(긴 곡도 20초까지만)
+
+# Discord: 만료된 인터랙션(Unknown interaction)
+EXPIRED_INTERACTION_CODE = 10062
 
 # 유튜브에서 오디오 스트림 URL만 뽑아오기 위한 yt-dlp 설정
 YTDL_OPTIONS = {
@@ -88,6 +103,113 @@ FFMPEG_OPTIONS = "-vn"
 TEMP_AUDIO_PREFIX = "discord-music-bot-"
 
 logger = logging.getLogger("music-bot")
+
+
+def is_expired_interaction_error(exc: Optional[BaseException]) -> bool:
+    """만료된 인터랙션(404 Not Found / error code 10062) 오류인지 확인한다.
+
+    CommandInvokeError/AppCommandError 등으로 감싸진 경우에도 original/cause를 따라가며 검사한다.
+    """
+    seen: Set[int] = set()
+    current: Optional[BaseException] = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if getattr(current, "code", None) == EXPIRED_INTERACTION_CODE:
+            return True
+        text = str(current)
+        if str(EXPIRED_INTERACTION_CODE) in text or "Unknown interaction" in text:
+            return True
+        original = getattr(current, "original", None)
+        if isinstance(original, BaseException) and id(original) not in seen:
+            current = original
+            continue
+        current = getattr(current, "__cause__", None)
+    return False
+
+
+async def safe_defer(ctx: commands.Context, *, ephemeral: bool = False) -> bool:
+    """ctx.defer()를 안전하게 호출한다.
+
+    슬래시 명령이 3초 안에 응답하지 못하면 Discord가 10062(Unknown interaction)를 돌려주는데,
+    이때 예외로 명령 전체가 실패하지 않도록 잡는다. 접두사 명령에서는 ctx.defer()가 no-op이다.
+    """
+    try:
+        await ctx.defer(ephemeral=ephemeral)
+        return True
+    except discord.InteractionResponded:
+        return True
+    except discord.HTTPException as exc:
+        if is_expired_interaction_error(exc):
+            logger.warning(
+                "defer 실패: 인터랙션이 이미 만료됨(10062) — 채널 응답으로 계속 진행"
+            )
+        else:
+            logger.warning(
+                "defer 실패(HTTP %s): %s — 계속 진행",
+                getattr(exc, "status", "?"),
+                exc,
+            )
+        return False
+
+
+async def safe_send(ctx: commands.Context, content: Optional[str] = None, **kwargs):
+    """ctx.send를 호출하고, 만료된 인터랙션(10062) 등으로 실패하면 ctx.channel.send로 폴백한다."""
+    try:
+        return await ctx.send(content, **kwargs)
+    except discord.InteractionResponded:
+        logger.warning("이미 응답된 인터랙션 — 채널 메시지로 폴백")
+    except discord.HTTPException as exc:
+        if is_expired_interaction_error(exc):
+            logger.warning("만료된 인터랙션(10062)이라 ctx.send 실패 — 채널 메시지로 폴백")
+        else:
+            logger.warning(
+                "ctx.send 실패(HTTP %s) — 채널 메시지로 폴백 시도: %s",
+                getattr(exc, "status", "?"),
+                exc,
+            )
+
+    channel = getattr(ctx, "channel", None)
+    if channel is None:
+        return None
+    fallback_kwargs = dict(kwargs)
+    # ephemeral은 인터랙션 전용이라 일반 채널 전송에서는 넘기면 안 된다
+    fallback_kwargs.pop("ephemeral", None)
+    try:
+        return await channel.send(content, **fallback_kwargs)
+    except (discord.Forbidden, discord.HTTPException) as exc:
+        logger.warning("채널 폴백 메시지 전송도 실패: %s", exc)
+        return None
+
+
+async def safe_interaction_reply(
+    interaction: discord.Interaction, content: Optional[str] = None, **kwargs
+) -> None:
+    """버튼 인터랙션에 응답한다. 이미 응답했거나 만료된 경우에도 예외를 전파하지 않는다."""
+    is_done = getattr(interaction.response, "is_done", None)
+    done = bool(is_done()) if callable(is_done) else False
+    try:
+        if done:
+            followup = getattr(interaction, "followup", None)
+            if followup is not None:
+                await followup.send(content, **kwargs)
+            return
+        await interaction.response.send_message(content, **kwargs)
+    except discord.InteractionResponded:
+        followup = getattr(interaction, "followup", None)
+        if followup is None:
+            return
+        try:
+            await followup.send(content, **kwargs)
+        except discord.HTTPException as exc:
+            if not is_expired_interaction_error(exc):
+                logger.warning("인터랙션 후속 응답 실패: %s", exc)
+    except discord.HTTPException as exc:
+        if is_expired_interaction_error(exc):
+            logger.warning("만료된 인터랙션(10062) 응답 무시")
+        else:
+            logger.warning(
+                "인터랙션 응답 실패(HTTP %s): %s", getattr(exc, "status", "?"), exc
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +468,17 @@ class GuildState:
     token: int = 0              # 오래된 '재생 종료' 콜백을 무시하기 위한 번호표
     skip_requested: bool = False
     volume: float = 1.0         # 서버별 볼륨 (0.0 ~ 1.0, 기본 100%)
+    current_started_at: Optional[float] = None   # 현재 곡 재생 시작 시각 (time.monotonic)
+    last_player_edit_at: float = 0.0             # 마지막 플레이어 메시지 수정 시각 (time.monotonic)
+    player_edit_task: Optional[asyncio.Task] = None
+    player_edit_pending: bool = False
+    player_edit_create_if_missing: bool = False
+    player_edit_interaction: Optional[discord.Interaction] = None
+    player_edit_view: Optional[discord.ui.View] = None
+    player_edit_due_at: float = 0.0
+    player_edit_requested_at: float = 0.0
+    player_edit_inflight: bool = False
+    player_edit_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +497,7 @@ class MusicBot(commands.Bot):
         self.states: Dict[int, GuildState] = {}
         self._extract_semaphore = asyncio.Semaphore(2)
         self._temp_files: Set[str] = set()
+        self._background_tasks: Set[asyncio.Task] = set()
 
     # ----- 시작 -----
     async def setup_hook(self) -> None:
@@ -423,6 +557,12 @@ class MusicBot(commands.Bot):
         self._temp_files.clear()
 
     async def close(self) -> None:
+        for state in self.states.values():
+            self.cancel_pending_player_update(state)
+        for task in list(self._background_tasks):
+            if not task.done():
+                task.cancel()
+        self._background_tasks.clear()
         try:
             self.cleanup_all_temp_files()
         finally:
@@ -694,7 +834,7 @@ class MusicBot(commands.Bot):
             or author.voice is None
             or author.voice.channel is None
         ):
-            await ctx.send("🔊 먼저 사용자가 음성 채널에 들어가 주세요!")
+            await safe_send(ctx, "🔊 먼저 사용자가 음성 채널에 들어가 주세요!")
             return None
 
         channel = author.voice.channel
@@ -704,7 +844,7 @@ class MusicBot(commands.Bot):
                 try:
                     await vc.move_to(channel)
                 except Exception as exc:
-                    await ctx.send(f"❌ 음성 채널로 이동하지 못했어요: {exc}")
+                    await safe_send(ctx, f"❌ 음성 채널로 이동하지 못했어요: {exc}")
                     return None
             return vc
 
@@ -712,7 +852,7 @@ class MusicBot(commands.Bot):
         if me is not None:
             perms = channel.permissions_for(me)
             if not (perms.connect and perms.speak):
-                await ctx.send(
+                await safe_send(ctx,
                     "🎙️ 봇이 이 음성 채널에 **연결**하고 **말하기** 할 권한이 없어요. "
                     "채널 권한을 확인해 주세요."
                 )
@@ -721,15 +861,15 @@ class MusicBot(commands.Bot):
         try:
             return await channel.connect(timeout=25.0, reconnect=True, self_deaf=True)
         except asyncio.TimeoutError:
-            await ctx.send("❌ 음성 채널 연결 시간이 초과됐어요. 다시 시도해 주세요.")
+            await safe_send(ctx, "❌ 음성 채널 연결 시간이 초과됐어요. 다시 시도해 주세요.")
             return None
         except discord.opus.OpusNotLoaded:
-            await ctx.send(
+            await safe_send(ctx,
                 "❌ libopus를 불러오지 못했어요. Termux에서 `pkg install ffmpeg` 후 다시 시도해 주세요."
             )
             return None
         except discord.ClientException as exc:
-            await ctx.send(f"❌ 음성 채널에 연결하지 못했어요: {exc}")
+            await safe_send(ctx, f"❌ 음성 채널에 연결하지 못했어요: {exc}")
             return None
 
     # ----- 임베드 -----
@@ -797,16 +937,195 @@ class MusicBot(commands.Bot):
         return embed
 
     async def notify(self, state: GuildState, content: Optional[str] = None, **kwargs) -> None:
+        """채널 알림을 백그라운드 태스크로 보낸다. (429 대기가 재생 흐름을 막지 않도록 기다리지 않는다)"""
         channel = state.text_channel
         if channel is None:
             return
-        try:
-            await channel.send(content, **kwargs)
-        except (discord.Forbidden, discord.HTTPException):
-            logger.warning("메시지 전송 실패 (channel=%s)", getattr(channel, "id", "?"))
 
-    async def update_player_message(self, state: GuildState) -> None:
-        """플레이어 메시지를 갱신하고, 없으면 새로 보낸다."""
+        async def _send() -> None:
+            try:
+                await channel.send(content, **kwargs)
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                logger.warning(
+                    "메시지 전송 실패 (channel=%s): %s", getattr(channel, "id", "?"), exc
+                )
+
+        self._track_background_task(asyncio.create_task(_send()))
+
+    # ----- 플레이어 메시지 쓰로틀링 / 디바운스 -----
+    def _track_background_task(self, task: asyncio.Task) -> asyncio.Task:
+        """참조를 유지해 GC를 막고, 완료 시 예외를 로그로 남긴다."""
+        self._background_tasks.add(task)
+
+        def _discard(done_task: asyncio.Task) -> None:
+            self._background_tasks.discard(done_task)
+            if done_task.cancelled():
+                return
+            exc = done_task.exception()
+            if exc is not None:
+                logger.warning("백그라운드 작업 오류: %s", exc)
+
+        task.add_done_callback(_discard)
+        return task
+
+    def player_edit_remaining(self, state: GuildState) -> float:
+        """마지막 플레이어 메시지 수정 후 최소 간격까지 남은 시간(초)."""
+        if state.last_player_edit_at <= 0:
+            return 0.0
+        elapsed = time.monotonic() - state.last_player_edit_at
+        return max(0.0, PLAYER_EDIT_DEBOUNCE_SECONDS - elapsed)
+
+    def cancel_pending_player_update(self, state: GuildState) -> None:
+        state.player_edit_pending = False
+        state.player_edit_create_if_missing = False
+        state.player_edit_interaction = None
+        state.player_edit_view = None
+        task = state.player_edit_task
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            if state.player_edit_inflight:
+                # 진행 중인 HTTP(PATCH) 요청은 취소하지 않고 끝나게 둔다
+                return
+            state.player_edit_task = None
+            task.cancel()
+        else:
+            state.player_edit_task = None
+
+    def request_player_update(
+        self,
+        state: GuildState,
+        *,
+        create_if_missing: bool = False,
+        force: bool = False,
+        interaction: Optional[discord.Interaction] = None,
+        view: Optional[discord.ui.View] = None,
+    ) -> Optional[asyncio.Task]:
+        """플레이어 메시지 갱신을 백그라운드 디바운스 태스크로 예약한다.
+
+        호출자는 HTTP 응답(PATCH)을 기다리지 않으므로 state.lock 안에서 불러도
+        429 대기 때문에 재생 시작·전환이 밀리지 않는다.
+        마지막 요청 후 PLAYER_EDIT_DEBOUNCE_SECONDS(1초)가 지나면 마지막 상태 1번만 반영한다.
+        """
+        if state.text_channel is None:
+            # 채널이 없으면 새 메시지는 보낼 수 없지만, 이미 있는 플레이어 메시지 수정은 가능하다
+            if state.player_message is None:
+                return None
+            create_if_missing = False
+        state.player_edit_pending = True
+        state.player_edit_create_if_missing = (
+            state.player_edit_create_if_missing or create_if_missing
+        )
+        if interaction is not None:
+            state.player_edit_interaction = interaction
+            state.player_edit_view = view
+
+        now = time.monotonic()
+        state.player_edit_requested_at = now
+        existing = state.player_edit_task
+        if force:
+            state.player_edit_due_at = now
+            if (
+                existing is not None
+                and not existing.done()
+                and existing is not asyncio.current_task()
+                and not state.player_edit_inflight
+            ):
+                existing.cancel()
+                existing = None
+        else:
+            earliest = max(state.last_player_edit_at + PLAYER_EDIT_DEBOUNCE_SECONDS, now)
+            state.player_edit_due_at = max(
+                state.player_edit_due_at, earliest, now + PLAYER_EDIT_DEBOUNCE_SECONDS
+            )
+
+        if existing is None or existing.done():
+            existing = asyncio.create_task(self._player_edit_worker(state))
+            state.player_edit_task = existing
+            self._track_background_task(existing)
+        return existing
+
+    async def _player_edit_worker(self, state: GuildState) -> None:
+        try:
+            while state.player_edit_pending:
+                wait_for = state.player_edit_due_at - time.monotonic()
+                if wait_for > 0:
+                    await asyncio.sleep(wait_for)
+                if not state.player_edit_pending:
+                    break
+                # 디바운스 시간이 더 남았으면(요청이 또 들어왔으면) 다시 기다린다
+                if state.player_edit_due_at - time.monotonic() > 0:
+                    continue
+                state.player_edit_pending = False
+                create_if_missing = state.player_edit_create_if_missing
+                state.player_edit_create_if_missing = False
+                interaction = state.player_edit_interaction
+                view = state.player_edit_view
+                requested_at = state.player_edit_requested_at
+                state.player_edit_interaction = None
+                state.player_edit_view = None
+                await self._apply_player_update(
+                    state,
+                    create_if_missing=create_if_missing,
+                    interaction=interaction,
+                    view=view,
+                    requested_at=requested_at,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("플레이어 메시지 디바운스 갱신 실패")
+        finally:
+            if state.player_edit_task is asyncio.current_task():
+                state.player_edit_task = None
+
+    async def _apply_player_update(
+        self,
+        state: GuildState,
+        *,
+        create_if_missing: bool,
+        interaction: Optional[discord.Interaction] = None,
+        view: Optional[discord.ui.View] = None,
+        requested_at: float = 0.0,
+    ) -> None:
+        async with state.player_edit_lock:
+            state.player_edit_inflight = True
+            try:
+                # 대기 중에 이미 더 최신 상태로 직접 수정됐다면 중복 PATCH를 생략한다
+                already_fresh = requested_at > 0 and state.last_player_edit_at >= requested_at
+                if not already_fresh:
+                    if create_if_missing:
+                        await self._update_player_message_now(state)
+                    else:
+                        await self._edit_player_message_now(state)
+
+                # /현재곡 메시지처럼 플레이어 메시지와 다른 메시지의 버튼을 눌렀다면
+                # 지연(defer)된 인터랙션도 최종 상태로 마무리한다.
+                if (
+                    interaction is not None
+                    and getattr(interaction, "message", None) is not None
+                    and (
+                        state.player_message is None
+                        or interaction.message.id != state.player_message.id
+                    )
+                ):
+                    edit_original = getattr(interaction, "edit_original_response", None)
+                    if callable(edit_original):
+                        embed = self.build_now_playing_embed(state)
+                        state.last_player_edit_at = time.monotonic()
+                        try:
+                            await asyncio.wait_for(
+                                edit_original(embed=embed, view=view),
+                                timeout=PLAYER_EDIT_TIMEOUT_SECONDS,
+                            )
+                        except asyncio.TimeoutError:
+                            logger.warning("디바운스된 인터랙션 응답 수정 시간 초과")
+                        except discord.HTTPException as exc:
+                            if not is_expired_interaction_error(exc):
+                                logger.warning("디바운스된 인터랙션 응답 수정 실패: %s", exc)
+            finally:
+                state.player_edit_inflight = False
+
+    async def _update_player_message_now(self, state: GuildState) -> None:
+        """지금 즉시 플레이어 메시지를 갱신한다. (없으면 새로 보낸다) 호출자가 player_edit_lock을 잡고 부른다."""
         channel = state.text_channel
         if channel is None:
             return
@@ -815,8 +1134,15 @@ class MusicBot(commands.Bot):
         if state.player_message is not None:
             view = state.player_view or PlayerView(self, state.guild_id)
             state.player_view = view
+            state.last_player_edit_at = time.monotonic()
             try:
-                await state.player_message.edit(embed=embed, view=view)
+                await asyncio.wait_for(
+                    state.player_message.edit(embed=embed, view=view),
+                    timeout=PLAYER_EDIT_TIMEOUT_SECONDS,
+                )
+                return
+            except asyncio.TimeoutError:
+                logger.warning("플레이어 메시지 수정 시간 초과 — 다음 갱신에서 다시 시도할게요")
                 return
             except discord.NotFound:
                 old_view = state.player_view
@@ -824,30 +1150,138 @@ class MusicBot(commands.Bot):
                 state.player_view = None
                 if old_view is not None:
                     old_view.stop()
-            except (discord.Forbidden, discord.HTTPException):
-                logger.warning("플레이어 메시지 수정 실패")
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                logger.warning("플레이어 메시지 수정 실패: %s", exc)
                 return
 
         view = PlayerView(self, state.guild_id)
+        state.last_player_edit_at = time.monotonic()
         try:
-            state.player_message = await channel.send(embed=embed, view=view)
+            state.player_message = await asyncio.wait_for(
+                channel.send(embed=embed, view=view),
+                timeout=PLAYER_EDIT_TIMEOUT_SECONDS,
+            )
             state.player_view = view
-        except (discord.Forbidden, discord.HTTPException):
-            logger.warning("플레이어 메시지 전송 실패")
+        except asyncio.TimeoutError:
+            logger.warning("플레이어 메시지 전송 시간 초과")
+            view.stop()
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            logger.warning("플레이어 메시지 전송 실패: %s", exc)
             view.stop()
 
-    async def refresh_player_message(self, state: GuildState) -> None:
-        """이미 떠 있는 플레이어 메시지가 있을 때만 조용히 내용을 갱신한다."""
+    async def _edit_player_message_now(self, state: GuildState) -> None:
+        """이미 떠 있는 플레이어 메시지만 즉시 수정한다. 호출자가 player_edit_lock을 잡고 부른다."""
         if state.player_message is None:
             return
+        embed = self.build_now_playing_embed(state)
+        state.last_player_edit_at = time.monotonic()
         try:
-            embed = self.build_now_playing_embed(state)
-            await state.player_message.edit(embed=embed)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            await asyncio.wait_for(
+                state.player_message.edit(embed=embed),
+                timeout=PLAYER_EDIT_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("플레이어 메시지 수정 시간 초과 — 다음 갱신에서 다시 시도할게요")
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+            if not is_expired_interaction_error(exc):
+                logger.warning("플레이어 메시지 수정 실패: %s", exc)
             state.player_message = None
             if state.player_view is not None:
                 state.player_view.stop()
                 state.player_view = None
+
+    async def update_player_message(self, state: GuildState, *, force: bool = False) -> None:
+        """플레이어 메시지를 갱신하고, 없으면 새로 보낸다.
+
+        마지막 수정 후 1초 안에 다시 요청이 오면 바로 수정하지 않고
+        디바운스 태스크로 마지막 상태 1번만 반영한다.
+        """
+        if state.text_channel is None:
+            return
+        if not force and self.player_edit_remaining(state) > 0:
+            self.request_player_update(state, create_if_missing=True)
+            return
+        if force:
+            self.cancel_pending_player_update(state)
+        async with state.player_edit_lock:
+            await self._update_player_message_now(state)
+
+    async def refresh_player_message(self, state: GuildState, *, force: bool = False) -> None:
+        """이미 떠 있는 플레이어 메시지가 있을 때만 조용히 내용을 갱신한다. (디바운스 적용)"""
+        if state.player_message is None:
+            return
+        if not force and self.player_edit_remaining(state) > 0:
+            self.request_player_update(state, create_if_missing=False)
+            return
+        if force:
+            self.cancel_pending_player_update(state)
+        async with state.player_edit_lock:
+            await self._edit_player_message_now(state)
+
+    async def respond_to_player_view(
+        self,
+        interaction: discord.Interaction,
+        state: GuildState,
+        view: Optional[discord.ui.View] = None,
+        *,
+        fallback_content: Optional[str] = None,
+    ) -> None:
+        """PlayerView 버튼 응답을 쓰로틀링한다.
+
+        마지막 플레이어 메시지 수정 후 1초 안에 들어온 버튼 요청은
+        interaction.response.defer()로 인터랙션만 즉시 ACK하고, 실제 메시지 수정은
+        디바운스 태스크가 1초 뒤 마지막 상태 1번만 반영한다.
+        """
+        if self.player_edit_remaining(state) > 0:
+            try:
+                await interaction.response.defer()
+            except discord.InteractionResponded:
+                pass
+            except discord.HTTPException as exc:
+                if not is_expired_interaction_error(exc):
+                    logger.warning("버튼 인터랙션 defer 실패: %s", exc)
+            self.request_player_update(
+                state,
+                create_if_missing=False,
+                interaction=interaction,
+                view=view or state.player_view,
+            )
+            return
+
+        embed = self.build_now_playing_embed(state)
+        # 대기 중이던 디바운스 갱신은 이 최신 상태로 대체되므로 취소한다
+        self.cancel_pending_player_update(state)
+        state.last_player_edit_at = time.monotonic()
+        try:
+            await interaction.response.edit_message(embed=embed, view=view)
+        except discord.InteractionResponded:
+            self.request_player_update(state, create_if_missing=False)
+            return
+        except discord.NotFound as exc:
+            if not is_expired_interaction_error(exc):
+                logger.warning("버튼 응답 메시지 수정 실패: %s", exc)
+            self.request_player_update(state, create_if_missing=False)
+            return
+        except discord.HTTPException as exc:
+            logger.warning(
+                "버튼 응답 메시지 수정 실패(HTTP %s): %s", getattr(exc, "status", "?"), exc
+            )
+            try:
+                await interaction.response.send_message(
+                    fallback_content or "✅ 적용했어요.", ephemeral=True
+                )
+            except discord.HTTPException as send_exc:
+                if not is_expired_interaction_error(send_exc):
+                    logger.warning("버튼 대체 응답 전송 실패: %s", send_exc)
+            return
+
+        # /현재곡 메시지의 버튼을 눌렀다면 플레이어 메시지도 같이 갱신
+        if (
+            state.player_message is not None
+            and getattr(interaction, "message", None) is not None
+            and state.player_message.id != interaction.message.id
+        ):
+            await self.refresh_player_message(state)
 
     # ----- 재생 흐름 -----
     def _after_callback(self, guild_id: int, token: int, error: Optional[Exception]) -> None:
@@ -871,6 +1305,51 @@ class MusicBot(commands.Bot):
         state = self.get_state(guild_id)
         await self.advance(guild, state, finished_token=token, error=error)
 
+    def is_abnormal_stream_end(
+        self,
+        state: GuildState,
+        track: Track,
+        error: Optional[Exception],
+        skip_requested: bool,
+    ) -> bool:
+        """ffmpeg가 스트리밍을 비정상적으로 일찍 끝냈는지 판단한다.
+
+        discord.py의 FFmpegPCMAudio는 ffmpeg가 403/연결 끊김으로 비정상 종료(exit != 0)해도
+        after(error)에 error=None을 넘긴다. 그래서 error가 없을 때는 재생 시작 시각과
+        곡 길이를 함께 보고 조기 종료를 스트리밍 실패로 간주한다.
+        (5초짜리 짧은 영상이 정상 종료된 경우는 오탐하지 않는다)
+        """
+        if skip_requested:
+            return False
+        if error is not None:
+            return True
+        # 이미 로컬 파일로 재생 중이거나 한 번 로컬 폴백을 시도한 곡은 다시 폴백하지 않는다
+        if track.local_path is not None or track.retried_download:
+            return False
+        if track.is_live:
+            return False
+        started_at = state.current_started_at
+        if started_at is None:
+            return False
+        elapsed = max(0.0, time.monotonic() - started_at)
+        duration = track.duration
+
+        # 길이를 아는 곡이 사실상 끝까지 재생됐다면 정상 종료로 본다.
+        # (짧은 영상이 8초 안에 끝나는 것을 실패로 오탐하지 않기 위함)
+        if duration is not None and duration > 0:
+            tolerance = min(1.0, duration * 0.25)
+            if elapsed >= duration - tolerance:
+                return False
+
+        # 재생 시작 후 8초 안에 끊긴 경우
+        if elapsed < STREAM_EARLY_EXIT_SECONDS:
+            return True
+        # 길이가 긴 곡(30초 이상)이 절반 또는 20초 미만에서 끊긴 경우
+        if duration is not None and duration >= STREAM_FAILURE_MIN_DURATION:
+            if elapsed < min(duration * STREAM_FAILURE_RATIO, STREAM_FAILURE_CAP_SECONDS):
+                return True
+        return False
+
     async def advance(
         self,
         guild: discord.Guild,
@@ -885,6 +1364,7 @@ class MusicBot(commands.Bot):
             if vc is None or not vc.is_connected():
                 self._cleanup_track(state.current)
                 state.current = None
+                state.current_started_at = None
                 state.skip_requested = False
                 return
 
@@ -899,9 +1379,23 @@ class MusicBot(commands.Bot):
             state.skip_requested = False
 
             if finished is not None:
-                failed = error is not None and not skip_requested
+                failed = self.is_abnormal_stream_end(state, finished, error, skip_requested)
                 if failed:
-                    logger.warning("재생 오류: %r", error)
+                    if error is not None:
+                        logger.warning("재생 오류: %r", error)
+                    else:
+                        elapsed = (
+                            time.monotonic() - state.current_started_at
+                            if state.current_started_at is not None
+                            else 0.0
+                        )
+                        logger.warning(
+                            "스트리밍이 비정상 종료됨(error=None, 재생 %.1f초, 길이 %s) "
+                            "— 로컬 폴백 시도: %s",
+                            elapsed,
+                            finished.duration,
+                            finished.title,
+                        )
                     fallback_track: Optional[Track] = None
                     if (
                         finished.local_path is None
@@ -931,6 +1425,7 @@ class MusicBot(commands.Bot):
                     state.queue.append(finished)
                 else:
                     self._cleanup_track(finished)
+            state.current_started_at = None
 
             while state.queue:
                 track = state.queue.popleft()
@@ -958,10 +1453,12 @@ class MusicBot(commands.Bot):
                         source,
                         after=lambda e, gid=guild.id, tkn=token: self._after_callback(gid, tkn, e),
                     )
+                    state.current_started_at = time.monotonic()
                 except discord.opus.OpusNotLoaded:
                     logger.exception("libopus 미로드로 재생 실패")
                     self._cleanup_track(track)
                     state.current = None
+                    state.current_started_at = None
                     await self.notify(
                         state,
                         "⚠️ libopus를 불러오지 못했어요. Termux에서 `pkg install ffmpeg` 후 "
@@ -972,30 +1469,35 @@ class MusicBot(commands.Bot):
                     logger.exception("곡 재생 시작 실패: %s", track.title)
                     self._cleanup_track(track)
                     state.current = None
+                    state.current_started_at = None
                     await self.notify(
                         state,
                         f"⚠️ **{safe_title(track.title, 50)}** 을(를) 재생하지 못했어요: {exc}",
                     )
                     continue
 
-                await self.update_player_message(state)
+                # 플레이어 메시지 갱신은 백그라운드 디바운스 태스크로 맡기고 바로 반환한다.
+                # (state.lock을 잡은 채 PATCH를 기다리지 않아 재생 전환이 밀리지 않는다)
+                self.request_player_update(state, create_if_missing=True)
                 return
 
             # 대기열이 비었다
             state.current = None
+            state.current_started_at = None
             state.token += 1
-            await self.update_player_message(state)
+            self.request_player_update(state, create_if_missing=True)
 
     # ----- 명령어 처리 -----
     async def handle_play(self, ctx: commands.Context, query: str) -> None:
         guild = ctx.guild
         if guild is None:
-            await ctx.send("서버(길드)에서만 사용할 수 있는 명령어예요.")
+            await safe_send(ctx, "서버(길드)에서만 사용할 수 있는 명령어예요.")
             return
 
         # 슬래시 명령은 3초 안에 응답해야 하므로 먼저 '생각 중' 상태로 만들어 둔다.
         # (접두사 명령에서는 아무 일도 하지 않음)
-        await ctx.defer()
+        # 429 대기·네트워크 지연으로 3초를 넘겨 인터랙션이 만료(10062)돼도 크래시하지 않는다.
+        await safe_defer(ctx)
 
         vc = await self.ensure_voice(ctx)
         if vc is None:
@@ -1004,7 +1506,7 @@ class MusicBot(commands.Bot):
         try:
             tracks = await self.extract_tracks(query, ctx.author)
         except MusicError as exc:
-            await ctx.send(f"❌ {exc}")
+            await safe_send(ctx, f"❌ {exc}")
             return
 
         state = self.get_state(guild.id)
@@ -1018,76 +1520,81 @@ class MusicBot(commands.Bot):
         )
         state.queue.extend(tracks)
 
+        # 플레이어 메시지 갱신은 advance 안에서 백그라운드 태스크로 넘어가므로
+        # 먼저 재생을 시작해 두고 응답을 보내 재생 시작이 응답 전송에 밀리지 않게 한다.
+        await self.advance(guild, state)
+
         if was_idle:
-            await ctx.send(f"▶️ **{safe_title(tracks[0].title, 60)}** 재생을 시작할게요!")
+            await safe_send(ctx, f"▶️ **{safe_title(tracks[0].title, 60)}** 재생을 시작할게요!")
         elif len(tracks) == 1:
-            await ctx.send(
+            await safe_send(
+                ctx,
                 f"➕ 대기열에 추가: **{safe_title(tracks[0].title, 60)}** "
-                f"(대기열 {len(state.queue)}곡)"
+                f"(대기열 {len(state.queue)}곡)",
             )
         else:
-            await ctx.send(f"➕ 대기열에 {len(tracks)}곡을 추가했어요.")
-
-        await self.advance(guild, state)
+            await safe_send(ctx, f"➕ 대기열에 {len(tracks)}곡을 추가했어요.")
 
     async def handle_skip(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
-            await ctx.send("서버에서만 사용할 수 있는 명령어예요.")
+            await safe_send(ctx, "서버에서만 사용할 수 있는 명령어예요.")
             return
         vc = guild.voice_client
         state = self.get_state(guild.id)
         if vc is None or (not vc.is_playing() and not vc.is_paused()):
-            await ctx.send("⏭️ 지금 재생 중인 곡이 없어요.")
+            await safe_send(ctx, "⏭️ 지금 재생 중인 곡이 없어요.")
             return
 
+        title: Optional[str] = None
         async with state.lock:
-            if state.current is None:
-                await ctx.send("⏭️ 지금 재생 중인 곡이 없어요.")
-                return
-            title = state.current.title
-            state.skip_requested = True
-            vc.stop()
+            if state.current is not None:
+                title = state.current.title
+                state.skip_requested = True
+                vc.stop()
 
-        await ctx.send(f"⏭️ 건너뛰었어요: **{safe_title(title, 60)}**")
+        if title is None:
+            await safe_send(ctx, "⏭️ 지금 재생 중인 곡이 없어요.")
+        else:
+            await safe_send(ctx, f"⏭️ 건너뛰었어요: **{safe_title(title, 60)}**")
 
     async def handle_pause(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         vc = guild.voice_client if guild else None
         if vc is None or not vc.is_connected():
-            await ctx.send("⏸️ 봇이 음성 채널에 없어요.")
+            await safe_send(ctx, "⏸️ 봇이 음성 채널에 없어요.")
             return
         if vc.is_playing():
             vc.pause()
-            await ctx.send("⏸️ 일시정지했어요. `/재개`로 다시 재생할 수 있어요.")
+            await safe_send(ctx, "⏸️ 일시정지했어요. `/재개`로 다시 재생할 수 있어요.")
         elif vc.is_paused():
-            await ctx.send("⏸️ 이미 일시정지 상태예요. `/재개`를 사용해 주세요.")
+            await safe_send(ctx, "⏸️ 이미 일시정지 상태예요. `/재개`를 사용해 주세요.")
         else:
-            await ctx.send("지금 재생 중인 곡이 없어요.")
+            await safe_send(ctx, "지금 재생 중인 곡이 없어요.")
 
     async def handle_resume(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         vc = guild.voice_client if guild else None
         if vc is None or not vc.is_connected():
-            await ctx.send("▶️ 봇이 음성 채널에 없어요.")
+            await safe_send(ctx, "▶️ 봇이 음성 채널에 없어요.")
             return
         if vc.is_paused():
             vc.resume()
-            await ctx.send("▶️ 다시 재생할게요!")
+            await safe_send(ctx, "▶️ 다시 재생할게요!")
         elif vc.is_playing():
-            await ctx.send("▶️ 이미 재생 중이에요.")
+            await safe_send(ctx, "▶️ 이미 재생 중이에요.")
         else:
-            await ctx.send("재생 중인 곡이 없어요. `/재생`으로 노래를 틀어 보세요.")
+            await safe_send(ctx, "재생 중인 곡이 없어요. `/재생`으로 노래를 틀어 보세요.")
 
     async def handle_stop(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
-            await ctx.send("서버에서만 사용할 수 있는 명령어예요.")
+            await safe_send(ctx, "서버에서만 사용할 수 있는 명령어예요.")
             return
         vc = guild.voice_client
         state = self.get_state(guild.id)
         if vc is None or not vc.is_connected():
-            await ctx.send("⏹️ 봇이 음성 채널에 없어요.")
+            await safe_send(ctx, "⏹️ 봇이 음성 채널에 없어요.")
             return
 
         async with state.lock:
@@ -1098,24 +1605,26 @@ class MusicBot(commands.Bot):
             state.repeat = RepeatMode.OFF
             state.skip_requested = False
             state.current = None
+            state.current_started_at = None
             if vc.is_playing() or vc.is_paused():
                 vc.stop()
             else:
                 state.token += 1
-                await self.update_player_message(state)
+                # state.lock을 잡은 채 PATCH를 기다리지 않고 백그라운드로 바로 예약한다
+                self.request_player_update(state, create_if_missing=True, force=True)
             self._cleanup_tracks(removed)
 
-        await ctx.send("⏹️ 재생을 멈추고 대기열을 비웠어요. (봇은 채널에 그대로 있어요)")
+        await safe_send(ctx, "⏹️ 재생을 멈추고 대기열을 비웠어요. (봇은 채널에 그대로 있어요)")
 
     async def handle_leave(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
-            await ctx.send("서버에서만 사용할 수 있는 명령어예요.")
+            await safe_send(ctx, "서버에서만 사용할 수 있는 명령어예요.")
             return
         vc = guild.voice_client
         state = self.get_state(guild.id)
         if vc is None or not vc.is_connected():
-            await ctx.send("👋 봇이 이미 음성 채널에 없어요.")
+            await safe_send(ctx, "👋 봇이 이미 음성 채널에 없어요.")
             return
 
         async with state.lock:
@@ -1126,49 +1635,57 @@ class MusicBot(commands.Bot):
             state.repeat = RepeatMode.OFF
             state.skip_requested = False
             state.current = None
+            state.current_started_at = None
             state.token += 1  # 나가면서 생기는 콜백은 무시
             await vc.disconnect(force=False)
             self._cleanup_tracks(removed)
 
+        self.cancel_pending_player_update(state)
         if state.player_message is not None:
             try:
-                await state.player_message.edit(
-                    embed=discord.Embed(
-                        description="👋 음성 채널에서 나왔어요. 또 부르면 바로 갈게요!",
-                        color=COLOR_IDLE,
+                await asyncio.wait_for(
+                    state.player_message.edit(
+                        embed=discord.Embed(
+                            description="👋 음성 채널에서 나왔어요. 또 부르면 바로 갈게요!",
+                            color=COLOR_IDLE,
+                        ),
+                        view=None,
                     ),
-                    view=None,
+                    timeout=PLAYER_EDIT_TIMEOUT_SECONDS,
                 )
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                pass
+            except asyncio.TimeoutError:
+                logger.warning("나가기 플레이어 메시지 수정 시간 초과")
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                if not is_expired_interaction_error(exc):
+                    logger.warning("나가기 플레이어 메시지 수정 실패: %s", exc)
             state.player_message = None
             if state.player_view is not None:
                 state.player_view.stop()
                 state.player_view = None
 
-        await ctx.send("👋 음성 채널에서 나왔어요.")
+        await safe_send(ctx, "👋 음성 채널에서 나왔어요.")
 
     async def handle_queue(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
-            await ctx.send("서버에서만 사용할 수 있는 명령어예요.")
+            await safe_send(ctx, "서버에서만 사용할 수 있는 명령어예요.")
             return
         state = self.get_state(guild.id)
-        await ctx.send(embed=self.build_queue_embed(state))
+        await safe_send(ctx, embed=self.build_queue_embed(state))
 
     async def handle_now_playing(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
-            await ctx.send("서버에서만 사용할 수 있는 명령어예요.")
+            await safe_send(ctx, "서버에서만 사용할 수 있는 명령어예요.")
             return
         state = self.get_state(guild.id)
         view = PlayerView(self, guild.id)
-        await ctx.send(embed=self.build_now_playing_embed(state), view=view)
+        await safe_send(ctx, embed=self.build_now_playing_embed(state), view=view)
 
     async def handle_repeat(self, ctx: commands.Context, mode: Optional[str]) -> None:
         guild = ctx.guild
         if guild is None:
-            await ctx.send("서버에서만 사용할 수 있는 명령어예요.")
+            await safe_send(ctx, "서버에서만 사용할 수 있는 명령어예요.")
             return
         state = self.get_state(guild.id)
         if mode is None:
@@ -1176,12 +1693,12 @@ class MusicBot(commands.Bot):
         else:
             parsed = RepeatMode.parse(mode)
             if parsed is None:
-                await ctx.send("❌ 반복 모드는 `꺼짐`, `한곡`, `전체` 중 하나로 입력해 주세요.")
+                await safe_send(ctx, "❌ 반복 모드는 `꺼짐`, `한곡`, `전체` 중 하나로 입력해 주세요.")
                 return
             state.repeat = parsed
 
         await self.refresh_player_message(state)
-        await ctx.send(f"🔁 반복 모드: **{state.repeat.label}**")
+        await safe_send(ctx, f"🔁 반복 모드: **{state.repeat.label}**")
 
     def apply_volume(self, state: GuildState, vc, level: int) -> int:
         """볼륨(%)을 0~100으로 고정해 state와 재생 중인 소스에 즉시 반영한다."""
@@ -1195,49 +1712,54 @@ class MusicBot(commands.Bot):
     async def handle_volume(self, ctx: commands.Context, level: Optional[int]) -> None:
         guild = ctx.guild
         if guild is None:
-            await ctx.send("서버(길드)에서만 사용할 수 있는 명령어예요.")
+            await safe_send(ctx, "서버(길드)에서만 사용할 수 있는 명령어예요.")
             return
         state = self.get_state(guild.id)
         if level is None:
-            await ctx.send(f"🔊 현재 볼륨: **{volume_percent(state.volume)}%**")
+            await safe_send(ctx, f"🔊 현재 볼륨: **{volume_percent(state.volume)}%**")
             return
         if not (VOLUME_MIN <= level <= VOLUME_MAX):
-            await ctx.send(f"❌ {VOLUME_RANGE_ERROR}")
+            await safe_send(ctx, f"❌ {VOLUME_RANGE_ERROR}")
             return
 
         applied = self.apply_volume(state, guild.voice_client, level)
         await self.refresh_player_message(state)
-        await ctx.send(f"🔊 볼륨을 **{applied}%**로 설정했어요.")
+        await safe_send(ctx, f"🔊 볼륨을 **{applied}%**로 설정했어요.")
 
     async def handle_shuffle(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
-            await ctx.send("서버에서만 사용할 수 있는 명령어예요.")
+            await safe_send(ctx, "서버에서만 사용할 수 있는 명령어예요.")
             return
         state = self.get_state(guild.id)
         if len(state.queue) < 2:
-            await ctx.send("🔀 대기열에 2곡 이상 있어야 순서를 섞을 수 있어요.")
+            await safe_send(ctx, "🔀 대기열에 2곡 이상 있어야 순서를 섞을 수 있어요.")
             return
         items = list(state.queue)
         random.shuffle(items)
         state.queue.clear()
         state.queue.extend(items)
         await self.refresh_player_message(state)
-        await ctx.send(f"🔀 대기열 {len(items)}곡의 순서를 섞었어요!")
+        await safe_send(ctx, f"🔀 대기열 {len(items)}곡의 순서를 섞었어요!")
 
     # ----- 오류 처리 -----
     async def on_command_error(self, ctx: commands.Context, error: Exception) -> None:
         if isinstance(error, commands.CommandNotFound):
             return
+        if is_expired_interaction_error(error):
+            # 429 대기 등으로 3초를 넘겨 인터랙션이 만료된 경우 — 스택 없이 조용히 넘긴다
+            logger.warning("만료된 인터랙션(10062) 명령 오류 무시: %s", error)
+            return
         if isinstance(error, commands.MissingRequiredArgument):
-            await ctx.send(
+            await safe_send(
+                ctx,
                 f"❌ `{ctx.command.qualified_name}` 에 `{error.param.name}` 값을 넣어 주세요. "
-                f"예: `{PREFIX}재생 아이유 좋은날`"
+                f"예: `{PREFIX}재생 아이유 좋은날`",
             )
             return
         logger.error("명령어 처리 오류: %s", getattr(ctx.command, "qualified_name", "?"), exc_info=error)
         try:
-            await ctx.send("❌ 명령어 처리 중 문제가 생겼어요. 터미널 로그를 확인해 주세요.")
+            await safe_send(ctx, "❌ 명령어 처리 중 문제가 생겼어요. 터미널 로그를 확인해 주세요.")
         except Exception:
             pass
 
@@ -1254,7 +1776,9 @@ class PlayerView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         guild = interaction.guild
         if guild is None or guild.id != self.guild_id:
-            await interaction.response.send_message("이 서버의 버튼이 아니에요.", ephemeral=True)
+            await safe_interaction_reply(
+                interaction, "이 서버의 버튼이 아니에요.", ephemeral=True
+            )
             return False
         vc = guild.voice_client
         if vc is not None and vc.is_connected():
@@ -1265,8 +1789,10 @@ class PlayerView(discord.ui.View):
                 or vc.channel is None
                 or voice_state.channel.id != vc.channel.id
             ):
-                await interaction.response.send_message(
-                    "🎧 봇과 같은 음성 채널에 있을 때만 조작할 수 있어요.", ephemeral=True
+                await safe_interaction_reply(
+                    interaction,
+                    "🎧 봇과 같은 음성 채널에 있을 때만 조작할 수 있어요.",
+                    ephemeral=True,
                 )
                 return False
         return True
@@ -1278,16 +1804,16 @@ class PlayerView(discord.ui.View):
         guild = interaction.guild
         vc = guild.voice_client if guild else None
         if vc is None or not vc.is_connected():
-            await interaction.response.send_message("봇이 음성 채널에 없어요.", ephemeral=True)
+            await safe_interaction_reply(interaction, "봇이 음성 채널에 없어요.", ephemeral=True)
             return
         if vc.is_playing():
             vc.pause()
-            await interaction.response.send_message("⏸️ 일시정지했어요.", ephemeral=True)
+            await safe_interaction_reply(interaction, "⏸️ 일시정지했어요.", ephemeral=True)
         elif vc.is_paused():
             vc.resume()
-            await interaction.response.send_message("▶️ 다시 재생할게요.", ephemeral=True)
+            await safe_interaction_reply(interaction, "▶️ 다시 재생할게요.", ephemeral=True)
         else:
-            await interaction.response.send_message("지금 재생 중인 곡이 없어요.", ephemeral=True)
+            await safe_interaction_reply(interaction, "지금 재생 중인 곡이 없어요.", ephemeral=True)
 
     @discord.ui.button(label="스킵", emoji="⏭️", style=discord.ButtonStyle.secondary, row=0)
     async def skip_button(
@@ -1296,7 +1822,7 @@ class PlayerView(discord.ui.View):
         guild = interaction.guild
         vc = guild.voice_client if guild else None
         if vc is None or (not vc.is_playing() and not vc.is_paused()):
-            await interaction.response.send_message("지금 재생 중인 곡이 없어요.", ephemeral=True)
+            await safe_interaction_reply(interaction, "지금 재생 중인 곡이 없어요.", ephemeral=True)
             return
 
         state = self.bot.get_state(guild.id)
@@ -1308,10 +1834,10 @@ class PlayerView(discord.ui.View):
                 vc.stop()
 
         if title is None:
-            await interaction.response.send_message("지금 재생 중인 곡이 없어요.", ephemeral=True)
+            await safe_interaction_reply(interaction, "지금 재생 중인 곡이 없어요.", ephemeral=True)
         else:
-            await interaction.response.send_message(
-                f"⏭️ 건너뛰었어요: **{safe_title(title, 50)}**", ephemeral=True
+            await safe_interaction_reply(
+                interaction, f"⏭️ 건너뛰었어요: **{safe_title(title, 50)}**", ephemeral=True
             )
 
     @discord.ui.button(label="반복", emoji="🔁", style=discord.ButtonStyle.secondary, row=0)
@@ -1319,24 +1845,17 @@ class PlayerView(discord.ui.View):
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         guild = interaction.guild
+        if guild is None:
+            await safe_interaction_reply(interaction, "서버에서만 사용할 수 있어요.", ephemeral=True)
+            return
         state = self.bot.get_state(guild.id)
         state.repeat = state.repeat.next_mode()
-        embed = self.bot.build_now_playing_embed(state)
-        try:
-            await interaction.response.edit_message(embed=embed, view=self)
-        except discord.HTTPException:
-            await interaction.response.send_message(
-                f"🔁 반복 모드: **{state.repeat.label}**", ephemeral=True
-            )
-            return
-
-        # /현재곡 메시지의 버튼을 눌렀다면 플레이어 메시지도 같이 갱신
-        if (
-            state.player_message is not None
-            and interaction.message is not None
-            and state.player_message.id != interaction.message.id
-        ):
-            await self.bot.refresh_player_message(state)
+        await self.bot.respond_to_player_view(
+            interaction,
+            state,
+            self,
+            fallback_content=f"🔁 반복 모드: **{state.repeat.label}**",
+        )
 
     @discord.ui.button(label="정지", emoji="⏹️", style=discord.ButtonStyle.danger, row=0)
     async def stop_button(
@@ -1344,11 +1863,11 @@ class PlayerView(discord.ui.View):
     ) -> None:
         guild = interaction.guild
         if guild is None:
-            await interaction.response.send_message("서버에서만 사용할 수 있어요.", ephemeral=True)
+            await safe_interaction_reply(interaction, "서버에서만 사용할 수 있어요.", ephemeral=True)
             return
         vc = guild.voice_client
         if vc is None or not vc.is_connected():
-            await interaction.response.send_message("봇이 음성 채널에 없어요.", ephemeral=True)
+            await safe_interaction_reply(interaction, "봇이 음성 채널에 없어요.", ephemeral=True)
             return
 
         state = self.bot.get_state(guild.id)
@@ -1360,15 +1879,17 @@ class PlayerView(discord.ui.View):
             state.repeat = RepeatMode.OFF
             state.skip_requested = False
             state.current = None
+            state.current_started_at = None
             if vc.is_playing() or vc.is_paused():
                 vc.stop()
             else:
                 state.token += 1
-                await self.bot.update_player_message(state)
+                # state.lock을 잡은 채 PATCH를 기다리지 않고 백그라운드로 바로 예약한다
+                self.bot.request_player_update(state, create_if_missing=True, force=True)
             self.bot._cleanup_tracks(removed)
 
-        await interaction.response.send_message(
-            "⏹️ 재생을 멈추고 대기열을 비웠어요.", ephemeral=True
+        await safe_interaction_reply(
+            interaction, "⏹️ 재생을 멈추고 대기열을 비웠어요.", ephemeral=True
         )
 
     @discord.ui.button(label="-10%", emoji="🔉", style=discord.ButtonStyle.secondary, row=1)
@@ -1386,7 +1907,7 @@ class PlayerView(discord.ui.View):
     async def _change_volume_by(self, interaction: discord.Interaction, delta: int) -> None:
         guild = interaction.guild
         if guild is None:
-            await interaction.response.send_message("서버에서만 사용할 수 있어요.", ephemeral=True)
+            await safe_interaction_reply(interaction, "서버에서만 사용할 수 있어요.", ephemeral=True)
             return
         state = self.bot.get_state(guild.id)
         new_level = max(
@@ -1394,22 +1915,12 @@ class PlayerView(discord.ui.View):
             min(VOLUME_MAX, volume_percent(state.volume) + delta),
         )
         self.bot.apply_volume(state, guild.voice_client, new_level)
-        embed = self.bot.build_now_playing_embed(state)
-        try:
-            await interaction.response.edit_message(embed=embed, view=self)
-        except discord.HTTPException:
-            await interaction.response.send_message(
-                f"🔊 볼륨: **{new_level}%**", ephemeral=True
-            )
-            return
-
-        # /현재곡 메시지의 버튼을 눌렀다면 플레이어 메시지도 같이 갱신
-        if (
-            state.player_message is not None
-            and interaction.message is not None
-            and state.player_message.id != interaction.message.id
-        ):
-            await self.bot.refresh_player_message(state)
+        await self.bot.respond_to_player_view(
+            interaction,
+            state,
+            self,
+            fallback_content=f"🔊 볼륨: **{new_level}%**",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1560,13 +2071,17 @@ async def help_command(ctx: commands.Context) -> None:
     embed.add_field(name=f"{PREFIX}셔플", value="대기열 순서 섞기", inline=True)
     embed.add_field(name=f"{PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
     embed.set_footer(text="재생 중에는 메시지 아래 버튼(⏯️ ⏭️ 🔁 ⏹️ · 🔉 🔊)으로도 조작할 수 있어요.")
-    await ctx.send(embed=embed, ephemeral=True)
+    await safe_send(ctx, embed=embed, ephemeral=True)
 
 
 @bot.tree.error
 async def on_app_command_error(
     interaction: discord.Interaction, error: app_commands.AppCommandError
 ) -> None:
+    if is_expired_interaction_error(error):
+        # 429 대기 등으로 3초를 넘겨 인터랙션이 만료된 경우 — 스택 없이 조용히 넘긴다
+        logger.warning("만료된 인터랙션(10062) 슬래시 명령 오류 무시: %s", error)
+        return
     logger.error("슬래시 명령어 오류", exc_info=error)
     msg = "❌ 명령어 처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
     try:
@@ -1574,6 +2089,15 @@ async def on_app_command_error(
             await interaction.followup.send(msg, ephemeral=True)
         else:
             await interaction.response.send_message(msg, ephemeral=True)
+    except discord.HTTPException as exc:
+        if not is_expired_interaction_error(exc):
+            logger.warning("슬래시 오류 메시지 전송 실패: %s", exc)
+        channel = getattr(interaction, "channel", None)
+        if channel is not None:
+            try:
+                await channel.send(msg)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
     except Exception:
         pass
 

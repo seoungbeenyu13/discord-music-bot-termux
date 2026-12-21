@@ -1,8 +1,10 @@
 import asyncio
+import logging
 import os
 import shlex
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import discord
@@ -75,14 +77,35 @@ class FakeGuild:
         self.voice_client = vc
 
 
-class FakeContext:
-    def __init__(self, guild: FakeGuild) -> None:
-        self.guild = guild
-        self.author = FakeUser()
-        self.channel = None
+class FakeChannel:
+    def __init__(self, channel_id: int = 777) -> None:
+        self.id = channel_id
         self.sent = []
 
+    async def send(self, content=None, **kwargs):
+        self.sent.append({"content": content, **kwargs})
+        return FakeMessage(message_id=5000 + len(self.sent))
+
+
+class FakeContext:
+    def __init__(self, guild: FakeGuild, channel=None, interaction=None) -> None:
+        self.guild = guild
+        self.author = FakeUser()
+        self.channel = channel
+        self.interaction = interaction
+        self.sent = []
+        self.defer_calls = 0
+        self.defer_error = None
+        self.send_error = None
+
+    async def defer(self, *, ephemeral: bool = False) -> None:
+        self.defer_calls += 1
+        if self.defer_error is not None:
+            raise self.defer_error
+
     async def send(self, *args, **kwargs) -> None:
+        if self.send_error is not None:
+            raise self.send_error
         self.sent.append((args, kwargs))
 
 
@@ -112,20 +135,61 @@ class FakeInteractionResponse:
     def __init__(self) -> None:
         self.edited = []
         self.messages = []
+        self.deferred = []
+        self._done = False
+        self.defer_error = None
+
+    def is_done(self) -> bool:
+        return self._done
+
+    async def defer(self, **kwargs) -> None:
+        if self.defer_error is not None:
+            raise self.defer_error
+        if self._done:
+            raise discord.InteractionResponded(None)
+        self._done = True
+        self.deferred.append(kwargs)
 
     async def edit_message(self, **kwargs) -> None:
         self.edited.append(kwargs)
+        self._done = True
 
     async def send_message(self, *args, **kwargs) -> None:
         self.messages.append((args, kwargs))
+        self._done = True
 
 
 class FakeInteraction:
-    def __init__(self, guild: FakeGuild) -> None:
+    def __init__(self, guild: FakeGuild, message=None) -> None:
         self.guild = guild
         self.user = FakeUser()
-        self.message = None
+        self.message = message
         self.response = FakeInteractionResponse()
+        self.channel = None
+        self.edited_original = []
+
+    async def edit_original_response(self, **kwargs) -> None:
+        self.edited_original.append(kwargs)
+
+    @property
+    def followup(self):
+        return self
+
+    async def send(self, *args, **kwargs) -> None:
+        self.response.messages.append((args, kwargs))
+
+
+class FakeHTTPResponse:
+    def __init__(self, status: int = 404, reason: str = "Not Found") -> None:
+        self.status = status
+        self.reason = reason
+
+
+def make_expired_interaction_error() -> discord.NotFound:
+    return discord.NotFound(
+        FakeHTTPResponse(404, "Not Found"),
+        {"code": 10062, "message": "Unknown interaction"},
+    )
 
 
 def make_track(**overrides) -> bot_module.Track:
@@ -980,6 +1044,13 @@ def _find_button(view: discord.ui.View, label: str) -> discord.ui.Button:
     raise AssertionError(f"버튼을 찾지 못했어요: {label}")
 
 
+async def _flush_player_update(state, timeout: float = 1.0) -> None:
+    """디바운스 태스크가 끝날 때까지 기다린다."""
+    task = state.player_edit_task
+    if task is not None:
+        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+
+
 def test_guild_state_volume_defaults_to_one():
     state = bot_module.GuildState(1)
     assert state.volume == 1.0
@@ -1074,7 +1145,9 @@ def test_advance_wraps_source_in_volume_transformer_and_keeps_volume_for_next_tr
         assert vc.source.volume == pytest.approx(0.4)
 
         # 다음 곡으로 넘어가도 저장된 볼륨이 그대로 유지된다
+        # (첫 곡이 정상적으로 끝까지 재생된 상황: 재생 시작 시각을 곡 길이만큼 과거로 둔다)
         vc.playing = False
+        state.current_started_at = time.monotonic() - (first.duration + 1)
         await bot.advance(guild, state, finished_token=state.token)
 
         assert state.current is second
@@ -1101,70 +1174,611 @@ def test_player_view_volume_buttons_are_in_row_one():
 
 def test_player_view_volume_buttons_change_by_10_percent(monkeypatch):
     monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    monkeypatch.setattr(bot_module, "PLAYER_EDIT_DEBOUNCE_SECONDS", 0.05)
     bot = bot_module.MusicBot()
     vc = FakeVoiceClient()
     guild = FakeGuild(34, vc)
     state = bot.get_state(34)
     state.volume = 0.5
+    state.text_channel = FakeChannel()
+    state.player_message = FakeMessage()
     state.queue.append(make_track(title="버튼 곡"))
 
     view = bot_module.PlayerView(bot, 34)
-    interaction = FakeInteraction(guild)
+    interaction1 = FakeInteraction(guild)
+    interaction2 = FakeInteraction(guild)
     up = _find_button(view, "+10%")
     down = _find_button(view, "-10%")
 
     async def scenario():
         await bot.advance(guild, state)
+        await _flush_player_update(state)
+        # 첫 안내 메시지 갱신이 끝난 뒤 쿨다운이 지난 상황으로 맞춘다
+        state.last_player_edit_at = 0.0
+        state.player_message.edits.clear()
         assert vc.source.volume == pytest.approx(0.5)
 
-        await up.callback(interaction)
+        # 첫 클릭: 바로 메시지를 수정해서 응답한다
+        await up.callback(interaction1)
         assert state.volume == pytest.approx(0.6)
         assert vc.source.volume == pytest.approx(0.6)
-        assert _embed_fields(interaction.response.edited[-1]["embed"])["🔊 볼륨"] == "60%"
+        assert _embed_fields(interaction1.response.edited[-1]["embed"])["🔊 볼륨"] == "60%"
 
-        await down.callback(interaction)
+        # 1초 안의 연타: 인터랙션은 defer로 먼저 ACK하고, 메시지 수정은 디바운스된다
+        await down.callback(interaction2)
         assert state.volume == pytest.approx(0.5)
         assert vc.source.volume == pytest.approx(0.5)
-        assert _embed_fields(interaction.response.edited[-1]["embed"])["🔊 볼륨"] == "50%"
+        assert len(interaction2.response.deferred) == 1
+        assert interaction2.response.edited == []
+
+        await _flush_player_update(state)
+        assert _embed_fields(state.player_message.edits[-1]["embed"])["🔊 볼륨"] == "50%"
 
     asyncio.run(scenario())
 
 
 def test_player_view_volume_buttons_clamp_at_bounds(monkeypatch):
     monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    monkeypatch.setattr(bot_module, "PLAYER_EDIT_DEBOUNCE_SECONDS", 0.05)
     bot = bot_module.MusicBot()
     vc = FakeVoiceClient()
     guild = FakeGuild(35, vc)
     state = bot.get_state(35)
+    state.text_channel = FakeChannel()
+    state.player_message = FakeMessage()
     state.queue.append(make_track(title="경계 곡"))
 
     view = bot_module.PlayerView(bot, 35)
-    interaction = FakeInteraction(guild)
     up = _find_button(view, "+10%")
     down = _find_button(view, "-10%")
 
     async def scenario():
         await bot.advance(guild, state)
+        await _flush_player_update(state)
+        state.last_player_edit_at = 0.0
+        state.player_message.edits.clear()
 
         # 100%에서 +10%를 눌러도 100%를 넘지 않는다
         state.volume = 1.0
         vc.source.volume = 1.0
-        await up.callback(interaction)
+        interaction1 = FakeInteraction(guild)
+        await up.callback(interaction1)
         assert state.volume == pytest.approx(1.0)
         assert vc.source.volume == pytest.approx(1.0)
-        assert _embed_fields(interaction.response.edited[-1]["embed"])["🔊 볼륨"] == "100%"
+        assert _embed_fields(interaction1.response.edited[-1]["embed"])["🔊 볼륨"] == "100%"
 
         # 0%에서 -10%를 눌러도 0% 밑으로 내려가지 않는다
         state.volume = 0.0
         vc.source.volume = 1.0  # 즉시 반영되는지 함께 확인
-        await down.callback(interaction)
+        interaction2 = FakeInteraction(guild)
+        await down.callback(interaction2)
         assert state.volume == pytest.approx(0.0)
         assert vc.source.volume == pytest.approx(0.0)
-        assert _embed_fields(interaction.response.edited[-1]["embed"])["🔊 볼륨"] == "0%"
+        await _flush_player_update(state)
+        assert _embed_fields(state.player_message.edits[-1]["embed"])["🔊 볼륨"] == "0%"
 
         # 경계에서 한 번 안쪽으로 누르면 10%씩 움직인다
-        await up.callback(interaction)
+        interaction3 = FakeInteraction(guild)
+        await up.callback(interaction3)
         assert state.volume == pytest.approx(0.1)
         assert vc.source.volume == pytest.approx(0.1)
+        await _flush_player_update(state)
+        assert _embed_fields(state.player_message.edits[-1]["embed"])["🔊 볼륨"] == "10%"
+
+    asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# 1) 만료된 인터랙션(10062) / defer / 응답 폴백
+# ---------------------------------------------------------------------------
+class WrappedCommandError(Exception):
+    def __init__(self, original: Exception) -> None:
+        super().__init__("wrapped error")
+        self.original = original
+
+
+def test_is_expired_interaction_error_detects_10062_and_wrapped_errors():
+    expired = make_expired_interaction_error()
+    assert bot_module.is_expired_interaction_error(expired) is True
+    assert bot_module.is_expired_interaction_error(WrappedCommandError(expired)) is True
+
+    other = discord.NotFound(
+        FakeHTTPResponse(404, "Not Found"),
+        {"code": 10008, "message": "Unknown Message"},
+    )
+    assert bot_module.is_expired_interaction_error(other) is False
+    assert bot_module.is_expired_interaction_error(Exception("boom")) is False
+    assert bot_module.is_expired_interaction_error(None) is False
+
+
+def test_handle_play_survives_expired_defer_and_falls_back_to_channel():
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(40, vc)
+    channel = FakeChannel()
+    ctx = FakeContext(guild, channel=channel)
+    ctx.defer_error = make_expired_interaction_error()
+    ctx.send_error = make_expired_interaction_error()
+
+    asyncio.run(bot.handle_play(ctx, "테스트 검색"))
+
+    assert ctx.defer_calls == 1
+    # ctx.send(인터랙션 응답)가 10062로 실패해도 ctx.channel.send로 사용자에게 응답이 간다
+    assert channel.sent, "채널로 폴백 메시지가 전송되어야 한다"
+    assert "음성 채널" in str(channel.sent[-1]["content"])
+    assert "ephemeral" not in channel.sent[-1]
+
+
+def test_safe_send_falls_back_to_channel_and_strips_ephemeral():
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(41, vc)
+    channel = FakeChannel()
+    ctx = FakeContext(guild, channel=channel)
+    ctx.send_error = make_expired_interaction_error()
+
+    embed = discord.Embed(title="테스트")
+    result = asyncio.run(bot_module.safe_send(ctx, embed=embed, ephemeral=True))
+
+    assert isinstance(result, FakeMessage)
+    assert len(channel.sent) == 1
+    assert channel.sent[0]["embed"] is embed
+    assert "ephemeral" not in channel.sent[0]
+
+
+def test_safe_defer_handles_generic_http_exception_without_raising():
+    vc = FakeVoiceClient()
+    guild = FakeGuild(42, vc)
+    ctx = FakeContext(guild)
+    ctx.defer_error = discord.HTTPException(FakeHTTPResponse(500, "Server Error"), "boom")
+
+    result = asyncio.run(bot_module.safe_defer(ctx))
+
+    assert result is False
+    assert ctx.defer_calls == 1
+
+
+def test_on_command_error_ignores_expired_interaction_without_error_stack(caplog):
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(43, vc)
+    channel = FakeChannel()
+    ctx = FakeContext(guild, channel=channel)
+    ctx.send_error = make_expired_interaction_error()
+
+    with caplog.at_level(logging.WARNING, logger="music-bot"):
+        asyncio.run(bot.on_command_error(ctx, make_expired_interaction_error()))
+
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+    assert ctx.sent == []
+    assert channel.sent == []
+
+
+def test_on_command_error_ignores_wrapped_expired_interaction(caplog):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(44, FakeVoiceClient()))
+    wrapped = WrappedCommandError(
+        bot_module.commands.CommandInvokeError.__new__(bot_module.commands.CommandInvokeError)
+    )
+    # original 체인에 10062가 있으면 무시한다
+    wrapped.original = make_expired_interaction_error()
+
+    with caplog.at_level(logging.WARNING, logger="music-bot"):
+        asyncio.run(bot.on_command_error(ctx, wrapped))
+
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert ctx.sent == []
+
+
+def test_on_app_command_error_ignores_expired_interaction(caplog):
+    vc = FakeVoiceClient()
+    guild = FakeGuild(45, vc)
+    interaction = FakeInteraction(guild)
+
+    with caplog.at_level(logging.WARNING, logger="music-bot"):
+        asyncio.run(
+            bot_module.on_app_command_error(interaction, make_expired_interaction_error())
+        )
+
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert interaction.response.messages == []
+    assert interaction.edited_original == []
+
+
+# ---------------------------------------------------------------------------
+# 2) 플레이어 메시지 수정 쓰로틀링 / 디바운스
+# ---------------------------------------------------------------------------
+def test_player_view_rapid_volume_clicks_defer_and_coalesce_to_one_edit(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    monkeypatch.setattr(bot_module, "PLAYER_EDIT_DEBOUNCE_SECONDS", 0.05)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(50, vc)
+    channel = FakeChannel()
+    state = bot.get_state(50)
+    state.text_channel = channel
+    state.volume = 0.3
+    state.queue.append(make_track(title="연타 곡"))
+
+    view = bot_module.PlayerView(bot, 50)
+
+    async def scenario():
+        await bot.advance(guild, state)
+        await _flush_player_update(state)
+        assert state.player_message is not None
+        assert len(channel.sent) == 1
+        edits_before = len(state.player_message.edits)
+
+        up = _find_button(view, "+10%")
+        interactions = [FakeInteraction(guild) for _ in range(6)]
+        for interaction in interactions:
+            await up.callback(interaction)
+
+        # 연타 동안에는 즉시 PATCH하지 않고 인터랙션만 defer로 ACK한다
+        assert state.volume == pytest.approx(0.9)
+        assert all(len(i.response.deferred) == 1 for i in interactions)
+        assert all(i.response.edited == [] for i in interactions)
+        assert len(state.player_message.edits) == edits_before
+
+        await _flush_player_update(state)
+        # 6번 눌러도 마지막 상태 1번만 반영된다
+        assert len(state.player_message.edits) == edits_before + 1
+        embed = state.player_message.edits[-1]["embed"]
+        assert _embed_fields(embed)["🔊 볼륨"] == "90%"
+        assert len(channel.sent) == 1
+
+    asyncio.run(scenario())
+
+
+def test_player_view_rapid_repeat_presses_defer_and_debounce(monkeypatch):
+    monkeypatch.setattr(bot_module, "PLAYER_EDIT_DEBOUNCE_SECONDS", 0.05)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(51, vc)
+    state = bot.get_state(51)
+    state.current = make_track(title="반복 곡")
+    state.player_message = FakeMessage()
+    state.last_player_edit_at = time.monotonic()
+    view = bot_module.PlayerView(bot, 51)
+    repeat = _find_button(view, "반복")
+
+    async def scenario():
+        i1 = FakeInteraction(guild)
+        i2 = FakeInteraction(guild)
+        await repeat.callback(i1)
+        await repeat.callback(i2)
+        assert state.repeat == bot_module.RepeatMode.ALL
+        assert len(i1.response.deferred) == 1
+        assert len(i2.response.deferred) == 1
+        assert i1.response.edited == []
+        assert state.player_message.edits == []
+
+        await _flush_player_update(state)
+        assert len(state.player_message.edits) == 1
+        embed = state.player_message.edits[-1]["embed"]
+        assert _embed_fields(embed)["🔁 반복"] == state.repeat.label
+
+    asyncio.run(scenario())
+
+
+def test_player_view_defer_failure_on_expired_interaction_still_schedules_edit(monkeypatch):
+    monkeypatch.setattr(bot_module, "PLAYER_EDIT_DEBOUNCE_SECONDS", 0.05)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(52, vc)
+    state = bot.get_state(52)
+    state.current = make_track(title="볼륨 곡")
+    state.player_message = FakeMessage()
+    state.volume = 0.5
+    state.last_player_edit_at = time.monotonic()
+    view = bot_module.PlayerView(bot, 52)
+    up = _find_button(view, "+10%")
+
+    async def scenario():
+        interaction = FakeInteraction(guild)
+        interaction.response.defer_error = make_expired_interaction_error()
+        await up.callback(interaction)  # 예외 없이 지나가야 한다
+        assert state.volume == pytest.approx(0.6)
+        await _flush_player_update(state)
+        embed = state.player_message.edits[-1]["embed"]
+        assert _embed_fields(embed)["🔊 볼륨"] == "60%"
+
+    asyncio.run(scenario())
+
+
+def test_update_and_refresh_player_message_are_throttled_and_coalesced(monkeypatch):
+    monkeypatch.setattr(bot_module, "PLAYER_EDIT_DEBOUNCE_SECONDS", 0.05)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(53, vc)
+    channel = FakeChannel()
+    state = bot.get_state(53)
+    state.current = make_track(title="갱신 곡")
+    state.text_channel = channel
+    state.player_message = FakeMessage()
+    state.last_player_edit_at = time.monotonic()
+    state.volume = 0.2
+
+    async def scenario():
+        await bot.update_player_message(state)
+        await bot.update_player_message(state)
+        state.volume = 0.7
+        await bot.refresh_player_message(state)
+        await bot.refresh_player_message(state)
+
+        # 디바운스 간격 안에는 곧바로 PATCH하지 않는다 (새 메시지도 보내지 않는다)
+        assert state.player_message.edits == []
+        assert channel.sent == []
+
+        await _flush_player_update(state)
+        assert len(state.player_message.edits) == 1
+        assert _embed_fields(state.player_message.edits[-1]["embed"])["🔊 볼륨"] == "70%"
+        assert channel.sent == []
+
+    asyncio.run(scenario())
+
+
+def test_update_player_message_sends_new_message_when_cooldown_elapsed():
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(54, vc)
+    channel = FakeChannel()
+    state = bot.get_state(54)
+    state.text_channel = channel
+    state.queue.append(make_track(title="새 메시지"))
+
+    async def scenario():
+        await bot.update_player_message(state)
+        assert state.player_message is not None
+        assert len(channel.sent) == 1
+        assert channel.sent[0]["embed"] is not None
+        assert channel.sent[0]["view"] is not None
+
+    asyncio.run(scenario())
+
+
+def test_player_edit_timeout_does_not_raise_or_block(monkeypatch):
+    monkeypatch.setattr(bot_module, "PLAYER_EDIT_DEBOUNCE_SECONDS", 0.01)
+    monkeypatch.setattr(bot_module, "PLAYER_EDIT_TIMEOUT_SECONDS", 0.05)
+    bot = bot_module.MusicBot()
+    state = bot.get_state(55)
+    state.player_message = SlowFakeMessage(delay=5.0)
+    state.last_player_edit_at = time.monotonic()
+    state.volume = 0.4
+
+    async def scenario():
+        await bot.refresh_player_message(state)
+        await _flush_player_update(state, timeout=1.0)
+        assert state.player_message is not None
+
+    asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# 3) 조기 종료 시 로컬 폴백 발동 (error=None)
+# ---------------------------------------------------------------------------
+def test_advance_records_current_started_at_and_normal_long_end_does_not_fallback(
+    monkeypatch,
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(60, vc)
+    state = bot.get_state(60)
+    track = make_track(title="긴 곡", duration=213.0)
+    state.queue.append(track)
+    called = []
+    monkeypatch.setattr(
+        bot, "_download_track_sync", lambda t: called.append(t) or "/tmp/should-not-use.webm"
+    )
+
+    async def scenario():
+        await bot.advance(guild, state)
+        assert state.current is track
+        assert state.current_started_at is not None
+        assert time.monotonic() - state.current_started_at < 1.0
+
+        # 곡 길이만큼 재생된 뒤 정상 종료(error=None)
+        state.current_started_at = time.monotonic() - (track.duration + 1)
+        vc.playing = False
+        await bot.advance(guild, state, finished_token=state.token)
+        assert state.current is None
+        assert state.current_started_at is None
+
+    asyncio.run(scenario())
+    assert called == []
+
+
+def test_advance_triggers_fallback_when_stream_ends_early_without_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}early"
+    local_file = make_temp_audio(temp_dir, "audio.webm")
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(61, vc)
+    state = bot.get_state(61)
+    streaming_track = make_track(title="403 난 곡", duration=213.0)
+    state.current = streaming_track
+    state.token = 11
+    state.current_started_at = time.monotonic()  # 방금 시작
+
+    calls = []
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: calls.append(t) or str(local_file))
+
+    async def scenario():
+        await bot.advance(guild, state, finished_token=11, error=None)
+        assert calls == [streaming_track]
+        assert state.current is not None
+        assert state.current.local_path == str(local_file)
+        assert state.current.retried_download is True
+        assert len(vc.played) == 1
+        assert vc.played[0]["source"].original.source == str(local_file)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "duration,elapsed,expect_fallback",
+    [
+        (60.0, 10.0, True),    # 30초 이상 곡이 min(30, 20)=20초 미만에서 끊김
+        (600.0, 15.0, True),   # 아주 긴 곡도 20초 미만이면 실패
+        (60.0, 25.0, False),   # 20초 이상 재생됐으면 정상 종료로 본다
+        (213.0, 5.0, True),    # 재생 시작 후 8초 이내 종료
+    ],
+)
+def test_advance_early_end_classification_without_error(
+    duration, elapsed, expect_fallback, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}cls"
+    local_file = make_temp_audio(temp_dir, "audio.webm")
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(62, vc)
+    state = bot.get_state(62)
+    track = make_track(title="판정 곡", duration=duration)
+    state.current = track
+    state.token = 12
+    state.current_started_at = time.monotonic() - elapsed
+    calls = []
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: calls.append(t) or str(local_file))
+
+    asyncio.run(bot.advance(guild, state, finished_token=12, error=None))
+
+    assert (len(calls) == 1) is expect_fallback
+    if expect_fallback:
+        assert state.current is not None and state.current.local_path == str(local_file)
+    else:
+        assert state.current is None
+
+
+def test_advance_does_not_fallback_for_short_video_normal_end(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(63, vc)
+    state = bot.get_state(63)
+    short_track = make_track(title="5초 영상", duration=5.0)
+    next_track = make_track(title="다음 곡", duration=120.0)
+    state.current = short_track
+    state.token = 13
+    state.queue.append(next_track)
+    # 5초짜리 영상이 실제로 5초 재생되고 정상 종료됨 (8초 미만이지만 오탐하면 안 된다)
+    state.current_started_at = time.monotonic() - 5.05
+    calls = []
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: calls.append(t) or None)
+
+    asyncio.run(bot.advance(guild, state, finished_token=13, error=None))
+
+    assert calls == []
+    assert state.current is next_track
+    assert len(vc.played) == 1
+    assert vc.played[0]["source"].original.source == next_track.stream_url
+
+
+def test_advance_does_not_fallback_when_skip_requested_early(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(64, vc)
+    state = bot.get_state(64)
+    track = make_track(title="스킵한 곡", duration=213.0)
+    state.current = track
+    state.token = 14
+    state.current_started_at = time.monotonic() - 1.0
+    state.skip_requested = True
+    calls = []
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: calls.append(t) or None)
+
+    asyncio.run(bot.advance(guild, state, finished_token=14, error=None))
+
+    assert calls == []
+    assert state.current is None
+
+
+def test_advance_does_not_fallback_for_live_stream_end(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(65, vc)
+    state = bot.get_state(65)
+    live_track = make_track(title="라이브", duration=None, is_live=True)
+    state.current = live_track
+    state.token = 15
+    state.current_started_at = time.monotonic() - 1.0
+    calls = []
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: calls.append(t) or None)
+
+    asyncio.run(bot.advance(guild, state, finished_token=15, error=None))
+
+    assert calls == []
+    assert state.current is None
+
+
+# ---------------------------------------------------------------------------
+# 4) 429 대기 중에도 재생 흐름(advance)이 밀리지 않는다
+# ---------------------------------------------------------------------------
+class SlowFakeMessage(FakeMessage):
+    def __init__(self, delay: float = 5.0) -> None:
+        super().__init__()
+        self.delay = delay
+        self.edit_started = 0
+
+    async def edit(self, **kwargs) -> None:
+        self.edit_started += 1
+        await asyncio.sleep(self.delay)
+        self.edits.append(kwargs)
+
+
+class SlowChannel(FakeChannel):
+    def __init__(self) -> None:
+        super().__init__()
+        self.send_started = 0
+
+    async def send(self, content=None, **kwargs):
+        self.send_started += 1
+        await asyncio.sleep(5.0)
+        return await super().send(content, **kwargs)
+
+
+def test_advance_does_not_wait_for_slow_player_edit_or_notify(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    monkeypatch.setattr(bot_module, "PLAYER_EDIT_DEBOUNCE_SECONDS", 0.01)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(70, vc)
+    channel = SlowChannel()
+    state = bot.get_state(70)
+    state.text_channel = channel
+    state.player_message = SlowFakeMessage(delay=5.0)
+    first = make_track(title="첫 곡", duration=60.0)
+    second = make_track(title="두 번째 곡", duration=120.0)
+    state.queue.extend([first, second])
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: None)
+
+    async def scenario():
+        # 플레이어 메시지 PATCH가 5초 걸려도 advance는 바로 반환한다
+        await asyncio.wait_for(bot.advance(guild, state), timeout=0.5)
+        assert state.current is first
+        await asyncio.sleep(0.05)
+        assert state.player_message.edit_started >= 1
+
+        # 첫 곡이 조기 종료(403)돼 알림(channel.send 5초 지연)과 폴백을 거쳐도
+        # 다음 곡 전환은 느린 HTTP 응답을 기다리지 않는다
+        state.current_started_at = time.monotonic()
+        state.skip_requested = False
+        vc.playing = False
+        await asyncio.wait_for(
+            bot.advance(guild, state, finished_token=state.token, error=None),
+            timeout=0.5,
+        )
+        assert state.current is second
+        await asyncio.sleep(0.05)
+        assert channel.send_started >= 1
+
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
 
     asyncio.run(scenario())
