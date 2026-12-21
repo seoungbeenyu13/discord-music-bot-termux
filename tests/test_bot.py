@@ -2,12 +2,14 @@ import asyncio
 import json
 import logging
 import os
+import platform
 import shlex
 import subprocess
 import sys
 import tempfile
 import time
 import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 import aiohttp
@@ -3949,3 +3951,510 @@ def test_readme_documents_wiki_search_command_and_shorthand():
     assert "?단어" in readme
     assert "위키백과" in readme
     assert "나무위키" in readme
+
+
+# ---------------------------------------------------------------------------
+# 8) 봇·폰 상태 (?상태 / ?핑 / ?ping / ?status)
+# ---------------------------------------------------------------------------
+def _status_bot_with_tmp_file(tmp_path, name: str = "리마인"):
+    bot = _make_bot_with_fake_user(name)
+    bot.status_file_path = str(tmp_path / ".bot_status.json")
+    return bot
+
+
+@pytest.mark.parametrize(
+    "seconds,expected",
+    [
+        (0, "0초"),
+        (45, "45초"),
+        (125, "2분 5초"),
+        (120, "2분"),
+        (83 * 60, "1시간 23분"),
+        (3600, "1시간"),
+        (2 * 86400 + 3 * 3600 + 15 * 60, "2일 3시간"),
+        (2 * 86400, "2일"),
+        (-5, "0초"),
+        (None, "0초"),
+    ],
+)
+def test_format_uptime_korean(seconds, expected):
+    assert bot_module.format_uptime(seconds) == expected
+
+
+@pytest.mark.parametrize(
+    "seconds,expected",
+    [
+        (0, "1분 미만"),
+        (45, "1분 미만"),
+        (59, "1분 미만"),
+        (60, "1분"),
+        (300, "5분"),
+        (192, "3분 12초"),
+        (4800, "1시간 20분"),
+        (3600, "1시간"),
+        (86400 + 7200, "1일 2시간"),
+        (86400, "1일"),
+        (None, "1분 미만"),
+    ],
+)
+def test_format_downtime_korean(seconds, expected):
+    assert bot_module.format_downtime(seconds) == expected
+
+
+def test_format_kst_timestamp_converts_utc_epoch_to_seoul_time():
+    # 2026-12-21 15:45:10 UTC == 2026-12-22 00:45:10 KST
+    epoch = datetime(2026, 12, 21, 15, 45, 10, tzinfo=timezone.utc).timestamp()
+    assert bot_module.format_kst_timestamp(epoch) == "12/22 00:45:10"
+    assert bot_module.format_kst_timestamp(None) == ""
+
+
+@pytest.mark.parametrize(
+    "latency,expected",
+    [
+        (0.1234, "123 ms"),
+        (0.1236, "124 ms"),
+        (float("nan"), "측정 중"),
+        (float("inf"), "측정 중"),
+        (-0.1, "측정 중"),
+        (None, "측정 중"),
+    ],
+)
+def test_format_ping_handles_nan_and_rounds_milliseconds(latency, expected):
+    assert bot_module.format_ping(latency) == expected
+
+
+def test_parse_meminfo_prefers_memavailable_and_falls_back_to_memfree():
+    text = (
+        "MemTotal:        6094848 kB\n"
+        "MemFree:          512000 kB\n"
+        "MemAvailable:    4194304 kB\n"
+        "Buffers:          100000 kB\n"
+    )
+    total_bytes, available_bytes = bot_module.parse_meminfo(text)
+    assert total_bytes == 6094848 * 1024
+    assert available_bytes == 4194304 * 1024
+
+    free_only = "MemTotal: 6094848 kB\nMemFree: 512000 kB\n"
+    total_bytes, available_bytes = bot_module.parse_meminfo(free_only)
+    assert total_bytes == 6094848 * 1024
+    assert available_bytes == 512000 * 1024
+
+    assert bot_module.parse_meminfo("MemAvailable: 100 kB\n") is None
+    assert bot_module.parse_meminfo("") is None
+    assert bot_module.parse_meminfo("garbage") is None
+
+
+def test_read_meminfo_reads_file_and_handles_missing(tmp_path):
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(
+        "MemTotal: 6291456 kB\nMemAvailable: 4194304 kB\n", encoding="utf-8"
+    )
+    assert bot_module.read_meminfo(str(meminfo)) == (
+        6291456 * 1024,
+        4194304 * 1024,
+    )
+    assert bot_module.read_meminfo(str(tmp_path / "missing")) is None
+
+
+def test_format_memory_text_and_omission():
+    assert bot_module.format_memory_text((6 * bot_module.GIB, 4 * bot_module.GIB)) == (
+        "사용 2.0 GB / 전체 6.0 GB (33%)"
+    )
+    assert bot_module.format_memory_text(None) is None
+    assert bot_module.format_memory_text((0, 0)) is None
+
+
+def test_read_battery_status_parses_capacity_status_and_temp(tmp_path):
+    battery_dir = tmp_path / "battery"
+    battery_dir.mkdir()
+    (battery_dir / "capacity").write_text("78\n", encoding="utf-8")
+    (battery_dir / "status").write_text("Charging\n", encoding="utf-8")
+    (battery_dir / "temp").write_text("345\n", encoding="utf-8")
+
+    battery = bot_module.read_battery_status(str(battery_dir))
+    assert battery == {"capacity": 78, "status": "Charging", "temp_c": 34.5}
+    assert bot_module.format_battery_text(battery) == "78% (충전 중) · 34.5°C"
+
+
+def test_read_battery_status_handles_missing_and_partial_files(tmp_path):
+    assert bot_module.read_battery_status(str(tmp_path / "none")) == {}
+    assert bot_module.format_battery_text({}) is None
+    assert bot_module.format_battery_text(None) is None
+
+    # capacity 파일만 있는 경우 — 온도 없이 표시
+    only_capacity = tmp_path / "only_capacity"
+    only_capacity.mkdir()
+    (only_capacity / "capacity").write_text("55", encoding="utf-8")
+    battery = bot_module.read_battery_status(str(only_capacity))
+    assert battery == {"capacity": 55}
+    assert bot_module.format_battery_text(battery) == "55%"
+
+    # temp 파일만 있고 값이 이상하면 무시
+    bad_temp = tmp_path / "bad_temp"
+    bad_temp.mkdir()
+    (bad_temp / "temp").write_text("N/A", encoding="utf-8")
+    (bad_temp / "status").write_text("Discharging", encoding="utf-8")
+    battery = bot_module.read_battery_status(str(bad_temp))
+    assert battery == {"status": "Discharging"}
+    assert bot_module.format_battery_text(battery) is None
+
+
+def test_format_disk_text_and_missing_usage():
+    usage = types.SimpleNamespace(
+        total=110 * bot_module.GIB, free=int(42.3 * bot_module.GIB)
+    )
+    assert bot_module.format_disk_text(usage) == "여유 42.3 GB / 전체 110.0 GB"
+    assert bot_module.format_disk_text(None) is None
+    assert bot_module.read_disk_usage("/path/that/does/not/exist/for/status") is None
+
+
+def test_format_voice_text_counts_connected_and_playing():
+    playing = FakeVoiceClient()
+    playing.playing = True
+    paused = FakeVoiceClient()
+    paused.paused = True
+    disconnected = FakeVoiceClient()
+    disconnected.connected = False
+    disconnected.playing = True
+
+    text = bot_module.format_voice_text([playing, paused, disconnected], 3)
+    assert text == "2개 채널 연결 중 (2개 재생 중) · 3개 서버"
+    assert bot_module.format_voice_text([], 0) == "0개 채널 연결 중 (0개 재생 중) · 0개 서버"
+
+
+def test_status_record_read_write_roundtrip_and_corruption(tmp_path):
+    status_path = tmp_path / ".bot_status.json"
+    assert bot_module.read_status_record(str(status_path)) == {}
+
+    assert bot_module.write_status_record(str(status_path), last_alive_at=1000.5)
+    assert bot_module.read_status_record(str(status_path)) == {"last_alive_at": 1000.5}
+    assert not (tmp_path / ".bot_status.json.tmp").exists()
+
+    assert bot_module.write_status_record(
+        str(status_path), last_alive_at=1200.0, stopped_at=1200.0
+    )
+    assert bot_module.read_status_record(str(status_path)) == {
+        "last_alive_at": 1200.0,
+        "stopped_at": 1200.0,
+    }
+
+    status_path.write_text("{broken json", encoding="utf-8")
+    assert bot_module.read_status_record(str(status_path)) == {}
+    status_path.write_text("[1, 2, 3]", encoding="utf-8")
+    assert bot_module.read_status_record(str(status_path)) == {}
+
+
+def test_extract_last_offline_at_prefers_newer_stopped_at():
+    assert bot_module.extract_last_offline_at({}) is None
+    assert bot_module.extract_last_offline_at({"last_alive_at": 1000}) == 1000.0
+    assert (
+        bot_module.extract_last_offline_at(
+            {"last_alive_at": 1000, "stopped_at": 1000}
+        )
+        == 1000.0
+    )
+    assert (
+        bot_module.extract_last_offline_at(
+            {"last_alive_at": 900, "stopped_at": 1000}
+        )
+        == 1000.0
+    )
+    # stopped_at 이 오래된 값이면 마지막 생존 시각 사용
+    assert (
+        bot_module.extract_last_offline_at(
+            {"last_alive_at": 1000, "stopped_at": 900}
+        )
+        == 1000.0
+    )
+    assert (
+        bot_module.extract_last_offline_at(
+            {"last_alive_at": "bad", "stopped_at": float("nan")}
+        )
+        is None
+    )
+
+
+def test_record_startup_status_first_run_records_without_previous(tmp_path):
+    bot = _status_bot_with_tmp_file(tmp_path)
+    bot.record_startup_status(now=1000.0)
+
+    assert bot.last_offline_at is None
+    assert bot.last_downtime_seconds is None
+    assert bot_module.read_status_record(bot.status_file_path) == {
+        "last_alive_at": 1000.0
+    }
+
+
+def test_record_startup_status_uses_last_alive_at_after_crash(tmp_path):
+    bot = _status_bot_with_tmp_file(tmp_path)
+    Path(bot.status_file_path).write_text(
+        json.dumps({"last_alive_at": 1000.0}), encoding="utf-8"
+    )
+
+    bot.record_startup_status(now=1600.0)
+
+    assert bot.last_offline_at == 1000.0
+    assert bot.last_downtime_seconds == 600.0
+    record = bot_module.read_status_record(bot.status_file_path)
+    assert record == {"last_alive_at": 1600.0}
+    assert "stopped_at" not in record
+
+
+def test_record_startup_status_uses_clean_stopped_at(tmp_path):
+    bot = _status_bot_with_tmp_file(tmp_path)
+    Path(bot.status_file_path).write_text(
+        json.dumps({"last_alive_at": 1195.0, "stopped_at": 1200.0}),
+        encoding="utf-8",
+    )
+
+    bot.record_startup_status(now=1392.0)  # 3분 12초 뒤 재시작
+
+    assert bot.last_offline_at == 1200.0
+    assert bot.last_downtime_seconds == 192.0
+    record = bot_module.read_status_record(bot.status_file_path)
+    assert record == {"last_alive_at": 1392.0}
+
+
+def test_record_startup_status_ignores_future_or_corrupt_record(tmp_path):
+    bot = _status_bot_with_tmp_file(tmp_path)
+    Path(bot.status_file_path).write_text(
+        json.dumps({"last_alive_at": 5000.0}), encoding="utf-8"
+    )
+    bot.record_startup_status(now=1000.0)
+    assert bot.last_offline_at is None
+    assert bot.last_downtime_seconds is None
+    assert bot_module.read_status_record(bot.status_file_path) == {
+        "last_alive_at": 1000.0
+    }
+
+    Path(bot.status_file_path).write_text("not json", encoding="utf-8")
+    bot.record_startup_status(now=2000.0)
+    assert bot.last_offline_at is None
+    assert bot.last_downtime_seconds is None
+
+
+def test_close_writes_clean_shutdown_timestamp(tmp_path, monkeypatch):
+    bot = _status_bot_with_tmp_file(tmp_path)
+    bot.record_startup_status(now=1000.0)
+    monkeypatch.setattr(bot_module.time, "time", lambda: 2000.0)
+
+    asyncio.run(bot.close())
+
+    record = bot_module.read_status_record(bot.status_file_path)
+    assert record == {"last_alive_at": 2000.0, "stopped_at": 2000.0}
+
+
+def test_close_without_startup_does_not_create_status_file(tmp_path):
+    bot = _status_bot_with_tmp_file(tmp_path)
+
+    asyncio.run(bot.close())
+
+    assert not Path(bot.status_file_path).exists()
+
+
+def test_status_heartbeat_loop_updates_last_alive_at(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "STATUS_HEARTBEAT_SECONDS", 0.01)
+    bot = _status_bot_with_tmp_file(tmp_path)
+    bot.record_startup_status(now=1000.0)
+
+    async def run_briefly():
+        task = asyncio.create_task(bot._status_heartbeat_loop())
+        await asyncio.sleep(0.06)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(run_briefly())
+
+    record = bot_module.read_status_record(bot.status_file_path)
+    assert record["last_alive_at"] > 1000.0
+    assert "stopped_at" not in record
+
+
+def test_start_status_heartbeat_tracks_task_and_close_cancels_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "STATUS_HEARTBEAT_SECONDS", 60.0)
+    bot = _status_bot_with_tmp_file(tmp_path)
+    bot.record_startup_status(now=1000.0)
+
+    async def scenario():
+        bot.start_status_heartbeat()
+        task = bot._status_heartbeat_task
+        assert task is not None
+        assert task in bot._background_tasks
+        bot.start_status_heartbeat()
+        assert bot._status_heartbeat_task is task
+        await bot.close()
+        await asyncio.sleep(0)
+        return task
+
+    task = asyncio.run(scenario())
+    assert task.cancelled()
+    record = bot_module.read_status_record(bot.status_file_path)
+    assert "stopped_at" in record
+
+
+def _set_status_fake_metrics(monkeypatch, *, battery=None, memory=None, disk=None):
+    monkeypatch.setattr(bot_module, "read_meminfo", lambda *a, **k: memory)
+    monkeypatch.setattr(bot_module, "read_disk_usage", lambda *a, **k: disk)
+    monkeypatch.setattr(
+        bot_module, "read_battery_status", lambda *a, **k: battery if battery is not None else {}
+    )
+
+
+def test_build_status_embed_includes_all_metrics_without_emoji(tmp_path, monkeypatch):
+    bot = _status_bot_with_tmp_file(tmp_path, name="리마인")
+    bot.record_startup_status(now=1000.0)
+    bot.ws = types.SimpleNamespace(latency=0.1234)
+    bot._connection._guilds = {1: object(), 2: object(), 3: object()}
+    playing_vc = FakeVoiceClient()
+    playing_vc.playing = True
+    idle_vc = FakeVoiceClient()
+    bot._connection._voice_clients = {10: playing_vc, 20: idle_vc}
+    monkeypatch.setattr(
+        bot_module.time, "monotonic", lambda: bot.started_at + 83 * 60 + 5
+    )
+    _set_status_fake_metrics(
+        monkeypatch,
+        memory=(6 * bot_module.GIB, 4 * bot_module.GIB),
+        disk=types.SimpleNamespace(
+            total=110 * bot_module.GIB, free=int(42.3 * bot_module.GIB)
+        ),
+        battery={"capacity": 78, "status": "Charging", "temp_c": 34.5},
+    )
+
+    embed = bot.build_status_embed()
+
+    assert embed.title == "리마인 상태"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    fields = _embed_fields(embed)
+    assert fields["디스코드 핑"] == "123 ms"
+    assert fields["켜진 시간"] == "1시간 23분"
+    assert fields["이전 꺼짐"] == "기록 없음 (첫 실행)"
+    assert fields["음성 연결"] == "2개 채널 연결 중 (1개 재생 중) · 3개 서버"
+    assert fields["메모리 (RAM)"] == "사용 2.0 GB / 전체 6.0 GB (33%)"
+    assert fields["저장공간"] == "여유 42.3 GB / 전체 110.0 GB"
+    assert fields["배터리"] == "78% (충전 중) · 34.5°C"
+    assert fields["환경"] == (
+        f"Python {platform.python_version()} · discord.py {discord.__version__}"
+    )
+    all_text = "\n".join(
+        [embed.title or ""]
+        + [field.name for field in embed.fields]
+        + [field.value for field in embed.fields]
+    )
+    assert not _contains_emoji(all_text)
+
+
+def test_build_status_embed_shows_last_offline_time_and_downtime(tmp_path, monkeypatch):
+    bot = _status_bot_with_tmp_file(tmp_path)
+    stopped_epoch = datetime(2026, 12, 21, 15, 45, 10, tzinfo=timezone.utc).timestamp()
+    Path(bot.status_file_path).write_text(
+        json.dumps({"last_alive_at": stopped_epoch, "stopped_at": stopped_epoch}),
+        encoding="utf-8",
+    )
+    bot.record_startup_status(now=stopped_epoch + 192.0)
+    assert bot.last_offline_at == stopped_epoch
+    assert bot.last_downtime_seconds == 192.0
+    _set_status_fake_metrics(monkeypatch)
+
+    embed = bot.build_status_embed()
+
+    fields = _embed_fields(embed)
+    assert fields["이전 꺼짐"] == "12/22 00:45:10 (3분 12초 동안 꺼짐)"
+
+
+def test_build_status_embed_omits_unavailable_metrics_and_handles_unready_state(
+    tmp_path, monkeypatch
+):
+    bot = bot_module.MusicBot()
+    bot.status_file_path = str(tmp_path / ".bot_status.json")
+    _set_status_fake_metrics(monkeypatch)
+    # 로그인 전: ws 없음(핑 NaN), 서버·음성 없음
+    assert bot.ws is None
+
+    embed = bot.build_status_embed()
+
+    assert embed.title == "리마인 봇 상태"
+    fields = _embed_fields(embed)
+    assert fields["디스코드 핑"] == "측정 중"
+    assert fields["음성 연결"] == "0개 채널 연결 중 (0개 재생 중) · 0개 서버"
+    assert fields["이전 꺼짐"] == "기록 없음 (첫 실행)"
+    assert "메모리 (RAM)" not in fields
+    assert "저장공간" not in fields
+    assert "배터리" not in fields
+    assert "환경" in fields
+
+
+def test_status_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("상태")
+
+    assert command is not None
+    assert command.name == "상태"
+    assert set(command.aliases) == {"핑", "ping", "status"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert list(command.app_command.parameters) == []
+
+    called = []
+
+    async def fake_handle_status(context):
+        called.append(context)
+
+    monkeypatch.setattr(registered_bot, "handle_status", fake_handle_status)
+
+    for content in ["?상태", "?핑", "?ping", "?status"]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "상태"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert called[-1] is not None
+    assert len(called) == 4
+
+
+def test_handle_status_sends_embed(monkeypatch):
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+    _set_status_fake_metrics(monkeypatch)
+    sent_embeds = []
+    original_build = bot.build_status_embed
+
+    def spy_build():
+        embed = original_build()
+        sent_embeds.append(embed)
+        return embed
+
+    monkeypatch.setattr(bot, "build_status_embed", spy_build)
+
+    asyncio.run(bot.handle_status(ctx))
+
+    assert len(sent_embeds) == 1
+    assert ctx.sent[-1][1]["embed"] is sent_embeds[0]
+
+
+def test_help_embed_lists_status_command_without_description_or_footer():
+    ctx = FakeContext(FakeGuild(98, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["?상태"] == "봇 핑 · 업타임 · 폰 상태 확인 (핑, status)"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert all(name.startswith("?") for name in fields)
+
+
+def test_readme_and_gitignore_document_status_command_and_status_file():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "/상태" in readme
+    assert "?상태" in readme
+    assert "?핑" in readme
+    assert "?ping" in readme
+    assert "?status" in readme
+    assert ".bot_status.json" in readme
+
+    gitignore_lines = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".bot_status.json" in gitignore_lines

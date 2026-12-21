@@ -10,7 +10,9 @@ import copy
 import enum
 import json
 import logging
+import math
 import os
+import platform
 import random
 import re
 import shlex
@@ -21,6 +23,7 @@ import time
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Deque, Dict, Iterable, List, Optional, Set, Tuple
 
 import aiohttp
@@ -1638,6 +1641,297 @@ def build_wiki_not_found_message(query: str) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# 봇·폰 상태 (?상태) — 새 외부 패키지 없이 표준 라이브러리만 사용
+# ---------------------------------------------------------------------------
+STATUS_FILE_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), ".bot_status.json"
+)
+STATUS_HEARTBEAT_SECONDS = 30.0  # 실행 중 생존 시각을 기록하는 주기(초)
+BATTERY_SYS_DIR = "/sys/class/power_supply/battery"
+GIB = 1024 ** 3
+KST = timezone(timedelta(hours=9))
+
+BATTERY_STATUS_LABELS = {
+    "charging": "충전 중",
+    "discharging": "사용 중",
+    "full": "완충",
+    "not charging": "충전 안 함",
+}
+
+
+def format_uptime(seconds: Optional[float]) -> str:
+    """초 단위 업타임을 한국어로 다듬는다. 예: 45초 · 1시간 23분 · 2일 3시간."""
+    try:
+        total = max(0, int(seconds or 0))
+    except (TypeError, ValueError):
+        total = 0
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    if days:
+        return f"{days}일 {hours}시간" if hours else f"{days}일"
+    if hours:
+        return f"{hours}시간 {minutes}분" if minutes else f"{hours}시간"
+    if minutes:
+        return f"{minutes}분 {secs}초" if secs else f"{minutes}분"
+    return f"{secs}초"
+
+
+def format_downtime(seconds: Optional[float]) -> str:
+    """꺼져 있던 시간을 한국어로 다듬는다. 예: 1분 미만 · 3분 12초 · 1시간 20분."""
+    try:
+        total = max(0, int(seconds or 0))
+    except (TypeError, ValueError):
+        total = 0
+    if total < 60:
+        return "1분 미만"
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    if days:
+        return f"{days}일 {hours}시간" if hours else f"{days}일"
+    if hours:
+        return f"{hours}시간 {minutes}분" if minutes else f"{hours}시간"
+    return f"{minutes}분 {secs}초" if secs else f"{minutes}분"
+
+
+def format_kst_timestamp(epoch: Optional[float]) -> str:
+    """에포크 시각을 한국 시간(Asia/Seoul) `MM/DD HH:MM:SS` 로 표시한다."""
+    if epoch is None:
+        return ""
+    try:
+        moment = datetime.fromtimestamp(float(epoch), tz=KST)
+    except (OverflowError, OSError, TypeError, ValueError):
+        return ""
+    return moment.strftime("%m/%d %H:%M:%S")
+
+
+def format_ping(latency_seconds: Optional[float]) -> str:
+    """디스코드 웹소켓 지연(초)을 `123 ms` 로 표시한다. 측정 전(NaN)·이상값은 안내 문구로 대신한다."""
+    if latency_seconds is None:
+        return "측정 중"
+    try:
+        millis = float(latency_seconds) * 1000.0
+    except (TypeError, ValueError):
+        return "측정 중"
+    if not math.isfinite(millis) or millis < 0:
+        return "측정 중"
+    return f"{round(millis)} ms"
+
+
+def parse_meminfo(text: str) -> Optional[Tuple[int, int]]:
+    """`/proc/meminfo` 내용에서 (전체 바이트, 사용 가능 바이트)를 뽑는다.
+
+    MemAvailable 이 없으면 MemFree 로 대신한다. 전체 메모리를 못 읽으면 None.
+    """
+    values: Dict[str, int] = {}
+    for line in (text or "").splitlines():
+        match = re.match(
+            r"^\s*(MemTotal|MemAvailable|MemFree):\s*(\d+)\s*kB\b", line
+        )
+        if not match:
+            continue
+        values.setdefault(match.group(1), int(match.group(2)))
+    total_kb = values.get("MemTotal")
+    available_kb = values.get("MemAvailable", values.get("MemFree"))
+    if not total_kb or total_kb <= 0 or available_kb is None:
+        return None
+    return total_kb * 1024, max(0, available_kb) * 1024
+
+
+def read_meminfo(path: str = "/proc/meminfo") -> Optional[Tuple[int, int]]:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return parse_meminfo(fh.read())
+    except OSError:
+        return None
+
+
+def format_memory_text(memory: Optional[Tuple[int, int]]) -> Optional[str]:
+    if not memory:
+        return None
+    total_bytes, available_bytes = memory
+    if total_bytes <= 0:
+        return None
+    used_bytes = max(0, total_bytes - max(0, available_bytes))
+    percent = round(used_bytes / total_bytes * 100)
+    return (
+        f"사용 {used_bytes / GIB:.1f} GB / 전체 {total_bytes / GIB:.1f} GB "
+        f"({percent}%)"
+    )
+
+
+def read_disk_usage(path: str = "."):
+    try:
+        return shutil.disk_usage(path)
+    except OSError:
+        return None
+
+
+def format_disk_text(usage) -> Optional[str]:
+    if usage is None:
+        return None
+    total = getattr(usage, "total", None)
+    free = getattr(usage, "free", None)
+    if not total or free is None:
+        return None
+    return f"여유 {max(0, free) / GIB:.1f} GB / 전체 {total / GIB:.1f} GB"
+
+
+def _read_sys_file(path: str) -> Optional[str]:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
+def read_battery_status(base_dir: str = BATTERY_SYS_DIR) -> Dict[str, object]:
+    """안드로이드(Termux) 배터리 정보를 읽는다. 읽을 수 있는 값만 담는다.
+
+    `temp` 는 0.1°C 단위(예: 345 -> 34.5°C)이고, 범위를 벗어난 값은 무시한다.
+    """
+    result: Dict[str, object] = {}
+    capacity_raw = _read_sys_file(os.path.join(base_dir, "capacity"))
+    if capacity_raw is not None and re.match(r"^\d+$", capacity_raw):
+        capacity = int(capacity_raw)
+        if 0 <= capacity <= 100:
+            result["capacity"] = capacity
+    status_raw = _read_sys_file(os.path.join(base_dir, "status"))
+    if status_raw:
+        result["status"] = status_raw
+    temp_raw = _read_sys_file(os.path.join(base_dir, "temp"))
+    if temp_raw is not None:
+        try:
+            temp_tenths = float(temp_raw)
+        except ValueError:
+            temp_tenths = None
+        if (
+            temp_tenths is not None
+            and math.isfinite(temp_tenths)
+            and -500 <= temp_tenths <= 1500
+        ):
+            result["temp_c"] = temp_tenths / 10.0
+    return result
+
+
+def format_battery_text(battery: Optional[Dict[str, object]]) -> Optional[str]:
+    """배터리 잔량/온도가 하나도 없으면 None 을 돌려 필드 자체를 빼게 한다."""
+    if not battery:
+        return None
+    parts: List[str] = []
+    capacity = battery.get("capacity")
+    if capacity is not None:
+        status = battery.get("status")
+        label = BATTERY_STATUS_LABELS.get(str(status).strip().lower()) if status else None
+        if label:
+            parts.append(f"{capacity}% ({label})")
+        else:
+            parts.append(f"{capacity}%")
+    temp_c = battery.get("temp_c")
+    if temp_c is not None:
+        try:
+            parts.append(f"{float(temp_c):.1f}°C")
+        except (TypeError, ValueError):
+            pass
+    if not parts:
+        return None
+    return " · ".join(parts)
+
+
+def read_status_record(path: Optional[str] = None) -> Dict[str, object]:
+    """`.bot_status.json` 을 읽는다. 없거나 깨져 있으면 빈 dict."""
+    target = path or STATUS_FILE_PATH
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_status_record(
+    path: Optional[str] = None,
+    *,
+    last_alive_at: float,
+    stopped_at: Optional[float] = None,
+) -> bool:
+    """`.bot_status.json` 에 생존(또는 정상 종료) 시각을 원자적으로 기록한다."""
+    target = path or STATUS_FILE_PATH
+    payload: Dict[str, object] = {"last_alive_at": float(last_alive_at)}
+    if stopped_at is not None:
+        payload["stopped_at"] = float(stopped_at)
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
+def _coerce_epoch(value: object) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        epoch = float(value)
+    elif isinstance(value, str):
+        try:
+            epoch = float(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(epoch) or epoch <= 0:
+        return None
+    return epoch
+
+
+def extract_last_offline_at(record: Dict[str, object]) -> Optional[float]:
+    """이전 실행이 마지막으로 살아 있던/꺼진 시각(에포크 초)을 고른다.
+
+    정상 종료 기록(`stopped_at`)이 생존 시각(`last_alive_at`)과 같거나 뒤면 그 값을,
+    비정상 종료(크래시·배터리 방전)라면 마지막 하트비트(`last_alive_at`)를 쓴다.
+    """
+    if not isinstance(record, dict):
+        return None
+    stopped_at = _coerce_epoch(record.get("stopped_at"))
+    last_alive_at = _coerce_epoch(record.get("last_alive_at"))
+    if stopped_at is not None and (last_alive_at is None or stopped_at >= last_alive_at):
+        return stopped_at
+    return last_alive_at
+
+
+def format_voice_text(voice_clients, guild_count: int) -> str:
+    connected = 0
+    playing = 0
+    for vc in voice_clients or []:
+        is_connected = getattr(vc, "is_connected", None)
+        if not (callable(is_connected) and is_connected()):
+            continue
+        connected += 1
+        is_playing = getattr(vc, "is_playing", None)
+        is_paused = getattr(vc, "is_paused", None)
+        if (callable(is_playing) and is_playing()) or (
+            callable(is_paused) and is_paused()
+        ):
+            playing += 1
+    return (
+        f"{connected}개 채널 연결 중 ({playing}개 재생 중) · "
+        f"{int(guild_count or 0)}개 서버"
+    )
+
+
+def format_environment_text() -> str:
+    return f"Python {platform.python_version()} · discord.py {discord.__version__}"
+
+
 class RepeatMode(enum.Enum):
     OFF = "off"
     ONE = "one"
@@ -1758,9 +2052,20 @@ class MusicBot(commands.Bot):
         self._extract_semaphore = asyncio.Semaphore(2)
         self._temp_files: Set[str] = set()
         self._background_tasks: Set[asyncio.Task] = set()
+        # 업타임 기준 시각 (단조 시계라 시스템 시계가 바뀌어도 흔들리지 않는다)
+        self.started_at: float = time.monotonic()
+        # 마지막으로 꺼져 있던 시각·시간 (.bot_status.json 에서 읽어 채운다)
+        self.status_file_path: str = STATUS_FILE_PATH
+        self.last_offline_at: Optional[float] = None
+        self.last_downtime_seconds: Optional[float] = None
+        self._status_tracking: bool = False
+        self._status_heartbeat_task: Optional[asyncio.Task] = None
 
     # ----- 시작 -----
     async def setup_hook(self) -> None:
+        # 이전 실행의 마지막 생존/종료 시각을 먼저 읽고 새 생존 시각을 기록한다.
+        self.record_startup_status()
+        self.start_status_heartbeat()
         ensure_opus_loaded()
         guild_id = int(GUILD_ID_RAW) if GUILD_ID_RAW.isdigit() else None
         try:
@@ -1826,6 +2131,8 @@ class MusicBot(commands.Bot):
         try:
             self.cleanup_all_temp_files()
         finally:
+            if self._status_tracking:
+                self.mark_clean_shutdown()
             await super().close()
 
     # ----- 유튜브 검색/추출 -----
@@ -3300,6 +3607,100 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_wiki_embed(summary))
         return True
 
+    # ----- 봇·폰 상태 (?상태) -----
+    def record_startup_status(self, now: Optional[float] = None) -> None:
+        """이전 실행 기록으로 꺼져 있던 시간을 계산하고, 새 생존 시각을 기록한다."""
+        current = time.time() if now is None else now
+        record = read_status_record(self.status_file_path)
+        offline_at = extract_last_offline_at(record)
+        if offline_at is not None and offline_at <= current:
+            self.last_offline_at = offline_at
+            self.last_downtime_seconds = max(0.0, current - offline_at)
+        else:
+            self.last_offline_at = None
+            self.last_downtime_seconds = None
+        self._status_tracking = True
+        write_status_record(self.status_file_path, last_alive_at=current)
+        if self.last_offline_at is not None:
+            logger.info(
+                "이전 종료: %s (%s 동안 꺼짐)",
+                format_kst_timestamp(self.last_offline_at),
+                format_downtime(self.last_downtime_seconds),
+            )
+
+    def write_alive_heartbeat(self, now: Optional[float] = None) -> bool:
+        current = time.time() if now is None else now
+        return write_status_record(self.status_file_path, last_alive_at=current)
+
+    def mark_clean_shutdown(self, now: Optional[float] = None) -> bool:
+        current = time.time() if now is None else now
+        return write_status_record(
+            self.status_file_path, last_alive_at=current, stopped_at=current
+        )
+
+    async def _status_heartbeat_loop(self) -> None:
+        while True:
+            await asyncio.sleep(STATUS_HEARTBEAT_SECONDS)
+            self.write_alive_heartbeat()
+
+    def start_status_heartbeat(self) -> None:
+        task = self._status_heartbeat_task
+        if task is not None and not task.done():
+            return
+        self._status_tracking = True
+        self._status_heartbeat_task = self._track_background_task(
+            asyncio.create_task(self._status_heartbeat_loop())
+        )
+
+    def build_status_embed(self) -> discord.Embed:
+        user_name = getattr(getattr(self, "user", None), "name", None)
+        title = f"{user_name} 상태" if user_name else "리마인 봇 상태"
+        embed = discord.Embed(title=title, color=COLOR_PLAYING)
+
+        embed.add_field(
+            name="디스코드 핑", value=format_ping(self.latency), inline=True
+        )
+        embed.add_field(
+            name="켜진 시간",
+            value=format_uptime(time.monotonic() - self.started_at),
+            inline=True,
+        )
+
+        if self.last_offline_at is not None and self.last_downtime_seconds is not None:
+            offline_text = (
+                f"{format_kst_timestamp(self.last_offline_at)} "
+                f"({format_downtime(self.last_downtime_seconds)} 동안 꺼짐)"
+            )
+        else:
+            offline_text = "기록 없음 (첫 실행)"
+        embed.add_field(name="이전 꺼짐", value=offline_text, inline=False)
+
+        embed.add_field(
+            name="음성 연결",
+            value=format_voice_text(self.voice_clients, len(self.guilds)),
+            inline=False,
+        )
+
+        memory_text = format_memory_text(read_meminfo())
+        if memory_text:
+            embed.add_field(name="메모리 (RAM)", value=memory_text, inline=True)
+
+        disk_text = format_disk_text(read_disk_usage())
+        if disk_text:
+            embed.add_field(name="저장공간", value=disk_text, inline=True)
+
+        battery_text = format_battery_text(read_battery_status())
+        if battery_text:
+            embed.add_field(name="배터리", value=battery_text, inline=True)
+
+        embed.add_field(
+            name="환경", value=format_environment_text(), inline=False
+        )
+        return embed
+
+    async def handle_status(self, ctx: commands.Context) -> None:
+        await safe_send(ctx, embed=self.build_status_embed())
+
     async def handle_command_not_found(self, ctx: commands.Context) -> None:
         message = getattr(ctx, "message", None)
         content = getattr(message, "content", None)
@@ -3626,6 +4027,15 @@ async def search_command(ctx: commands.Context, *, query: str) -> None:
 
 
 @bot.hybrid_command(
+    name="상태",
+    aliases=["핑", "ping", "status"],
+    description="봇과 폰의 상태(핑·업타임·메모리·저장공간·배터리)를 확인합니다.",
+)
+async def status_command(ctx: commands.Context) -> None:
+    await bot.handle_status(ctx)
+
+
+@bot.hybrid_command(
     name="도움말",
     aliases=["help", "h", "명령어"],
     description="사용할 수 있는 명령어를 보여줍니다.",
@@ -3660,6 +4070,11 @@ async def help_command(ctx: commands.Context) -> None:
     embed.add_field(
         name=f"{BOT_PREFIX}검색 <검색어>",
         value="위키백과 설명 + 나무위키 링크 (?검색어 도 가능)",
+        inline=True,
+    )
+    embed.add_field(
+        name=f"{BOT_PREFIX}상태",
+        value="봇 핑 · 업타임 · 폰 상태 확인 (핑, status)",
         inline=True,
     )
     embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
