@@ -30,6 +30,7 @@ class FakeVoiceClient:
         self.playing = False
         self.paused = False
         self.channel = None
+        self.source = None
         self.played = []
         self.stop_calls = 0
         self.disconnect_calls = 0
@@ -44,12 +45,14 @@ class FakeVoiceClient:
         return self.paused
 
     def play(self, source, after=None) -> None:
+        self.source = source
         self.played.append({"source": source, "after": after})
         self.playing = True
         self.paused = False
 
     def stop(self) -> None:
         self.stop_calls += 1
+        self.source = None
         self.playing = False
         self.paused = False
 
@@ -83,7 +86,7 @@ class FakeContext:
         self.sent.append((args, kwargs))
 
 
-class FakeFFmpegPCMAudio:
+class FakeFFmpegPCMAudio(discord.AudioSource):
     def __init__(
         self,
         source,
@@ -97,6 +100,32 @@ class FakeFFmpegPCMAudio:
         self.source = source
         self.before_options = before_options
         self.options = options
+
+    def read(self) -> bytes:
+        return b""
+
+    def is_opus(self) -> bool:
+        return False
+
+
+class FakeInteractionResponse:
+    def __init__(self) -> None:
+        self.edited = []
+        self.messages = []
+
+    async def edit_message(self, **kwargs) -> None:
+        self.edited.append(kwargs)
+
+    async def send_message(self, *args, **kwargs) -> None:
+        self.messages.append((args, kwargs))
+
+
+class FakeInteraction:
+    def __init__(self, guild: FakeGuild) -> None:
+        self.guild = guild
+        self.user = FakeUser()
+        self.message = None
+        self.response = FakeInteractionResponse()
 
 
 def make_track(**overrides) -> bot_module.Track:
@@ -539,11 +568,14 @@ def test_advance_retries_with_local_fallback_on_stream_failure(tmp_path, monkeyp
         assert current.retried_download is True
         assert current.title == streaming_track.title
         assert current.http_headers == streaming_track.http_headers
-        assert played.source == str(local_file)
-        assert played.before_options == bot_module.FFMPEG_LOCAL_BEFORE_OPTIONS
-        assert "-reconnect" not in played.before_options
-        assert "-headers" not in played.before_options
-        assert played.options == bot_module.FFMPEG_OPTIONS
+        assert isinstance(played, discord.PCMVolumeTransformer)
+        assert played.volume == pytest.approx(1.0)
+        assert isinstance(played.original, FakeFFmpegPCMAudio)
+        assert played.original.source == str(local_file)
+        assert played.original.before_options == bot_module.FFMPEG_LOCAL_BEFORE_OPTIONS
+        assert "-reconnect" not in played.original.before_options
+        assert "-headers" not in played.original.before_options
+        assert played.original.options == bot_module.FFMPEG_OPTIONS
         assert local_file.exists()
         assert str(local_file) in bot._temp_files
         # 폴백 트랙이 먼저 소비되고 다음 곡은 대기열에 남아 있다
@@ -558,11 +590,12 @@ def test_advance_retries_with_local_fallback_on_stream_failure(tmp_path, monkeyp
         assert state.current is next_track
         assert len(vc.played) == 2
         next_source = vc.played[1]["source"]
-        assert next_source.source == next_track.stream_url
-        assert "-user_agent" in next_source.before_options
-        assert "-headers" in next_source.before_options
-        assert shlex.split(next_source.before_options)[0] == "-nostdin"
-        assert "c=ANDROID" in next_source.source
+        assert isinstance(next_source, discord.PCMVolumeTransformer)
+        assert next_source.original.source == next_track.stream_url
+        assert "-user_agent" in next_source.original.before_options
+        assert "-headers" in next_source.original.before_options
+        assert shlex.split(next_source.original.before_options)[0] == "-nostdin"
+        assert "c=ANDROID" in next_source.original.source
 
     asyncio.run(scenario())
 
@@ -638,7 +671,7 @@ def test_advance_moves_on_when_fallback_download_fails(tmp_path, monkeypatch):
     assert called == [streaming_track]
     assert state.current is next_track
     assert len(vc.played) == 1
-    assert vc.played[0]["source"].source == next_track.stream_url
+    assert vc.played[0]["source"].original.source == next_track.stream_url
     assert state.queue == bot_module.deque()
     assert bot._temp_files == set()
 
@@ -710,7 +743,7 @@ def test_advance_keeps_local_file_when_repeat_one(tmp_path, monkeypatch):
     assert state.current is current
     assert list(state.queue) == [next_track]
     assert len(vc.played) == 1
-    assert vc.played[0]["source"].source == str(local_file)
+    assert vc.played[0]["source"].original.source == str(local_file)
 
 
 # ---------------------------------------------------------------------------
@@ -922,3 +955,216 @@ def test_download_track_sync_returns_none_on_error(monkeypatch):
     assert bot._download_track_sync(make_track()) is None
     # DRM이 아닌 오류는 재시도하지 않는다
     assert len(calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# 볼륨 (0~100%)
+# ---------------------------------------------------------------------------
+class FakeMessage:
+    def __init__(self, message_id: int = 999) -> None:
+        self.id = message_id
+        self.edits = []
+
+    async def edit(self, **kwargs) -> None:
+        self.edits.append(kwargs)
+
+
+def _embed_fields(embed: discord.Embed) -> dict:
+    return {field.name: field.value for field in embed.fields}
+
+
+def _find_button(view: discord.ui.View, label: str) -> discord.ui.Button:
+    for child in view.children:
+        if getattr(child, "label", None) == label:
+            return child
+    raise AssertionError(f"버튼을 찾지 못했어요: {label}")
+
+
+def test_guild_state_volume_defaults_to_one():
+    state = bot_module.GuildState(1)
+    assert state.volume == 1.0
+    assert bot_module.volume_percent(state.volume) == 100
+
+
+def test_handle_volume_shows_current_and_sets_level():
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(30, vc)
+    ctx = FakeContext(guild)
+    state = bot.get_state(30)
+
+    asyncio.run(bot.handle_volume(ctx, None))
+    assert "100%" in ctx.sent[-1][0][0]
+
+    asyncio.run(bot.handle_volume(ctx, 35))
+    assert state.volume == pytest.approx(0.35)
+    assert "35%" in ctx.sent[-1][0][0]
+
+    asyncio.run(bot.handle_volume(ctx, None))
+    assert "35%" in ctx.sent[-1][0][0]
+
+
+@pytest.mark.parametrize("level", [-1, 101, 1000])
+def test_handle_volume_rejects_out_of_range_level(level):
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(31, vc)
+    ctx = FakeContext(guild)
+    state = bot.get_state(31)
+
+    asyncio.run(bot.handle_volume(ctx, 40))
+    assert state.volume == pytest.approx(0.4)
+
+    asyncio.run(bot.handle_volume(ctx, level))
+    assert state.volume == pytest.approx(0.4)
+    assert "0~100 사이의 숫자를 입력해 주세요." in ctx.sent[-1][0][0]
+
+
+def test_handle_volume_updates_active_pcm_transformer_and_embed(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(32, vc)
+    ctx = FakeContext(guild)
+    state = bot.get_state(32)
+    state.player_message = FakeMessage()
+    state.queue.append(make_track(title="볼륨 곡"))
+
+    async def scenario():
+        await bot.advance(guild, state)
+        assert isinstance(vc.source, discord.PCMVolumeTransformer)
+        assert vc.source.volume == pytest.approx(1.0)
+
+        state.player_message.edits.clear()
+        await bot.handle_volume(ctx, 25)
+
+        assert state.volume == pytest.approx(0.25)
+        assert vc.source.volume == pytest.approx(0.25)
+        assert state.player_message.edits, "플레이어 임베드가 갱신되어야 한다"
+        embed = state.player_message.edits[-1]["embed"]
+        assert _embed_fields(embed)["🔊 볼륨"] == "25%"
+        assert "25%" in ctx.sent[-1][0][0]
+
+    asyncio.run(scenario())
+
+
+def test_advance_wraps_source_in_volume_transformer_and_keeps_volume_for_next_track(
+    monkeypatch,
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(33, vc)
+    state = bot.get_state(33)
+    state.volume = 0.4
+    first = make_track(title="첫 곡")
+    second = make_track(
+        title="다음 곡",
+        stream_url="https://rr1.googlevideo.com/videoplayback?c=ANDROID&itag=18",
+        webpage_url="https://www.youtube.com/watch?v=next",
+    )
+    state.queue.extend([first, second])
+
+    async def scenario():
+        await bot.advance(guild, state)
+        assert state.current is first
+        assert isinstance(vc.source, discord.PCMVolumeTransformer)
+        assert isinstance(vc.source.original, FakeFFmpegPCMAudio)
+        assert vc.source.original.source == first.stream_url
+        assert vc.source.volume == pytest.approx(0.4)
+
+        # 다음 곡으로 넘어가도 저장된 볼륨이 그대로 유지된다
+        vc.playing = False
+        await bot.advance(guild, state, finished_token=state.token)
+
+        assert state.current is second
+        assert len(vc.played) == 2
+        next_source = vc.played[1]["source"]
+        assert isinstance(next_source, discord.PCMVolumeTransformer)
+        assert next_source.original.source == second.stream_url
+        assert next_source.volume == pytest.approx(0.4)
+        assert vc.source.volume == pytest.approx(0.4)
+
+    asyncio.run(scenario())
+
+
+def test_player_view_volume_buttons_are_in_row_one():
+    view = bot_module.PlayerView(bot_module.bot, 1)
+    labels = [child.label for child in view.children]
+    assert "-10%" in labels and "+10%" in labels
+    for child in view.children:
+        if child.label in ("-10%", "+10%"):
+            assert child.row == 1
+        else:
+            assert child.row == 0
+
+
+def test_player_view_volume_buttons_change_by_10_percent(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(34, vc)
+    state = bot.get_state(34)
+    state.volume = 0.5
+    state.queue.append(make_track(title="버튼 곡"))
+
+    view = bot_module.PlayerView(bot, 34)
+    interaction = FakeInteraction(guild)
+    up = _find_button(view, "+10%")
+    down = _find_button(view, "-10%")
+
+    async def scenario():
+        await bot.advance(guild, state)
+        assert vc.source.volume == pytest.approx(0.5)
+
+        await up.callback(interaction)
+        assert state.volume == pytest.approx(0.6)
+        assert vc.source.volume == pytest.approx(0.6)
+        assert _embed_fields(interaction.response.edited[-1]["embed"])["🔊 볼륨"] == "60%"
+
+        await down.callback(interaction)
+        assert state.volume == pytest.approx(0.5)
+        assert vc.source.volume == pytest.approx(0.5)
+        assert _embed_fields(interaction.response.edited[-1]["embed"])["🔊 볼륨"] == "50%"
+
+    asyncio.run(scenario())
+
+
+def test_player_view_volume_buttons_clamp_at_bounds(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(35, vc)
+    state = bot.get_state(35)
+    state.queue.append(make_track(title="경계 곡"))
+
+    view = bot_module.PlayerView(bot, 35)
+    interaction = FakeInteraction(guild)
+    up = _find_button(view, "+10%")
+    down = _find_button(view, "-10%")
+
+    async def scenario():
+        await bot.advance(guild, state)
+
+        # 100%에서 +10%를 눌러도 100%를 넘지 않는다
+        state.volume = 1.0
+        vc.source.volume = 1.0
+        await up.callback(interaction)
+        assert state.volume == pytest.approx(1.0)
+        assert vc.source.volume == pytest.approx(1.0)
+        assert _embed_fields(interaction.response.edited[-1]["embed"])["🔊 볼륨"] == "100%"
+
+        # 0%에서 -10%를 눌러도 0% 밑으로 내려가지 않는다
+        state.volume = 0.0
+        vc.source.volume = 1.0  # 즉시 반영되는지 함께 확인
+        await down.callback(interaction)
+        assert state.volume == pytest.approx(0.0)
+        assert vc.source.volume == pytest.approx(0.0)
+        assert _embed_fields(interaction.response.edited[-1]["embed"])["🔊 볼륨"] == "0%"
+
+        # 경계에서 한 번 안쪽으로 누르면 10%씩 움직인다
+        await up.callback(interaction)
+        assert state.volume == pytest.approx(0.1)
+        assert vc.source.volume == pytest.approx(0.1)
+
+    asyncio.run(scenario())

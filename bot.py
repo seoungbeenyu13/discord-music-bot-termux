@@ -43,6 +43,11 @@ COLOR_IDLE = 0x95A5A6
 MAX_SEARCH_RESULTS = 5  # `ytsearch5:검색어`처럼 여러 곡을 요청했을 때의 최대 개수
 MAX_QUEUE_LINES = 15    # 대기열 임베드에 보여 줄 최대 곡 수
 
+VOLUME_MIN = 0          # 볼륨 최소 (%)
+VOLUME_MAX = 100        # 볼륨 최대 (%)
+VOLUME_STEP = 10        # 버튼 한 번에 바뀌는 볼륨 (%)
+VOLUME_RANGE_ERROR = "0~100 사이의 숫자를 입력해 주세요."
+
 # 유튜브에서 오디오 스트림 URL만 뽑아오기 위한 yt-dlp 설정
 YTDL_OPTIONS = {
     "format": "bestaudio/best",
@@ -120,6 +125,11 @@ def ensure_opus_loaded() -> bool:
         "libopus를 불러오지 못했어요. Termux에서 `pkg install ffmpeg` 후 다시 시도해 보세요."
     )
     return False
+
+
+def volume_percent(volume: float) -> int:
+    """0.0~1.0 볼륨을 0~100 사이의 정수 퍼센트로 바꾼다."""
+    return max(VOLUME_MIN, min(VOLUME_MAX, int(round(volume * 100))))
 
 
 def format_duration(seconds: Optional[float]) -> str:
@@ -335,6 +345,7 @@ class GuildState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     token: int = 0              # 오래된 '재생 종료' 콜백을 무시하기 위한 번호표
     skip_requested: bool = False
+    volume: float = 1.0         # 서버별 볼륨 (0.0 ~ 1.0, 기본 100%)
 
 
 # ---------------------------------------------------------------------------
@@ -739,6 +750,7 @@ class MusicBot(commands.Bot):
         embed.add_field(name="🙋 요청", value=safe_title(track.requester.display_name, 30), inline=True)
         embed.add_field(name="🔁 반복", value=state.repeat.label, inline=True)
         embed.add_field(name="📜 대기열", value=f"{len(state.queue)}곡", inline=True)
+        embed.add_field(name="🔊 볼륨", value=f"{volume_percent(state.volume)}%", inline=True)
         if track.uploader:
             embed.add_field(name="📺 채널", value=safe_title(track.uploader, 40), inline=True)
         if track.thumbnail:
@@ -924,7 +936,7 @@ class MusicBot(commands.Bot):
                 track = state.queue.popleft()
                 try:
                     if track.local_path:
-                        source = discord.FFmpegPCMAudio(
+                        raw_source = discord.FFmpegPCMAudio(
                             track.local_path,
                             before_options=build_ffmpeg_before_options(
                                 track.http_headers, local_path=track.local_path
@@ -932,11 +944,13 @@ class MusicBot(commands.Bot):
                             options=FFMPEG_OPTIONS,
                         )
                     else:
-                        source = discord.FFmpegPCMAudio(
+                        raw_source = discord.FFmpegPCMAudio(
                             track.stream_url,
                             before_options=build_ffmpeg_before_options(track.http_headers),
                             options=FFMPEG_OPTIONS,
                         )
+                    # PCMVolumeTransformer로 감싸 재생 중에도 볼륨을 바로 바꿀 수 있게 한다
+                    source = discord.PCMVolumeTransformer(raw_source, volume=state.volume)
                     state.token += 1
                     token = state.token
                     state.current = track
@@ -1169,6 +1183,32 @@ class MusicBot(commands.Bot):
         await self.refresh_player_message(state)
         await ctx.send(f"🔁 반복 모드: **{state.repeat.label}**")
 
+    def apply_volume(self, state: GuildState, vc, level: int) -> int:
+        """볼륨(%)을 0~100으로 고정해 state와 재생 중인 소스에 즉시 반영한다."""
+        clamped = max(VOLUME_MIN, min(VOLUME_MAX, int(level)))
+        state.volume = clamped / 100.0
+        source = getattr(vc, "source", None)
+        if isinstance(source, discord.PCMVolumeTransformer):
+            source.volume = state.volume
+        return clamped
+
+    async def handle_volume(self, ctx: commands.Context, level: Optional[int]) -> None:
+        guild = ctx.guild
+        if guild is None:
+            await ctx.send("서버(길드)에서만 사용할 수 있는 명령어예요.")
+            return
+        state = self.get_state(guild.id)
+        if level is None:
+            await ctx.send(f"🔊 현재 볼륨: **{volume_percent(state.volume)}%**")
+            return
+        if not (VOLUME_MIN <= level <= VOLUME_MAX):
+            await ctx.send(f"❌ {VOLUME_RANGE_ERROR}")
+            return
+
+        applied = self.apply_volume(state, guild.voice_client, level)
+        await self.refresh_player_message(state)
+        await ctx.send(f"🔊 볼륨을 **{applied}%**로 설정했어요.")
+
     async def handle_shuffle(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
@@ -1331,6 +1371,46 @@ class PlayerView(discord.ui.View):
             "⏹️ 재생을 멈추고 대기열을 비웠어요.", ephemeral=True
         )
 
+    @discord.ui.button(label="-10%", emoji="🔉", style=discord.ButtonStyle.secondary, row=1)
+    async def volume_down_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self._change_volume_by(interaction, -VOLUME_STEP)
+
+    @discord.ui.button(label="+10%", emoji="🔊", style=discord.ButtonStyle.secondary, row=1)
+    async def volume_up_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self._change_volume_by(interaction, VOLUME_STEP)
+
+    async def _change_volume_by(self, interaction: discord.Interaction, delta: int) -> None:
+        guild = interaction.guild
+        if guild is None:
+            await interaction.response.send_message("서버에서만 사용할 수 있어요.", ephemeral=True)
+            return
+        state = self.bot.get_state(guild.id)
+        new_level = max(
+            VOLUME_MIN,
+            min(VOLUME_MAX, volume_percent(state.volume) + delta),
+        )
+        self.bot.apply_volume(state, guild.voice_client, new_level)
+        embed = self.bot.build_now_playing_embed(state)
+        try:
+            await interaction.response.edit_message(embed=embed, view=self)
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                f"🔊 볼륨: **{new_level}%**", ephemeral=True
+            )
+            return
+
+        # /현재곡 메시지의 버튼을 눌렀다면 플레이어 메시지도 같이 갱신
+        if (
+            state.player_message is not None
+            and interaction.message is not None
+            and state.player_message.id != interaction.message.id
+        ):
+            await self.bot.refresh_player_message(state)
+
 
 # ---------------------------------------------------------------------------
 # 명령어 등록 (슬래시 + 접두사 하이브리드)
@@ -1420,6 +1500,16 @@ async def repeat_command(ctx: commands.Context, mode: Optional[str] = None) -> N
 
 
 @bot.hybrid_command(
+    name="볼륨",
+    aliases=["volume", "vol", "v"],
+    description="볼륨을 0~100% 사이에서 조절합니다. (빼면 현재 볼륨 확인)",
+)
+@app_commands.describe(level="볼륨 (0~100, 빼면 현재 볼륨 확인)")
+async def volume_command(ctx: commands.Context, level: Optional[int] = None) -> None:
+    await bot.handle_volume(ctx, level)
+
+
+@bot.hybrid_command(
     name="셔플",
     aliases=["shuffle", "섞기"],
     description="대기열의 곡 순서를 무작위로 섞습니다.",
@@ -1466,9 +1556,10 @@ async def help_command(ctx: commands.Context) -> None:
         value="반복 모드 바꾸기 (빼면 순서대로 순환)",
         inline=True,
     )
+    embed.add_field(name=f"{PREFIX}볼륨 [0~100]", value="볼륨 조절 (빼면 현재 볼륨 확인)", inline=True)
     embed.add_field(name=f"{PREFIX}셔플", value="대기열 순서 섞기", inline=True)
     embed.add_field(name=f"{PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
-    embed.set_footer(text="재생 중에는 메시지 아래 버튼(⏯️ ⏭️ 🔁 ⏹️)으로도 조작할 수 있어요.")
+    embed.set_footer(text="재생 중에는 메시지 아래 버튼(⏯️ ⏭️ 🔁 ⏹️ · 🔉 🔊)으로도 조작할 수 있어요.")
     await ctx.send(embed=embed, ephemeral=True)
 
 
