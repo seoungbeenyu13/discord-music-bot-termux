@@ -128,18 +128,189 @@ def make_temp_audio(prefix_dir: Path | None = None, name: str = "audio.webm") ->
 
 
 # ---------------------------------------------------------------------------
-# YTDL_OPTIONS
+# YTDL_OPTIONS / DRM 폴백
 # ---------------------------------------------------------------------------
-def test_ytdl_options_force_ipv4_and_avoid_visionos_only():
+def test_ytdl_options_delegate_player_client_to_ytdlp_and_keep_ipv4():
     assert bot_module.YTDL_OPTIONS["source_address"] == "0.0.0.0"
     assert bot_module.YTDL_OPTIONS["skip_download"] is True
+    # tv/tv_simply 강제 지정이 DRM 오류를 유발했으므로 extractor_args를 두지 않는다
+    assert "extractor_args" not in bot_module.YTDL_OPTIONS
 
-    clients = bot_module.YTDL_OPTIONS["extractor_args"]["youtube"]["player_client"]
-    assert isinstance(clients, list)
-    assert len(clients) >= 3
-    lowered = {client.lower() for client in clients}
-    assert "visionos" not in lowered
-    assert {"web_safari", "tv", "android"}.issubset(lowered)
+    assert bot_module.YTDL_DRM_FALLBACK_EXTRACTOR_ARGS == {
+        "youtube": {"player_client": ["android"]}
+    }
+
+
+def test_is_drm_download_error_matches_case_insensitively():
+    assert bot_module.is_drm_download_error(
+        bot_module.yt_dlp.utils.DownloadError(
+            "ERROR: [youtube] dQw4w9WgXcQ: This video is DRM protected"
+        )
+    )
+    assert bot_module.is_drm_download_error(Exception("drm"))
+    assert not bot_module.is_drm_download_error(Exception("Video unavailable"))
+
+
+def test_build_drm_fallback_ytdl_options_returns_independent_copy():
+    original = {"source_address": "0.0.0.0", "nested": {"a": 1}}
+    options = bot_module.build_drm_fallback_ytdl_options(original)
+
+    assert options["source_address"] == "0.0.0.0"
+    assert options["extractor_args"] == {"youtube": {"player_client": ["android"]}}
+    assert "extractor_args" not in original
+
+    options["extractor_args"]["youtube"]["player_client"].append("web")
+    options["nested"]["a"] = 2
+    assert original["nested"]["a"] == 1
+    assert bot_module.YTDL_DRM_FALLBACK_EXTRACTOR_ARGS == {
+        "youtube": {"player_client": ["android"]}
+    }
+
+
+def _make_fake_youtube_dl(calls, behavior):
+    class FakeYoutubeDL:
+        def __init__(self, params):
+            self.params = params
+            calls.append(params)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def extract_info(self, target, download=False):
+            return behavior(self.params, len(calls), target, download)
+
+        def prepare_filename(self, info):
+            downloads = info.get("requested_downloads") or []
+            if downloads and isinstance(downloads[0], dict):
+                return downloads[0].get("filepath")
+            return None
+
+    return FakeYoutubeDL
+
+
+def test_extract_info_sync_uses_ytdlp_default_clients(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        assert target == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assert download is False
+        return {"title": "ok"}
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp,
+        "YoutubeDL",
+        _make_fake_youtube_dl(calls, behavior),
+    )
+
+    bot = bot_module.MusicBot()
+    info = bot._extract_info_sync("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    assert info == {"title": "ok"}
+    assert len(calls) == 1
+    assert "extractor_args" not in calls[0]
+    assert calls[0]["source_address"] == "0.0.0.0"
+    assert "extractor_args" not in bot_module.YTDL_OPTIONS
+
+
+def test_extract_info_sync_retries_once_with_android_on_drm_error(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        if call_no == 1:
+            raise bot_module.yt_dlp.utils.DownloadError(
+                "ERROR: [youtube] dQw4w9WgXcQ: This video is DRM protected"
+            )
+        return {"title": "폴백 성공"}
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp,
+        "YoutubeDL",
+        _make_fake_youtube_dl(calls, behavior),
+    )
+
+    bot = bot_module.MusicBot()
+    info = bot._extract_info_sync("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    assert info == {"title": "폴백 성공"}
+    assert len(calls) == 2
+    assert "extractor_args" not in calls[0]
+    assert calls[1]["extractor_args"] == {
+        "youtube": {"player_client": ["android"]}
+    }
+    assert calls[1]["source_address"] == "0.0.0.0"
+    assert "extractor_args" not in bot_module.YTDL_OPTIONS
+
+
+def test_extract_info_sync_does_not_retry_non_drm_error(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        raise bot_module.yt_dlp.utils.DownloadError(
+            "ERROR: [youtube] abc: Video unavailable"
+        )
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp,
+        "YoutubeDL",
+        _make_fake_youtube_dl(calls, behavior),
+    )
+
+    bot = bot_module.MusicBot()
+    with pytest.raises(bot_module.yt_dlp.utils.DownloadError):
+        bot._extract_info_sync("https://www.youtube.com/watch?v=abc")
+
+    assert len(calls) == 1
+
+
+def test_extract_info_sync_gives_up_after_one_drm_retry(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        raise bot_module.yt_dlp.utils.DownloadError(
+            "ERROR: [youtube] abc: This video is DRM protected"
+        )
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp,
+        "YoutubeDL",
+        _make_fake_youtube_dl(calls, behavior),
+    )
+
+    bot = bot_module.MusicBot()
+    with pytest.raises(bot_module.yt_dlp.utils.DownloadError):
+        bot._extract_info_sync("https://www.youtube.com/watch?v=abc")
+
+    assert len(calls) == 2
+    assert calls[1]["extractor_args"] == {
+        "youtube": {"player_client": ["android"]}
+    }
+
+
+def test_extract_tracks_reports_friendly_message_when_drm_persists(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        raise bot_module.yt_dlp.utils.DownloadError(
+            "ERROR: [youtube] abc: This video is DRM protected"
+        )
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp,
+        "YoutubeDL",
+        _make_fake_youtube_dl(calls, behavior),
+    )
+
+    bot = bot_module.MusicBot()
+    with pytest.raises(bot_module.MusicError) as excinfo:
+        asyncio.run(
+            bot.extract_tracks("https://www.youtube.com/watch?v=abc", FakeUser())
+        )
+
+    assert len(calls) == 2
+    assert "DRM" in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------
@@ -659,29 +830,95 @@ def test_download_track_sync_uses_ytdlp_in_tempdir(tmp_path, monkeypatch):
     assert "skip_download" not in created_params
     assert created_params["outtmpl"].startswith(tempfile.gettempdir())
     assert created_params["source_address"] == "0.0.0.0"
-    assert created_params["extractor_args"] == bot_module.YTDL_OPTIONS["extractor_args"]
-    assert created_params["extractor_args"] is not bot_module.YTDL_OPTIONS["extractor_args"]
+    assert "extractor_args" not in created_params
+    assert created_params is not bot_module.YTDL_OPTIONS
+    assert "extractor_args" not in bot_module.YTDL_OPTIONS
 
     bot_module.remove_local_file(path)
     assert not Path(path).exists()
     assert not os.path.exists(os.path.dirname(path))
 
 
-def test_download_track_sync_returns_none_on_error(monkeypatch):
-    class FailingYoutubeDL:
-        def __init__(self, params):
-            self.params = params
+def test_download_track_sync_retries_once_with_android_on_drm_error(monkeypatch):
+    calls = []
 
-        def __enter__(self):
-            return self
+    def behavior(params, call_no, target, download):
+        assert download is True
+        if call_no == 1:
+            # 첫 시도에 부분 파일이 남은 상황을 가정해 재시도 전 정리를 검증한다
+            partial = params["outtmpl"].replace("%(ext)s", "part")
+            Path(partial).write_bytes(b"partial")
+            raise bot_module.yt_dlp.utils.DownloadError(
+                "ERROR: [youtube] dQw4w9WgXcQ: This video is DRM protected"
+            )
+        path = params["outtmpl"].replace("%(ext)s", "webm")
+        Path(path).write_bytes(b"audio")
+        return {"requested_downloads": [{"filepath": path}]}
 
-        def __exit__(self, exc_type, exc, tb):
-            return False
+    monkeypatch.setattr(
+        bot_module.yt_dlp,
+        "YoutubeDL",
+        _make_fake_youtube_dl(calls, behavior),
+    )
 
-        def extract_info(self, url, download=False):
-            raise bot_module.yt_dlp.utils.DownloadError("boom")
+    bot = bot_module.MusicBot()
+    path = bot._download_track_sync(make_track())
 
-    monkeypatch.setattr(bot_module.yt_dlp, "YoutubeDL", FailingYoutubeDL)
+    assert path is not None
+    assert Path(path).is_file()
+    assert len(calls) == 2
+    assert "extractor_args" not in calls[0]
+    assert calls[1]["extractor_args"] == {
+        "youtube": {"player_client": ["android"]}
+    }
+    assert calls[1]["source_address"] == "0.0.0.0"
+    assert calls[1]["outtmpl"].startswith(tempfile.gettempdir())
+    assert not Path(calls[0]["outtmpl"].replace("%(ext)s", "part")).exists()
+    assert "extractor_args" not in bot_module.YTDL_OPTIONS
+
+    bot_module.remove_local_file(path)
+    assert not Path(path).exists()
+    assert not Path(os.path.dirname(path)).exists()
+
+
+def test_download_track_sync_gives_up_after_one_drm_retry(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        raise bot_module.yt_dlp.utils.DownloadError(
+            "ERROR: [youtube] dQw4w9WgXcQ: This video is DRM protected"
+        )
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp,
+        "YoutubeDL",
+        _make_fake_youtube_dl(calls, behavior),
+    )
 
     bot = bot_module.MusicBot()
     assert bot._download_track_sync(make_track()) is None
+
+    assert len(calls) == 2
+    assert "extractor_args" not in calls[0]
+    assert calls[1]["extractor_args"] == {
+        "youtube": {"player_client": ["android"]}
+    }
+    assert not os.path.exists(os.path.dirname(calls[0]["outtmpl"]))
+
+
+def test_download_track_sync_returns_none_on_error(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        raise bot_module.yt_dlp.utils.DownloadError("boom")
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp,
+        "YoutubeDL",
+        _make_fake_youtube_dl(calls, behavior),
+    )
+
+    bot = bot_module.MusicBot()
+    assert bot._download_track_sync(make_track()) is None
+    # DRM이 아닌 오류는 재시도하지 않는다
+    assert len(calls) == 1

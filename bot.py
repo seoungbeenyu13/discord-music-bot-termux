@@ -55,17 +55,19 @@ YTDL_OPTIONS = {
     "skip_download": True,
     # IPv6/IPv4 불일치로 googlevideo가 403을 내는 경우를 막기 위해 IPv4로 고정
     "source_address": "0.0.0.0",
-    # yt-dlp 기본값(JS 런타임이 없으면 VISIONOS 단독)은 ffmpeg에서 403이 잦아
-    # 쿠키를 지원하는 클라이언트를 포함해 여러 클라이언트를 함께 시도한다.
-    # (쿠키 파일이 지정되면 yt-dlp가 쿠키 미지원 클라이언트는 자동으로 건너뛴다)
-    "extractor_args": {
-        "youtube": {
-            "player_client": ["web_safari", "tv_simply", "tv", "android"],
-        }
-    },
+    # player_client는 강제하지 않고 yt-dlp가 기본 클라이언트를 자동 선택하게 둔다.
+    # tv/tv_simply 계열을 직접 지정하면 YouTube가 "This video is DRM protected"를
+    # 돌려주는 경우가 있었기 때문이다.
 }
 if COOKIES_FILE:
     YTDL_OPTIONS["cookiefile"] = os.path.expanduser(COOKIES_FILE)
+
+# 기본 클라이언트가 그래도 DRM 오류를 내면 tv 계열을 피해 android 클라이언트로 1회 재시도한다.
+YTDL_DRM_FALLBACK_EXTRACTOR_ARGS = {
+    "youtube": {
+        "player_client": ["android"],
+    }
+}
 
 # 끊김 방지 FFmpeg 옵션 (스트리밍 재생용)
 FFMPEG_BEFORE_OPTIONS = (
@@ -191,6 +193,42 @@ def build_ffmpeg_before_options(
     if header_options:
         return f"{FFMPEG_BEFORE_OPTIONS} {header_options}"
     return FFMPEG_BEFORE_OPTIONS
+
+
+def is_drm_download_error(exc: Exception) -> bool:
+    """yt-dlp 예외 메시지에 DRM 관련 문구가 있는지 대소문자 구분 없이 확인한다."""
+    return "drm" in str(exc).lower()
+
+
+def build_drm_fallback_ytdl_options(base_options: Optional[dict] = None) -> dict:
+    """YTDL_OPTIONS(또는 지정한 옵션)에 DRM 폴백용 extractor_args를 얹은 복사본을 만든다."""
+    source = YTDL_OPTIONS if base_options is None else base_options
+    options = copy.deepcopy(source)
+    options["extractor_args"] = copy.deepcopy(YTDL_DRM_FALLBACK_EXTRACTOR_ARGS)
+    return options
+
+
+def run_with_drm_fallback(
+    attempt,
+    base_options: Optional[dict] = None,
+    *,
+    before_retry=None,
+):
+    """attempt(options)를 실행하고, DRM DownloadError면 android 클라이언트로 1회만 재시도한다.
+
+    attempt()는 받은 옵션으로 실제 yt-dlp 호출을 수행하는 함수다.
+    재시도 전에 before_retry가 있으면 호출해 이전 시도의 임시 파일을 정리할 수 있다.
+    """
+    base = copy.deepcopy(YTDL_OPTIONS if base_options is None else base_options)
+    try:
+        return attempt(base)
+    except yt_dlp.utils.DownloadError as exc:
+        if not is_drm_download_error(exc):
+            raise
+        logger.warning("YouTube DRM 오류 감지 — android 클라이언트로 1회 재시도: %s", exc)
+        if before_retry is not None:
+            before_retry()
+        return attempt(build_drm_fallback_ytdl_options(base))
 
 
 def remove_local_file(path: Optional[str]) -> None:
@@ -381,8 +419,11 @@ class MusicBot(commands.Bot):
 
     # ----- 유튜브 검색/추출 -----
     def _extract_info_sync(self, target: str):
-        with yt_dlp.YoutubeDL(dict(YTDL_OPTIONS)) as ydl:
-            return ydl.extract_info(target, download=False)
+        def attempt(options: dict):
+            with yt_dlp.YoutubeDL(options) as ydl:
+                return ydl.extract_info(target, download=False)
+
+        return run_with_drm_fallback(attempt)
 
     async def extract_tracks(self, query: str, requester: discord.abc.User) -> List[Track]:
         query = (query or "").strip()
@@ -535,18 +576,17 @@ class MusicBot(commands.Bot):
         """yt-dlp로 오디오를 임시 폴더에 내려받아 파일 경로를 돌려준다."""
         tmp_dir = tempfile.mkdtemp(prefix=TEMP_AUDIO_PREFIX, dir=tempfile.gettempdir())
         outtmpl = os.path.join(tmp_dir, "audio.%(ext)s")
-        options = dict(YTDL_OPTIONS)
-        options.pop("skip_download", None)
-        if "extractor_args" in options:
-            options["extractor_args"] = copy.deepcopy(options["extractor_args"])
-        options.update(
+        base_options = copy.deepcopy(YTDL_OPTIONS)
+        base_options.pop("skip_download", None)
+        base_options.update(
             {
                 "format": "bestaudio/best",
                 "outtmpl": outtmpl,
                 "noprogress": True,
             }
         )
-        try:
+
+        def attempt(options: dict) -> Optional[str]:
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(track.webpage_url, download=True)
                 path = None
@@ -567,6 +607,23 @@ class MusicBot(commands.Bot):
                 candidate = os.path.join(tmp_dir, name)
                 if os.path.isfile(candidate):
                     return candidate
+            return None
+
+        def clear_tmp_files() -> None:
+            for name in os.listdir(tmp_dir):
+                candidate = os.path.join(tmp_dir, name)
+                if os.path.isfile(candidate):
+                    try:
+                        os.remove(candidate)
+                    except OSError:
+                        pass
+
+        try:
+            path = run_with_drm_fallback(
+                attempt, base_options, before_retry=clear_tmp_files
+            )
+            if path:
+                return path
             shutil.rmtree(tmp_dir, ignore_errors=True)
             logger.warning("로컬 폴백 다운로드 결과 파일이 없어요: %s", track.title)
             return None
@@ -610,6 +667,8 @@ class MusicBot(commands.Bot):
             return "지원하지 않는 링크예요. 유튜브 URL이나 검색어를 넣어 주세요."
         if "timed out" in low or "timeout" in low:
             return "유튜브 응답이 너무 늦어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
+        if "drm" in low:
+            return "DRM으로 보호된 영상이라 재생할 수 없어요."
         first_line = msg.replace("ERROR:", "").strip().splitlines()[0] if msg.strip() else ""
         return f"유튜브 정보를 가져오지 못했어요: {first_line[:150]}"
 
