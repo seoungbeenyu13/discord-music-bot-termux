@@ -8,9 +8,11 @@ Java/Lavalink 없이 한 대의 안드로이드 폰에서 RAM과 배터리를 �
 import asyncio
 import copy
 import enum
+import json
 import logging
 import os
 import random
+import re
 import shlex
 import shutil
 import sys
@@ -19,8 +21,9 @@ import time
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Deque, Dict, Iterable, List, Optional, Set
+from typing import Deque, Dict, Iterable, List, Optional, Set, Tuple
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -438,6 +441,609 @@ def remove_local_file(path: Optional[str]) -> None:
 
 class MusicError(Exception):
     """사용자에게 그대로 보여 줄 수 있는 오류."""
+
+
+# ---------------------------------------------------------------------------
+# OP.GG 롤 전적 조회
+# ---------------------------------------------------------------------------
+OPGG_REGION = "kr"
+OPGG_DEFAULT_TAG = "KR1"
+OPGG_TIMEOUT_SECONDS = 10.0
+OPGG_MAX_CHAMPIONS = 3
+OPGG_MAX_RECENT_GAMES = 5
+OPGG_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+OPGG_HEADERS = {
+    "User-Agent": OPGG_USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+OPGG_NOT_FOUND_MESSAGE = "존재하지 않는 소환사예요. 닉네임#태그를 확인해 주세요."
+OPGG_PARSE_ERROR_MESSAGE = (
+    "OP.GG 페이지에서 전적 정보를 찾지 못했어요. 잠시 후 다시 시도해 주세요."
+)
+OPGG_TIER_NAMES = {
+    "iron": "아이언",
+    "bronze": "브론즈",
+    "silver": "실버",
+    "gold": "골드",
+    "platinum": "플래티넘",
+    "emerald": "에메랄드",
+    "diamond": "다이아몬드",
+    "master": "마스터",
+    "grandmaster": "그랜드마스터",
+    "challenger": "챌린저",
+    "unranked": "언랭크",
+}
+OPGG_APEX_TIERS = {"master", "grandmaster", "challenger"}
+OPGG_RESULT_LABELS = {
+    "WIN": "🟢 승리",
+    "LOSE": "🔴 패배",
+    "REMAKE": "⚪ 무효",
+}
+
+OPGG_FLIGHT_CHUNK_RE = re.compile(
+    r'self\.__next_f\.push\(\[1,\s*("(?:[^"\\]|\\.)*")\s*\]\)'
+)
+OPGG_PROFILE_ICON_RE = re.compile(
+    r'https?://[^"\\\s]+/profile_icons/profileIcon\d+\.[A-Za-z0-9]+'
+)
+OPGG_SUMMONER_OBJ_RE = re.compile(r'"summoner":(\{[^{}]*\})')
+
+
+class OpggError(Exception):
+    """사용자에게 그대로 보여 줄 수 있는 OP.GG 조회 오류."""
+
+    def __init__(self, message: str, *, not_found: bool = False) -> None:
+        super().__init__(message)
+        self.not_found = not_found
+
+
+@dataclass
+class SummonerQuery:
+    name: str
+    tag: str
+
+    @property
+    def display(self) -> str:
+        return f"{self.name}#{self.tag}"
+
+
+@dataclass
+class RankInfo:
+    tier: str = ""          # 예: "Diamond 1" (빈 값이면 언랭크)
+    lp: int = 0
+    wins: int = 0
+    losses: int = 0
+    win_rate: float = 0.0
+
+    @property
+    def is_unranked(self) -> bool:
+        text = (self.tier or "").strip().lower()
+        return not text or text in ("unranked", "언랭크")
+
+
+@dataclass
+class ChampionStat:
+    name: str
+    games: int = 0
+    wins: int = 0
+    losses: int = 0
+    win_rate: float = 0.0
+    kda: Optional[float] = None
+
+
+@dataclass
+class RecentGame:
+    result: str = ""
+    champion: str = ""
+    kills: int = 0
+    deaths: int = 0
+    assists: int = 0
+    kda_text: str = ""
+    queue_name: str = ""
+    position: str = ""
+
+
+@dataclass
+class SummonerProfile:
+    name: str
+    tag: str
+    level: Optional[int] = None
+    profile_icon_url: Optional[str] = None
+    solo_rank: Optional[RankInfo] = None
+    flex_rank: Optional[RankInfo] = None
+    champions: List[ChampionStat] = field(default_factory=list)
+    recent_games: List[RecentGame] = field(default_factory=list)
+    url: str = ""
+
+
+def parse_summoner_query(raw: str) -> SummonerQuery:
+    """'닉네임#태그' 입력을 닉네임/태그로 나눈다. 태그를 빼면 KR1로 본다."""
+    text = (raw or "").strip().replace("＃", "#")
+    if not text:
+        raise ValueError("소환사 닉네임을 입력해 주세요.")
+    if "#" in text:
+        name, _, tag = text.rpartition("#")
+        name = name.strip()
+        tag = tag.strip()
+    else:
+        name, tag = text, ""
+    if not name:
+        raise ValueError("소환사 닉네임을 입력해 주세요.")
+    if not tag:
+        tag = OPGG_DEFAULT_TAG
+    return SummonerQuery(name=name, tag=tag)
+
+
+def build_opgg_url(name: str, tag: str) -> str:
+    return (
+        f"https://op.gg/summoners/{OPGG_REGION}/"
+        f"{urllib.parse.quote(name)}-{urllib.parse.quote(tag)}"
+    )
+
+
+def build_opgg_ai_url(name: str, tag: str) -> str:
+    return (
+        f"https://op.gg/lol/summoners/{OPGG_REGION}/"
+        f"{urllib.parse.quote(name)}-{urllib.parse.quote(tag)}/ai.json"
+    )
+
+
+def extract_opgg_flight(html_text: str) -> str:
+    """OP.GG 페이지(Next.js App Router)의 self.__next_f.push RSC 페이로드를 합친다."""
+    chunks: List[str] = []
+    for match in OPGG_FLIGHT_CHUNK_RE.finditer(html_text or ""):
+        try:
+            chunk = json.loads(match.group(1))
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(chunk, str):
+            chunks.append(chunk)
+    return "".join(chunks)
+
+
+def _coerce_int(value, default: Optional[int] = None) -> Optional[int]:
+    try:
+        return int(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _extract_summoner_identity(flight: str) -> Tuple[Optional[str], Optional[str]]:
+    match = OPGG_SUMMONER_OBJ_RE.search(flight or "")
+    if not match:
+        return None, None
+    try:
+        data = json.loads(match.group(1))
+    except (json.JSONDecodeError, ValueError):
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    name = str(data.get("summonerName") or data.get("gameName") or "").strip()
+    tag = str(data.get("tagline") or "").strip()
+    return (name or None), (tag or None)
+
+
+def _extract_profile_icon_and_level(flight: str) -> Tuple[Optional[str], Optional[int]]:
+    match = OPGG_PROFILE_ICON_RE.search(flight or "")
+    if not match:
+        return None, None
+    icon_url = match.group(0)
+    window = flight[match.end(): match.end() + 1200]
+    level_match = re.search(r'"children":(\d+)\}\]', window)
+    level = int(level_match.group(1)) if level_match else None
+    return icon_url, level
+
+
+def _slice_rank_section(
+    flight: str, label: str, next_labels: Iterable[str], max_len: int = 15000
+) -> Optional[str]:
+    marker = f'"children":"{label}"'
+    idx = flight.find(marker)
+    if idx == -1:
+        return None
+    end = len(flight)
+    for next_label in next_labels:
+        next_idx = flight.find(f'"children":"{next_label}"', idx + len(marker))
+        if next_idx != -1:
+            end = min(end, next_idx)
+    return flight[idx: min(end, idx + max_len)]
+
+
+def _parse_rank_section(section: Optional[str]) -> Optional[RankInfo]:
+    if not section:
+        return None
+    tier_match = re.search(r'"className":"text-xl","children":"([^"]+)"', section)
+    if not tier_match:
+        if '"children":"Unranked"' in section:
+            return RankInfo(tier="")
+        return None
+    tier = tier_match.group(1).strip()
+    lp_match = re.search(r'"children":\["([\d,]+)"," LP"\]', section)
+    wl_match = re.search(r'"children":\[(\d+),"W"," ",(\d+),"L"\]', section)
+    wr_match = re.search(r'"children":\["Win rate"," ",(\d+(?:\.\d+)?),"%"\]', section)
+    return RankInfo(
+        tier=tier,
+        lp=_coerce_int(lp_match.group(1), 0) if lp_match else 0,
+        wins=int(wl_match.group(1)) if wl_match else 0,
+        losses=int(wl_match.group(2)) if wl_match else 0,
+        win_rate=float(wr_match.group(1)) if wr_match else 0.0,
+    )
+
+
+def _parse_champion_stats(flight: str) -> List[ChampionStat]:
+    marker = '"initialChampionStats":'
+    idx = (flight or "").find(marker)
+    if idx == -1:
+        return []
+    try:
+        data, _ = json.JSONDecoder().raw_decode(flight, idx + len(marker))
+    except (json.JSONDecodeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+
+    stats: List[ChampionStat] = []
+    for item in data:
+        if not isinstance(item, dict) or item.get("is_all_champions"):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name or name.isdigit():
+            continue
+        wins = _coerce_int(item.get("win"), 0) or 0
+        losses = _coerce_int(item.get("lose"), 0) or 0
+        games = _coerce_int(item.get("play"), 0) or 0
+        if games <= 0:
+            games = wins + losses
+        if games <= 0:
+            continue
+        raw_rate = item.get("win_rate")
+        try:
+            win_rate = float(raw_rate)
+        except (TypeError, ValueError):
+            win_rate = wins / games * 100
+        kda: Optional[float] = None
+        kda_obj = item.get("kda")
+        if isinstance(kda_obj, dict):
+            try:
+                kda = float(kda_obj.get("kda"))
+            except (TypeError, ValueError):
+                kda = None
+        stats.append(
+            ChampionStat(
+                name=name,
+                games=games,
+                wins=wins,
+                losses=losses,
+                win_rate=win_rate,
+                kda=kda,
+            )
+        )
+    stats.sort(key=lambda champ: (champ.games, champ.win_rate), reverse=True)
+    return stats
+
+
+def _parse_ai_identity(
+    ai_data: dict,
+) -> Tuple[Optional[str], Optional[str], Optional[int], Optional[str]]:
+    identity = ai_data.get("identity")
+    if not isinstance(identity, dict):
+        return None, None, None, None
+    name = str(identity.get("gameName") or "").strip() or None
+    tag = str(identity.get("tagline") or "").strip() or None
+    level = _coerce_int(identity.get("level"))
+    icon = identity.get("profileImageUrl") or None
+    return name, tag, level, (str(icon) if icon else None)
+
+
+def _parse_ai_ranks(ai_data: dict) -> Tuple[Optional[RankInfo], Optional[RankInfo]]:
+    rank_data = ai_data.get("rank")
+    entries = rank_data.get("entries") if isinstance(rank_data, dict) else None
+    solo: Optional[RankInfo] = None
+    flex: Optional[RankInfo] = None
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        queue_type = str(entry.get("queueType") or "").upper()
+        raw_tier = str(entry.get("tier") or "").strip()
+        if not raw_tier:
+            continue
+        tier = " ".join(
+            part.capitalize() if part.isalpha() else part for part in raw_tier.split()
+        )
+        try:
+            win_rate = float(entry.get("winRate") or 0)
+        except (TypeError, ValueError):
+            win_rate = 0.0
+        rank = RankInfo(
+            tier=tier,
+            lp=_coerce_int(entry.get("lp"), 0) or 0,
+            wins=_coerce_int(entry.get("wins"), 0) or 0,
+            losses=_coerce_int(entry.get("losses"), 0) or 0,
+            win_rate=win_rate,
+        )
+        if "SOLO" in queue_type and solo is None:
+            solo = rank
+        elif "FLEX" in queue_type and flex is None:
+            flex = rank
+    return solo, flex
+
+
+def _parse_ai_recent_champions(ai_data: dict) -> List[ChampionStat]:
+    items = ai_data.get("recentChampions")
+    if not isinstance(items, list):
+        return []
+    stats: List[ChampionStat] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name or name.isdigit():
+            continue
+        wins = _coerce_int(item.get("wins"), 0) or 0
+        losses = _coerce_int(item.get("losses"), 0) or 0
+        games = wins + losses
+        if games <= 0:
+            continue
+        try:
+            win_rate = float(item.get("winRate"))
+        except (TypeError, ValueError):
+            win_rate = wins / games * 100
+        stats.append(
+            ChampionStat(
+                name=name,
+                games=games,
+                wins=wins,
+                losses=losses,
+                win_rate=win_rate,
+            )
+        )
+    stats.sort(key=lambda champ: (champ.games, champ.win_rate), reverse=True)
+    return stats
+
+
+def _parse_ai_recent_games(ai_data: dict) -> List[RecentGame]:
+    items = ai_data.get("recentGames")
+    if not isinstance(items, list):
+        return []
+    games: List[RecentGame] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        champion = str(item.get("champion") or "").strip()
+        if not champion:
+            continue
+        kills = _coerce_int(item.get("kills"), 0) or 0
+        deaths = _coerce_int(item.get("deaths"), 0) or 0
+        assists = _coerce_int(item.get("assists"), 0) or 0
+        kda_text = str(item.get("kda") or "").strip()
+        if not kda_text:
+            kda_text = f"{(kills + assists) / max(deaths, 1):.2f}:1"
+        games.append(
+            RecentGame(
+                result=str(item.get("result") or "").upper(),
+                champion=champion,
+                kills=kills,
+                deaths=deaths,
+                assists=assists,
+                kda_text=kda_text,
+                queue_name=str(item.get("queueName") or "").strip(),
+                position=str(item.get("position") or "").strip(),
+            )
+        )
+        if len(games) >= OPGG_MAX_RECENT_GAMES:
+            break
+    return games
+
+
+def parse_opgg_page(
+    html_text: str,
+    query: Optional[SummonerQuery] = None,
+    ai_data: Optional[dict] = None,
+) -> SummonerProfile:
+    """OP.GG 소환사 페이지 HTML(+선택적 ai.json)에서 전적 정보를 뽑는다."""
+    flight = extract_opgg_flight(html_text)
+    name, tag = _extract_summoner_identity(flight)
+    icon, level = _extract_profile_icon_and_level(flight)
+    solo = _parse_rank_section(
+        _slice_rank_section(flight, "Ranked Solo/Duo", ("Ranked Flex", "Ranked 5s"))
+    )
+    flex = _parse_rank_section(
+        _slice_rank_section(
+            flight,
+            "Ranked Flex",
+            ("Ranked 5s", "Activity time overview", "S2026 play style", "Performance"),
+        )
+    )
+    champions = _parse_champion_stats(flight)
+    recent_games: List[RecentGame] = []
+
+    if isinstance(ai_data, dict):
+        ai_name, ai_tag, ai_level, ai_icon = _parse_ai_identity(ai_data)
+        name = name or ai_name
+        tag = tag or ai_tag
+        if level is None:
+            level = ai_level
+        icon = icon or ai_icon
+        ai_solo, ai_flex = _parse_ai_ranks(ai_data)
+        if solo is None:
+            solo = ai_solo
+        if flex is None:
+            flex = ai_flex
+        if not champions:
+            champions = _parse_ai_recent_champions(ai_data)
+        recent_games = _parse_ai_recent_games(ai_data)
+
+    if query is not None:
+        name = name or query.name
+        tag = tag or query.tag
+    name = name or ""
+    tag = tag or OPGG_DEFAULT_TAG
+    return SummonerProfile(
+        name=name,
+        tag=tag,
+        level=level,
+        profile_icon_url=icon,
+        solo_rank=solo,
+        flex_rank=flex,
+        champions=champions[:OPGG_MAX_CHAMPIONS],
+        recent_games=recent_games[:OPGG_MAX_RECENT_GAMES],
+        url=build_opgg_url(name, tag),
+    )
+
+
+def _flight_looks_like_summoner(flight: str) -> bool:
+    return (
+        '"summoner":' in flight
+        or '"children":"Ranked Solo/Duo"' in flight
+        or '"initialChampionStats":' in flight
+    )
+
+
+async def _fetch_opgg_text(session: aiohttp.ClientSession, url: str) -> Tuple[int, str]:
+    async with session.get(url) as resp:
+        text = await resp.text(errors="replace")
+        return resp.status, text
+
+
+async def _fetch_opgg_ai_text(session: aiohttp.ClientSession, url: str) -> Tuple[int, str]:
+    try:
+        return await _fetch_opgg_text(session, url)
+    except Exception as exc:  # ai.json은 보조 소스라 실패해도 HTML만으로 계속 진행
+        logger.debug("OP.GG ai.json 요청 실패(무시): %s", exc)
+        return 0, ""
+
+
+async def fetch_opgg_summoner(
+    query: SummonerQuery, *, timeout: float = OPGG_TIMEOUT_SECONDS
+) -> SummonerProfile:
+    page_url = build_opgg_url(query.name, query.tag)
+    ai_url = build_opgg_ai_url(query.name, query.tag)
+    timeout_cfg = aiohttp.ClientTimeout(total=timeout)
+    try:
+        async with aiohttp.ClientSession(headers=OPGG_HEADERS, timeout=timeout_cfg) as session:
+            (page_status, page_text), (ai_status, ai_text) = await asyncio.gather(
+                _fetch_opgg_text(session, page_url),
+                _fetch_opgg_ai_text(session, ai_url),
+            )
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        raise OpggError(
+            "OP.GG 응답이 너무 늦어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
+        ) from exc
+    except aiohttp.ClientError as exc:
+        logger.warning("OP.GG 요청 실패: %s", exc)
+        raise OpggError(
+            "OP.GG에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
+        ) from exc
+    except Exception as exc:
+        logger.warning("OP.GG 요청 중 오류: %s", exc)
+        raise OpggError(
+            "OP.GG 전적을 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
+        ) from exc
+
+    if page_status == 404:
+        raise OpggError(OPGG_NOT_FOUND_MESSAGE, not_found=True)
+    if page_status != 200:
+        raise OpggError(
+            f"OP.GG에서 정보를 가져오지 못했어요 (HTTP {page_status}). "
+            "잠시 후 다시 시도해 주세요."
+        )
+
+    ai_data: Optional[dict] = None
+    if ai_status == 200 and ai_text:
+        try:
+            parsed_ai = json.loads(ai_text)
+        except (json.JSONDecodeError, ValueError):
+            parsed_ai = None
+        if isinstance(parsed_ai, dict) and parsed_ai.get("error") is None:
+            ai_data = parsed_ai
+
+    flight = extract_opgg_flight(page_text)
+    if not _flight_looks_like_summoner(flight):
+        if "Not found" in page_text or "Couldn't find" in page_text:
+            raise OpggError(OPGG_NOT_FOUND_MESSAGE, not_found=True)
+        raise OpggError(OPGG_PARSE_ERROR_MESSAGE)
+
+    profile = parse_opgg_page(page_text, query=query, ai_data=ai_data)
+    if not profile.name:
+        profile.name = query.name
+    if not profile.tag:
+        profile.tag = query.tag
+    if not profile.url:
+        profile.url = page_url
+    return profile
+
+
+def format_tier_name(tier: str) -> str:
+    """OP.GG 티어 문자열(예: 'Diamond 1')을 한국어 표시로 바꾼다."""
+    text = (tier or "").strip()
+    if not text:
+        return "언랭크"
+    parts = text.split()
+    key = parts[0].lower()
+    korean = OPGG_TIER_NAMES.get(key, parts[0])
+    if key in OPGG_APEX_TIERS:
+        return korean
+    if len(parts) > 1:
+        return f"{korean} {parts[1]}"
+    return korean
+
+
+def format_win_rate(value: float) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "0"
+    if abs(number - round(number)) < 0.05:
+        return str(int(round(number)))
+    return f"{number:.1f}"
+
+
+def format_rank_value(rank: Optional[RankInfo]) -> str:
+    if rank is None or rank.is_unranked:
+        return "언랭크"
+    tier = format_tier_name(rank.tier)
+    return (
+        f"**{tier}** · {rank.lp:,} LP\n"
+        f"{rank.wins}승 {rank.losses}패 · 승률 {format_win_rate(rank.win_rate)}%"
+    )
+
+
+def format_champion_line(champ: ChampionStat) -> str:
+    name = safe_plain_text(champ.name, 30)
+    parts = [
+        f"**{name}**",
+        f"{champ.games}판",
+        f"승률 {format_win_rate(champ.win_rate)}%",
+    ]
+    if champ.kda is not None:
+        parts.append(f"KDA {champ.kda:.2f}")
+    return " · ".join(parts)
+
+
+def format_recent_game_line(game: RecentGame) -> str:
+    label = OPGG_RESULT_LABELS.get(
+        (game.result or "").upper(), f"⚪ {game.result or '결과 없음'}"
+    )
+    champion = safe_plain_text(game.champion, 30)
+    position = f" ({safe_plain_text(game.position, 12)})" if game.position else ""
+    kda_text = game.kda_text or (
+        f"{(game.kills + game.assists) / max(game.deaths, 1):.2f}:1"
+    )
+    line = (
+        f"{label} · **{champion}**{position} · "
+        f"{game.kills}/{game.deaths}/{game.assists} · KDA {kda_text}"
+    )
+    if game.queue_name and "Solo" not in game.queue_name:
+        line += f" · {safe_plain_text(game.queue_name, 30)}"
+    return line
+
+
+def _clip_embed_value(text: str, limit: int = 1024) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 class RepeatMode(enum.Enum):
@@ -1956,6 +2562,89 @@ class MusicBot(commands.Bot):
         await self.refresh_player_message(state)
         await safe_send(ctx, f"🔀 대기열 {len(items)}곡의 순서를 섞었어요!")
 
+    # ----- OP.GG 전적 -----
+    def build_record_embed(self, profile: SummonerProfile) -> discord.Embed:
+        display_name = safe_plain_text(profile.name, 40)
+        display_tag = safe_plain_text(profile.tag, 20)
+        embed = discord.Embed(
+            title=f"🎮 {display_name}#{display_tag} 전적",
+            url=profile.url or None,
+            color=COLOR_PLAYING,
+        )
+        if profile.level is not None:
+            embed.description = f"**Lv. {profile.level}**"
+        else:
+            embed.description = "**Lv. 정보 없음**"
+        if profile.profile_icon_url:
+            embed.set_thumbnail(url=profile.profile_icon_url)
+
+        embed.add_field(
+            name="🏆 솔로/듀오",
+            value=_clip_embed_value(format_rank_value(profile.solo_rank)),
+            inline=True,
+        )
+        embed.add_field(
+            name="👥 자유랭크",
+            value=_clip_embed_value(format_rank_value(profile.flex_rank)),
+            inline=True,
+        )
+
+        if profile.champions:
+            champ_lines = [
+                f"{idx}. {format_champion_line(champ)}"
+                for idx, champ in enumerate(
+                    profile.champions[:OPGG_MAX_CHAMPIONS], start=1
+                )
+            ]
+            champ_value = "\n".join(champ_lines)
+        else:
+            champ_value = "챔피언 기록이 없어요."
+        embed.add_field(
+            name="🔥 모스트 챔피언",
+            value=_clip_embed_value(champ_value),
+            inline=False,
+        )
+
+        if profile.recent_games:
+            game_lines = [
+                format_recent_game_line(game)
+                for game in profile.recent_games[:OPGG_MAX_RECENT_GAMES]
+            ]
+            recent_value = "\n".join(game_lines)
+        else:
+            recent_value = "최근 게임 기록이 없어요."
+        embed.add_field(
+            name="🕹️ 최근 게임",
+            value=_clip_embed_value(recent_value),
+            inline=False,
+        )
+        return embed
+
+    async def handle_record(self, ctx: commands.Context, raw_query: str) -> None:
+        try:
+            query = parse_summoner_query(raw_query)
+        except ValueError:
+            await safe_send(
+                ctx,
+                f"❌ 소환사 닉네임을 입력해 주세요. 예: `{BOT_PREFIX}전적 Hide on bush#KR1`",
+            )
+            return
+
+        await safe_defer(ctx)
+        try:
+            profile = await fetch_opgg_summoner(query)
+        except OpggError as exc:
+            await safe_send(ctx, f"❌ {exc}")
+            return
+        except Exception:
+            logger.exception("OP.GG 전적 조회 중 예외")
+            await safe_send(
+                ctx, "❌ 전적을 불러오는 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
+            )
+            return
+
+        await safe_send(ctx, embed=self.build_record_embed(profile))
+
     # ----- 오류 처리 -----
     async def on_command_error(self, ctx: commands.Context, error: Exception) -> None:
         if isinstance(error, commands.CommandNotFound):
@@ -2253,6 +2942,16 @@ async def leave_command(ctx: commands.Context) -> None:
 
 
 @bot.hybrid_command(
+    name="전적",
+    aliases=["lol", "롤", "opgg"],
+    description="OP.GG에서 리그 오브 레전드 소환사의 전적을 조회합니다.",
+)
+@app_commands.describe(query="소환사 닉네임#태그 (예: Hide on bush#KR1 · 태그 생략 시 KR1)")
+async def record_command(ctx: commands.Context, *, query: str) -> None:
+    await bot.handle_record(ctx, query)
+
+
+@bot.hybrid_command(
     name="도움말",
     aliases=["help", "h", "명령어"],
     description="사용할 수 있는 명령어를 보여줍니다.",
@@ -2279,6 +2978,11 @@ async def help_command(ctx: commands.Context) -> None:
     )
     embed.add_field(name=f"{BOT_PREFIX}볼륨 [0~100]", value="볼륨 조절 (빼면 현재 볼륨 확인)", inline=True)
     embed.add_field(name=f"{BOT_PREFIX}셔플", value="대기열 순서 섞기", inline=True)
+    embed.add_field(
+        name=f"{BOT_PREFIX}전적 <닉네임#태그>",
+        value="OP.GG 롤 전적 조회 (태그 생략 시 KR1 · 별칭: lol, 롤, opgg)",
+        inline=True,
+    )
     embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
     await safe_send(ctx, embed=embed, ephemeral=True)
 

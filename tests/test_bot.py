@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import shlex
@@ -9,6 +10,7 @@ import time
 import types
 from pathlib import Path
 
+import aiohttp
 import discord
 import pytest
 
@@ -2337,3 +2339,865 @@ def test_readme_and_env_example_document_question_mark_prefix():
     assert "# BOT_PREFIX=?" in env_example
     assert "# PREFIX=?" not in env_example
     assert "# PREFIX=!" not in env_example
+
+
+# ---------------------------------------------------------------------------
+# 6) OP.GG 롤 전적 조회 (?전적)
+# ---------------------------------------------------------------------------
+def _opgg_push_html(*segments: str) -> str:
+    """OP.GG(Next.js)처럼 self.__next_f.push([1, "..."]) 스크립트를 가진 HTML을 만든다."""
+    pushes = []
+    for segment in segments:
+        encoded = json.dumps(segment, ensure_ascii=False)
+        pushes.append(f"<script>self.__next_f.push([1,{encoded}])</script>")
+    return (
+        "<!DOCTYPE html><html><head><title>Hide on bush#KR1</title></head>"
+        "<body>" + "".join(pushes) + "</body></html>"
+    )
+
+
+def _opgg_header_flight(
+    name: str = "Hide on bush",
+    tag: str = "KR1",
+    level: int = 946,
+    icon: str = (
+        "https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon6.jpg"
+    ),
+) -> str:
+    return (
+        '6a:["$","div",null,{"id":"content-header","children":[['
+        '["$","$L76",null,{"src":"' + icon + '","width":100,"height":100,"alt":"'
+        + name + "#" + tag + '"}],'
+        '["$","div",null,{"className":"mt-[-11px] text-center","children":["$","span",null,'
+        '{"className":"inline-flex h-5 rounded-[10px] bg-[var(--color-gray-900)] px-2 '
+        'text-[12px] leading-5 text-white","children":'
+        + str(level) + "}]}],false,false]}],"
+        '"summoner":{"region":"kr","summonerName":"' + name + '","gameName":"' + name
+        + '","tagline":"' + tag + '"}]]}\n'
+    )
+
+
+def _opgg_rank_section_flight(
+    label: str,
+    tier: str = "",
+    lp: int = 0,
+    wins: int = 0,
+    losses: int = 0,
+    win_rate: float = 0,
+) -> str:
+    if not tier:
+        return (
+            '7b:["$","section",null,{"children":['
+            '["$","span",null,{"children":"' + label + '"}],'
+            '["$","strong",null,{"className":"text-sm text-gray-300","children":"Unranked"}'
+            ']]}\n'
+        )
+    return (
+        '82:["$","section",null,{"children":['
+        '["$","span",null,{"children":"' + label + '"}],'
+        '["$","strong",null,{"className":"text-xl","children":"' + tier + '"}],'
+        '["$","span",null,{"children":["' + str(lp) + '"," LP"]}],'
+        '["$","span",null,{"children":[' + str(wins) + ',"W"," ",' + str(losses) + ',"L"]}],'
+        '["$","span",null,{"children":["Win rate"," ",' + str(win_rate) + ',"%"]}'
+        ']]}\n'
+    )
+
+
+def _opgg_champions_flight() -> str:
+    data = [
+        {
+            "is_all_champions": True,
+            "name": "1",
+            "play": 819,
+            "win": 449,
+            "lose": 370,
+            "win_rate": 55,
+            "kda": {"kda": 2.8},
+        },
+        {
+            "is_all_champions": False,
+            "name": "Yone",
+            "key": "yone",
+            "play": 63,
+            "win": 31,
+            "lose": 32,
+            "win_rate": 49,
+            "kda": {"kda": 2.43},
+        },
+        {
+            "is_all_champions": False,
+            "name": "Aurora",
+            "key": "aurora",
+            "play": 56,
+            "win": 33,
+            "lose": 23,
+            "win_rate": 59,
+            "kda": {"kda": 3.16},
+        },
+        {
+            "is_all_champions": False,
+            "name": "Ryze",
+            "key": "ryze",
+            "play": 52,
+            "win": 31,
+            "lose": 21,
+            "win_rate": 60,
+            "kda": {"kda": 2.99},
+        },
+        {
+            "is_all_champions": False,
+            "name": "Anivia",
+            "key": "anivia",
+            "play": 45,
+            "win": 30,
+            "lose": 15,
+            "win_rate": 67,
+            "kda": {"kda": 4.09},
+        },
+    ]
+    return '87:[["$","$Lc9","key",{"initialChampionStats":' + json.dumps(data) + "}]]\n"
+
+
+def _mock_opgg_profile_html() -> str:
+    flight = (
+        _opgg_header_flight()
+        + _opgg_rank_section_flight(
+            "Ranked Solo/Duo", tier="Diamond 1", lp=75, wins=448, losses=371, win_rate=55
+        )
+        + _opgg_rank_section_flight("Ranked Flex")
+        + _opgg_rank_section_flight("Ranked 5s")
+        + _opgg_champions_flight()
+    )
+    # 실제 OP.GG처럼 여러 script 조각으로 나뉘어 전달되는 경우도 확인한다.
+    return _opgg_push_html(flight[:180], flight[180:420], flight[420:])
+
+
+def _mock_ai_data() -> dict:
+    return {
+        "identity": {
+            "gameName": "Chovy",
+            "tagline": "KR1",
+            "level": 195,
+            "profileImageUrl": (
+                "https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon4022.jpg"
+            ),
+        },
+        "rank": {
+            "entries": [
+                {
+                    "queueType": "SOLORANKED",
+                    "tier": "platinum 1",
+                    "lp": 65,
+                    "wins": 4,
+                    "losses": 4,
+                    "winRate": 50,
+                },
+                {
+                    "queueType": "FLEXRANKED",
+                    "tier": "gold 3",
+                    "lp": 52,
+                    "wins": 4,
+                    "losses": 3,
+                    "winRate": 57,
+                },
+            ]
+        },
+        "recentChampions": [
+            {"name": "Akali", "wins": 1, "losses": 0, "winRate": 100},
+            {"name": "Ryze", "wins": 0, "losses": 1, "winRate": 0},
+        ],
+        "recentGames": [
+            {
+                "result": "LOSE",
+                "champion": "Ryze",
+                "position": "MID",
+                "kills": 13,
+                "deaths": 12,
+                "assists": 11,
+                "kda": "2.00:1",
+                "queueName": "Ranked Solo/Duo",
+            },
+            {
+                "result": "WIN",
+                "champion": "Akali",
+                "position": "MID",
+                "kills": 8,
+                "deaths": 4,
+                "assists": 11,
+                "kda": "4.75:1",
+                "queueName": "Ranked Solo/Duo",
+            },
+            {
+                "result": "WIN",
+                "champion": "Yone",
+                "position": "TOP",
+                "kills": 3,
+                "deaths": 2,
+                "assists": 2,
+                "queueName": "Ranked Flex",
+            },
+            {
+                "result": "LOSE",
+                "champion": "Syndra",
+                "position": "MID",
+                "kills": 0,
+                "deaths": 0,
+                "assists": 0,
+                "kda": "0.00:1",
+                "queueName": "Ranked Solo/Duo",
+            },
+            {
+                "result": "REMAKE",
+                "champion": "Renekton",
+                "position": "TOP",
+                "kills": 1,
+                "deaths": 2,
+                "assists": 3,
+                "kda": "2.00:1",
+                "queueName": "Ranked Solo/Duo",
+            },
+            {
+                "result": "WIN",
+                "champion": "Orianna",
+                "position": "MID",
+                "kills": 5,
+                "deaths": 2,
+                "assists": 7,
+                "kda": "6.00:1",
+                "queueName": "Ranked Solo/Duo",
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "raw,expected_name,expected_tag",
+    [
+        ("Hide on bush#KR1", "Hide on bush", "KR1"),
+        ("Hide on bush", "Hide on bush", "KR1"),
+        ("  Hide on bush #KR2  ", "Hide on bush", "KR2"),
+        ("Hide on bush＃KR1", "Hide on bush", "KR1"),
+        ("Faker#KR 1", "Faker", "KR 1"),
+        ("페이커", "페이커", "KR1"),
+    ],
+)
+def test_parse_summoner_query_with_and_without_tag(raw, expected_name, expected_tag):
+    query = bot_module.parse_summoner_query(raw)
+
+    assert query.name == expected_name
+    assert query.tag == expected_tag
+    assert query.display == f"{expected_name}#{expected_tag}"
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "#KR1", "   #KR1"])
+def test_parse_summoner_query_rejects_empty_name(raw):
+    with pytest.raises(ValueError):
+        bot_module.parse_summoner_query(raw)
+
+
+def test_build_opgg_url_encodes_name_and_tag():
+    assert (
+        bot_module.build_opgg_url("Hide on bush", "KR1")
+        == "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    )
+    assert (
+        bot_module.build_opgg_url("Faker", "KR 1")
+        == "https://op.gg/summoners/kr/Faker-KR%201"
+    )
+    assert (
+        bot_module.build_opgg_url("페이커", "KR1")
+        == "https://op.gg/summoners/kr/%ED%8E%98%EC%9D%B4%EC%BB%A4-KR1"
+    )
+    assert (
+        bot_module.build_opgg_ai_url("Hide on bush", "KR1")
+        == "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
+    )
+
+
+def test_extract_opgg_flight_joins_scripts_and_skips_invalid_chunks():
+    html = (
+        "<html><script>self.__next_f.push([1,\"\\\"hello \\\"\"])</script>"
+        "<script>self.__next_f.push([1,\"not-valid-json])</script>"
+        + _opgg_push_html("6a:{\"summoner\":{\"gameName\":\"Hide on bush\",\"tagline\":\"KR1\"}}\n")
+    )
+
+    flight = bot_module.extract_opgg_flight(html)
+
+    assert '"summoner":' in flight
+    assert "Hide on bush" in flight
+
+
+def test_parse_opgg_page_extracts_identity_level_rank_and_champions():
+    query = bot_module.parse_summoner_query("Hide on bush")
+
+    profile = bot_module.parse_opgg_page(_mock_opgg_profile_html(), query=query)
+
+    assert profile.name == "Hide on bush"
+    assert profile.tag == "KR1"
+    assert profile.level == 946
+    assert profile.profile_icon_url == (
+        "https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon6.jpg"
+    )
+    assert profile.solo_rank is not None and not profile.solo_rank.is_unranked
+    assert profile.solo_rank.tier == "Diamond 1"
+    assert profile.solo_rank.lp == 75
+    assert profile.solo_rank.wins == 448
+    assert profile.solo_rank.losses == 371
+    assert profile.solo_rank.win_rate == 55.0
+    assert profile.flex_rank is not None and profile.flex_rank.is_unranked
+    # 판수 상위 3명만, 전체 챔피언 합계(is_all_champions)는 제외
+    assert [champ.name for champ in profile.champions] == ["Yone", "Aurora", "Ryze"]
+    assert profile.champions[0].games == 63
+    assert profile.champions[0].wins == 31
+    assert profile.champions[0].losses == 32
+    assert profile.champions[0].win_rate == 49.0
+    assert profile.champions[0].kda == 2.43
+    assert profile.recent_games == []
+    assert profile.url == "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+
+
+def test_parse_opgg_page_parses_ranked_flex_section():
+    flight = (
+        _opgg_header_flight("Zeus", "KR1", 250)
+        + _opgg_rank_section_flight(
+            "Ranked Solo/Duo", tier="Silver 4", lp=18, wins=260, losses=272, win_rate=49
+        )
+        + _opgg_rank_section_flight(
+            "Ranked Flex", tier="Gold 3", lp=52, wins=4, losses=3, win_rate=57
+        )
+        + _opgg_rank_section_flight("Ranked 5s")
+    )
+
+    profile = bot_module.parse_opgg_page(
+        _opgg_push_html(flight), query=bot_module.parse_summoner_query("Zeus#KR1")
+    )
+
+    assert profile.solo_rank.tier == "Silver 4" and profile.solo_rank.lp == 18
+    assert profile.flex_rank is not None and not profile.flex_rank.is_unranked
+    assert profile.flex_rank.tier == "Gold 3"
+    assert profile.flex_rank.lp == 52
+    assert profile.flex_rank.wins == 4
+    assert profile.flex_rank.losses == 3
+    assert profile.flex_rank.win_rate == 57.0
+
+
+def test_parse_opgg_page_unranked_player_uses_unranked_rank_info():
+    flight = (
+        _opgg_header_flight("FAKER", "KR 1", 3, "https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg")
+        + _opgg_rank_section_flight("Ranked Solo/Duo")
+        + _opgg_rank_section_flight("Ranked Flex")
+        + _opgg_rank_section_flight("Ranked 5s")
+    )
+
+    profile = bot_module.parse_opgg_page(
+        _opgg_push_html(flight), query=bot_module.parse_summoner_query("FAKER#KR 1")
+    )
+
+    assert profile.name == "FAKER"
+    assert profile.tag == "KR 1"
+    assert profile.level == 3
+    assert profile.solo_rank is not None and profile.solo_rank.is_unranked
+    assert profile.flex_rank is not None and profile.flex_rank.is_unranked
+    assert profile.champions == []
+
+    bot = bot_module.MusicBot()
+    embed = bot.build_record_embed(profile)
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["🏆 솔로/듀오"] == "언랭크"
+    assert fields["👥 자유랭크"] == "언랭크"
+    assert fields["🔥 모스트 챔피언"] == "챔피언 기록이 없어요."
+    assert fields["🕹️ 최근 게임"] == "최근 게임 기록이 없어요."
+    assert profile.url == "https://op.gg/summoners/kr/FAKER-KR%201"
+
+
+def test_parse_opgg_page_merges_ai_json_recent_games_and_fallbacks():
+    html = _opgg_push_html(_opgg_header_flight("Chovy", "KR1", 195))
+
+    profile = bot_module.parse_opgg_page(html, ai_data=_mock_ai_data())
+
+    # HTML에 랭크/챔피언 섹션이 없으면 ai.json 값으로 채운다
+    assert profile.solo_rank is not None and profile.solo_rank.tier == "Platinum 1"
+    assert profile.solo_rank.lp == 65 and profile.solo_rank.wins == 4
+    assert profile.solo_rank.win_rate == 50.0
+    assert profile.flex_rank is not None and profile.flex_rank.tier == "Gold 3"
+    assert profile.flex_rank.lp == 52 and profile.flex_rank.losses == 3
+    assert [champ.name for champ in profile.champions] == ["Akali", "Ryze"]
+    assert profile.champions[0].games == 1 and profile.champions[0].win_rate == 100.0
+    # 최근 게임은 최대 5개까지만
+    assert len(profile.recent_games) == 5
+    assert [game.champion for game in profile.recent_games] == [
+        "Ryze",
+        "Akali",
+        "Yone",
+        "Syndra",
+        "Renekton",
+    ]
+    assert profile.recent_games[0].result == "LOSE"
+    assert profile.recent_games[0].kda_text == "2.00:1"
+    assert profile.recent_games[1].result == "WIN"
+    # kda 문자열이 없으면 K/D/A로 계산한다: (3+2)/2 = 2.50
+    assert profile.recent_games[2].kda_text == "2.50:1"
+    assert profile.recent_games[2].kills == 3
+    assert profile.recent_games[2].deaths == 2
+    assert profile.recent_games[2].assists == 2
+
+
+def test_parse_opgg_page_ai_fallback_fills_missing_identity():
+    html = _opgg_push_html("0:{\"noop\":true}\n")
+
+    profile = bot_module.parse_opgg_page(
+        html, query=bot_module.parse_summoner_query("Chovy"), ai_data=_mock_ai_data()
+    )
+
+    assert profile.name == "Chovy"
+    assert profile.tag == "KR1"
+    assert profile.level == 195
+    assert profile.profile_icon_url.endswith("profileIcon4022.jpg")
+
+
+def test_parse_opgg_page_html_data_takes_priority_over_ai_json():
+    html = _mock_opgg_profile_html()
+
+    profile = bot_module.parse_opgg_page(
+        html,
+        query=bot_module.parse_summoner_query("Hide on bush"),
+        ai_data=_mock_ai_data(),
+    )
+
+    assert profile.name == "Hide on bush"
+    assert profile.tag == "KR1"
+    assert profile.level == 946
+    assert profile.solo_rank.tier == "Diamond 1"
+    assert profile.flex_rank.tier == ""  # HTML의 Unranked 유지
+    assert [champ.name for champ in profile.champions] == ["Yone", "Aurora", "Ryze"]
+    # 최근 게임은 ai.json에서 가져온다
+    assert len(profile.recent_games) == 5
+
+
+@pytest.mark.parametrize(
+    "tier,expected",
+    [
+        ("Diamond 1", "다이아몬드 1"),
+        ("Platinum 4", "플래티넘 4"),
+        ("Gold 3", "골드 3"),
+        ("Emerald 2", "에메랄드 2"),
+        ("Master 1", "마스터"),
+        ("Grandmaster 1", "그랜드마스터"),
+        ("Challenger 1", "챌린저"),
+        ("Unranked", "언랭크"),
+        ("", "언랭크"),
+    ],
+)
+def test_format_tier_name_korean(tier, expected):
+    assert bot_module.format_tier_name(tier) == expected
+
+
+def test_format_win_rate_trims_whole_numbers():
+    assert bot_module.format_win_rate(55.0) == "55"
+    assert bot_module.format_win_rate(54.53) == "54.5"
+    assert bot_module.format_win_rate(0) == "0"
+
+
+def test_build_record_embed_formats_all_required_sections():
+    bot = bot_module.MusicBot()
+    profile = bot_module.SummonerProfile(
+        name="Hide on bush",
+        tag="KR1",
+        level=946,
+        profile_icon_url="https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon6.jpg",
+        solo_rank=bot_module.RankInfo(
+            tier="Diamond 1", lp=75, wins=448, losses=371, win_rate=55.0
+        ),
+        flex_rank=bot_module.RankInfo(),
+        champions=[
+            bot_module.ChampionStat(
+                name="Yone", games=63, wins=31, losses=32, win_rate=49.0, kda=2.43
+            ),
+            bot_module.ChampionStat(
+                name="Aurora", games=56, wins=33, losses=23, win_rate=59.0, kda=3.16
+            ),
+            bot_module.ChampionStat(
+                name="Ryze", games=52, wins=31, losses=21, win_rate=60.0, kda=2.99
+            ),
+        ],
+        recent_games=[
+            bot_module.RecentGame(
+                result="LOSE",
+                champion="Ryze",
+                position="MID",
+                kills=13,
+                deaths=12,
+                assists=11,
+                kda_text="2.00:1",
+                queue_name="Ranked Solo/Duo",
+            ),
+            bot_module.RecentGame(
+                result="WIN",
+                champion="Akali",
+                position="MID",
+                kills=8,
+                deaths=4,
+                assists=11,
+                kda_text="4.75:1",
+                queue_name="Ranked Solo/Duo",
+            ),
+        ],
+        url="https://op.gg/summoners/kr/Hide%20on%20bush-KR1",
+    )
+
+    embed = bot.build_record_embed(profile)
+    fields = {field.name: field for field in embed.fields}
+
+    assert embed.title == "🎮 Hide on bush#KR1 전적"
+    assert embed.url == "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    assert embed.description == "**Lv. 946**"
+    assert embed.thumbnail.url == (
+        "https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon6.jpg"
+    )
+    assert embed.footer.text in (None, "")
+    assert "**다이아몬드 1** · 75 LP" in fields["🏆 솔로/듀오"].value
+    assert "448승 371패 · 승률 55%" in fields["🏆 솔로/듀오"].value
+    assert fields["👥 자유랭크"].value == "언랭크"
+    champ_value = fields["🔥 모스트 챔피언"].value
+    assert "1. **Yone** · 63판 · 승률 49% · KDA 2.43" in champ_value
+    assert "2. **Aurora** · 56판 · 승률 59% · KDA 3.16" in champ_value
+    assert "3. **Ryze** · 52판 · 승률 60% · KDA 2.99" in champ_value
+    recent_value = fields["🕹️ 최근 게임"].value
+    assert "🔴 패배 · **Ryze** (MID) · 13/12/11 · KDA 2.00:1" in recent_value
+    assert "🟢 승리 · **Akali** (MID) · 8/4/11 · KDA 4.75:1" in recent_value
+
+
+def test_build_record_embed_handles_missing_level_icon_and_caps_long_values():
+    bot = bot_module.MusicBot()
+    profile = bot_module.SummonerProfile(
+        name="Hide on bush",
+        tag="KR1",
+        level=None,
+        profile_icon_url=None,
+        champions=[
+            bot_module.ChampionStat(name=f"Champion{i}", games=10, win_rate=50.0)
+            for i in range(2)
+        ],
+        recent_games=[
+            bot_module.RecentGame(result="WIN", champion="Akali", kills=1, deaths=2, assists=3),
+            bot_module.RecentGame(result="WIN", champion="Yone", kills=3, deaths=2, assists=2),
+        ],
+        url="https://op.gg/summoners/kr/Hide%20on%20bush-KR1",
+    )
+
+    embed = bot.build_record_embed(profile)
+    fields = {field.name: field.value for field in embed.fields}
+
+    assert embed.description == "**Lv. 정보 없음**"
+    assert embed.thumbnail.url in (None, "")
+    assert fields["🏆 솔로/듀오"] == "언랭크"
+    assert fields["👥 자유랭크"] == "언랭크"
+    # KDA 문자열이 비어 있으면 K/D/A로 계산한다
+    assert "KDA 2.00:1" in fields["🕹️ 최근 게임"]  # (1+3)/2
+    assert "KDA 2.50:1" in fields["🕹️ 최근 게임"]  # (3+2)/2
+    assert all(len(value) <= 1024 for value in fields.values())
+
+
+def test_handle_record_fetches_and_sends_embed(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(93, FakeVoiceClient()))
+    calls = []
+    profile = bot_module.SummonerProfile(
+        name="Hide on bush",
+        tag="KR1",
+        level=946,
+        solo_rank=bot_module.RankInfo(tier="Diamond 1", lp=75, wins=448, losses=371, win_rate=55.0),
+        url="https://op.gg/summoners/kr/Hide%20on%20bush-KR1",
+    )
+
+    async def fake_fetch(query, **kwargs):
+        calls.append(query)
+        return profile
+
+    monkeypatch.setattr(bot_module, "fetch_opgg_summoner", fake_fetch)
+
+    asyncio.run(bot.handle_record(ctx, "Hide on bush"))
+
+    assert ctx.defer_calls == 1
+    assert len(calls) == 1
+    assert calls[0].name == "Hide on bush" and calls[0].tag == "KR1"
+    args, kwargs = ctx.sent[-1]
+    assert kwargs["embed"].title == "🎮 Hide on bush#KR1 전적"
+
+
+def test_handle_record_rejects_empty_query_without_fetching(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(94, FakeVoiceClient()))
+    fetch_called = []
+
+    async def fake_fetch(query, **kwargs):
+        fetch_called.append(query)
+        return None
+
+    monkeypatch.setattr(bot_module, "fetch_opgg_summoner", fake_fetch)
+
+    asyncio.run(bot.handle_record(ctx, "   "))
+
+    assert ctx.defer_calls == 0
+    assert fetch_called == []
+    content, kwargs = ctx.sent[-1]
+    assert "소환사 닉네임을 입력해 주세요" in content[0]
+
+
+def test_handle_record_sends_not_found_message(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(95, FakeVoiceClient()))
+
+    async def fake_fetch(query, **kwargs):
+        raise bot_module.OpggError(bot_module.OPGG_NOT_FOUND_MESSAGE, not_found=True)
+
+    monkeypatch.setattr(bot_module, "fetch_opgg_summoner", fake_fetch)
+
+    asyncio.run(bot.handle_record(ctx, "없는소환사#KR1"))
+
+    content, kwargs = ctx.sent[-1]
+    assert "존재하지 않는 소환사예요. 닉네임#태그를 확인해 주세요." in content[0]
+
+
+def test_handle_record_sends_parse_error_and_generic_error(monkeypatch):
+    bot = bot_module.MusicBot()
+
+    for exc, expected in [
+        (bot_module.OpggError(bot_module.OPGG_PARSE_ERROR_MESSAGE), "전적 정보를 찾지 못했어요"),
+        (RuntimeError("boom"), "문제가 생겼어요"),
+    ]:
+        ctx = FakeContext(FakeGuild(96, FakeVoiceClient()))
+
+        async def fake_fetch(query, _exc=exc, **kwargs):
+            raise _exc
+
+        monkeypatch.setattr(bot_module, "fetch_opgg_summoner", fake_fetch)
+        asyncio.run(bot.handle_record(ctx, "Hide on bush#KR1"))
+
+        content, kwargs = ctx.sent[-1]
+        assert "❌" in content[0]
+        assert expected in content[0]
+
+
+class _FakeHttpResponse:
+    def __init__(self, status: int, text: str) -> None:
+        self.status = status
+        self._text = text
+
+    async def text(self, errors: str = "strict") -> str:
+        return self._text
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+
+class _FakeHttpSession:
+    def __init__(self, responses, **kwargs) -> None:
+        self.responses = responses
+        self.headers = kwargs.get("headers")
+        self.timeout = kwargs.get("timeout")
+        self.requested_urls = []
+        self.closed = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        self.closed = True
+        return False
+
+    def get(self, url: str):
+        self.requested_urls.append(url)
+        result = self.responses.get(url, (404, "not found"))
+        if isinstance(result, Exception):
+            raise result
+        status, text = result
+        return _FakeHttpResponse(status, text)
+
+
+def _patch_fake_session(monkeypatch, responses):
+    sessions = []
+
+    def factory(**kwargs):
+        session = _FakeHttpSession(responses, **kwargs)
+        sessions.append(session)
+        return session
+
+    monkeypatch.setattr(
+        bot_module,
+        "aiohttp",
+        types.SimpleNamespace(
+            ClientSession=factory,
+            ClientTimeout=aiohttp.ClientTimeout,
+            ClientError=aiohttp.ClientError,
+        ),
+    )
+    return sessions
+
+
+def test_fetch_opgg_summoner_returns_profile_and_sends_browser_headers(monkeypatch):
+    html = _mock_opgg_profile_html()
+    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
+    sessions = _patch_fake_session(
+        monkeypatch, {page_url: (200, html), ai_url: (200, json.dumps(_mock_ai_data()))}
+    )
+
+    profile = asyncio.run(
+        bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+    )
+
+    assert profile.name == "Hide on bush"
+    assert profile.level == 946
+    assert profile.solo_rank.tier == "Diamond 1"
+    assert len(profile.recent_games) == 5
+    assert len(sessions) == 1
+    session = sessions[0]
+    assert session.requested_urls == [page_url, ai_url]
+    assert session.headers == bot_module.OPGG_HEADERS
+    assert "Mozilla/5.0" in session.headers["User-Agent"]
+    assert "ko-KR" in session.headers["Accept-Language"]
+    assert session.timeout.total == bot_module.OPGG_TIMEOUT_SECONDS
+    assert session.closed is True
+
+
+def test_fetch_opgg_summoner_works_when_ai_json_fails(monkeypatch):
+    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    ai_url = "https://op.gg/lol/summoners/kr/Hide%20on%20bush-KR1/ai.json"
+    _patch_fake_session(
+        monkeypatch,
+        {page_url: (200, _mock_opgg_profile_html()), ai_url: RuntimeError("ai down")},
+    )
+
+    profile = asyncio.run(
+        bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+    )
+
+    assert profile.name == "Hide on bush"
+    assert profile.solo_rank.tier == "Diamond 1"
+    assert profile.recent_games == []
+
+
+def test_fetch_opgg_summoner_raises_not_found_on_404(monkeypatch):
+    _patch_fake_session(monkeypatch, {})
+
+    with pytest.raises(bot_module.OpggError) as excinfo:
+        asyncio.run(
+            bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("없는소환사#KR1"))
+        )
+
+    assert excinfo.value.not_found is True
+    assert str(excinfo.value) == bot_module.OPGG_NOT_FOUND_MESSAGE
+
+
+def test_fetch_opgg_summoner_reports_http_error_status(monkeypatch):
+    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    _patch_fake_session(monkeypatch, {page_url: (429, "Too Many Requests")})
+
+    with pytest.raises(bot_module.OpggError) as excinfo:
+        asyncio.run(
+            bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+        )
+
+    assert "HTTP 429" in str(excinfo.value)
+    assert excinfo.value.not_found is False
+
+
+def test_fetch_opgg_summoner_reports_timeout_and_connection_error(monkeypatch):
+    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+
+    _patch_fake_session(monkeypatch, {page_url: asyncio.TimeoutError()})
+    with pytest.raises(bot_module.OpggError) as excinfo:
+        asyncio.run(
+            bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+        )
+    assert "응답이 너무 늦어요" in str(excinfo.value)
+
+    _patch_fake_session(monkeypatch, {page_url: aiohttp.ClientConnectionError("refused")})
+    with pytest.raises(bot_module.OpggError) as excinfo:
+        asyncio.run(
+            bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+        )
+    assert "연결하지 못했어요" in str(excinfo.value)
+
+
+def test_fetch_opgg_summoner_handles_unparseable_page(monkeypatch):
+    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    _patch_fake_session(monkeypatch, {page_url: (200, "<html><body>oops</body></html>")})
+
+    with pytest.raises(bot_module.OpggError) as excinfo:
+        asyncio.run(
+            bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+        )
+
+    assert str(excinfo.value) == bot_module.OPGG_PARSE_ERROR_MESSAGE
+
+
+def test_fetch_opgg_summoner_detects_not_found_marker_in_200_page(monkeypatch):
+    page_url = "https://op.gg/summoners/kr/Hide%20on%20bush-KR1"
+    _patch_fake_session(
+        monkeypatch, {page_url: (200, "<html><body>Couldn't find summoner</body></html>")}
+    )
+
+    with pytest.raises(bot_module.OpggError) as excinfo:
+        asyncio.run(
+            bot_module.fetch_opgg_summoner(bot_module.parse_summoner_query("Hide on bush"))
+        )
+
+    assert excinfo.value.not_found is True
+    assert str(excinfo.value) == bot_module.OPGG_NOT_FOUND_MESSAGE
+
+
+def test_record_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("전적")
+
+    assert command is not None
+    assert command.name == "전적"
+    assert set(command.aliases) == {"lol", "롤", "opgg"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert "query" in {param.name for param in command.app_command.parameters}
+
+    recorded = []
+
+    async def fake_handle_record(context, raw_query):
+        recorded.append(raw_query)
+
+    monkeypatch.setattr(registered_bot, "handle_record", fake_handle_record)
+
+    for content, expected_query in [
+        ("?전적 Hide on bush#KR1", "Hide on bush#KR1"),
+        ("?전적 Hide on bush", "Hide on bush"),
+        ("?lol Hide on bush#KR1", "Hide on bush#KR1"),
+        ("?롤 Hide on bush#KR1", "Hide on bush#KR1"),
+        ("?opgg Hide on bush#KR1", "Hide on bush#KR1"),
+    ]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "전적"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert recorded[-1] == expected_query
+
+
+def test_help_embed_lists_record_command_without_description_or_footer():
+    ctx = FakeContext(FakeGuild(82, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    field_names = [field.name for field in embed.fields]
+    assert any(name.startswith("?전적") for name in field_names)
+    assert "<닉네임#태그>" in next(name for name in field_names if name.startswith("?전적"))
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert all(name.startswith("?") for name in field_names)
+
+
+def test_readme_documents_record_command():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "?전적" in readme
+    assert "/전적" in readme
+    assert "KR1" in readme
