@@ -384,6 +384,135 @@ def test_extract_info_sync_gives_up_after_one_drm_retry(monkeypatch):
     }
 
 
+def test_extract_tracks_search_query_keeps_single_track_behavior(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        assert target == "ytsearch1:아이유 좋은날"
+        assert params["noplaylist"] is True
+        assert "extract_flat" not in params
+        return {
+            "title": "좋은 날",
+            "webpage_url": "https://www.youtube.com/watch?v=goodday",
+            "duration": 225,
+            "url": "https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251",
+            "acodec": "opus",
+            "vcodec": "none",
+            "uploader": "아이유",
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+
+    bot = bot_module.MusicBot()
+    tracks = asyncio.run(bot.extract_tracks("아이유 좋은날", FakeUser("F2X")))
+
+    assert len(tracks) == 1
+    assert tracks[0].title == "좋은 날"
+    assert tracks[0].stream_url
+    assert tracks[0].needs_stream_resolution is False
+    assert len(calls) == 1
+
+
+def test_looks_like_playlist_url_detects_list_and_playlist_paths():
+    assert bot_module.looks_like_playlist_url(
+        "https://www.youtube.com/playlist?list=PL123abc"
+    )
+    assert bot_module.looks_like_playlist_url(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ"
+    )
+    assert bot_module.looks_like_playlist_url(
+        "https://music.youtube.com/playlist?list=OLAK5uy_abc"
+    )
+    assert not bot_module.looks_like_playlist_url(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    )
+    assert not bot_module.looks_like_playlist_url("아이유 좋은날")
+
+
+def test_extract_tracks_playlist_url_uses_flat_extraction_for_all_entries(monkeypatch):
+    calls = []
+    entries = [
+        {
+            "_type": "url",
+            "id": f"vid{i:03d}",
+            "title": f"플레이리스트 곡 {i}",
+            "duration": 180 + i,
+            "uploader": f"채널 {i}",
+            "url": f"vid{i:03d}",
+            "thumbnails": [{"url": f"https://i.ytimg.com/vi/vid{i:03d}/hq.jpg"}],
+        }
+        for i in range(1, 51)
+    ]
+
+    def behavior(params, call_no, target, download):
+        assert target == "https://www.youtube.com/playlist?list=PL12345"
+        assert download is False
+        assert params["noplaylist"] is False
+        assert params["extract_flat"] == "in_playlist"
+        assert params["playlistend"] == bot_module.MAX_PLAYLIST_TRACKS == 100
+        assert params["source_address"] == "0.0.0.0"
+        assert "extractor_args" not in params
+        return {"_type": "playlist", "id": "PL12345", "title": "테스트 재생목록", "entries": entries}
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+
+    bot = bot_module.MusicBot()
+    requester = FakeUser("F2X")
+    tracks = asyncio.run(
+        bot.extract_tracks("https://www.youtube.com/playlist?list=PL12345", requester)
+    )
+
+    assert len(tracks) == 50
+    assert len(calls) == 1
+    first = tracks[0]
+    assert first.title == "플레이리스트 곡 1"
+    assert first.stream_url == ""
+    assert first.needs_stream_resolution is True
+    assert first.webpage_url == "https://www.youtube.com/watch?v=vid001"
+    assert first.duration == 181
+    assert first.uploader == "채널 1"
+    assert first.thumbnail == "https://i.ytimg.com/vi/vid001/hq.jpg"
+    assert first.requester is requester
+    assert tracks[-1].webpage_url == "https://www.youtube.com/watch?v=vid050"
+    # 기본 YTDL_OPTIONS(단일 영상용)는 그대로 유지된다
+    assert bot_module.YTDL_OPTIONS["noplaylist"] is True
+    assert "extract_flat" not in bot_module.YTDL_OPTIONS
+
+
+def test_extract_tracks_playlist_caps_entries_at_max_playlist_tracks(monkeypatch):
+    calls = []
+    entries = [
+        {
+            "_type": "url",
+            "id": f"mix{i:03d}",
+            "title": f"믹스 곡 {i}",
+            "url": f"https://www.youtube.com/watch?v=mix{i:03d}",
+        }
+        for i in range(1, 121)
+    ]
+
+    def behavior(params, call_no, target, download):
+        assert params["playlistend"] == 100
+        return {"_type": "playlist", "entries": entries}
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+
+    bot = bot_module.MusicBot()
+    tracks = asyncio.run(
+        bot.extract_tracks("https://www.youtube.com/watch?v=abc&list=RDabc", FakeUser())
+    )
+
+    assert len(tracks) == bot_module.MAX_PLAYLIST_TRACKS == 100
+    assert tracks[0].webpage_url == "https://www.youtube.com/watch?v=mix001"
+    assert tracks[0].uploader is None
+
+
 def test_extract_tracks_reports_friendly_message_when_drm_persists(monkeypatch):
     calls = []
 
@@ -586,8 +715,140 @@ def test_track_from_info_rejects_upcoming_live():
 
 
 # ---------------------------------------------------------------------------
-# advance(): 로컬 폴백 / 정리
+# advance(): 플레이리스트 지연 스트림 추출 / 로컬 폴백 / 정리
 # ---------------------------------------------------------------------------
+def test_advance_resolves_flat_track_stream_right_before_playback(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        assert target == "https://www.youtube.com/watch?v=vid001"
+        assert download is False
+        # 재생 직전 해석은 단일 영상(noplaylist=True)으로 추출한다
+        assert params["noplaylist"] is True
+        assert "extract_flat" not in params
+        assert "playlistend" not in params
+        return {
+            "title": "플레이리스트 곡 1",
+            "webpage_url": "https://www.youtube.com/watch?v=vid001",
+            "duration": 181,
+            "uploader": "채널 1",
+            "formats": [
+                {
+                    "format_id": "251",
+                    "url": "https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251",
+                    "acodec": "opus",
+                    "vcodec": "none",
+                    "http_headers": {"User-Agent": "RESOLVED-UA", "Accept": "*/*"},
+                }
+            ],
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(15, vc)
+    state = bot.get_state(15)
+    flat_track = bot_module.Track(
+        title="플레이리스트 곡 1",
+        stream_url="",
+        webpage_url="https://www.youtube.com/watch?v=vid001",
+        duration=181,
+        requester=FakeUser("F2X"),
+        uploader="채널 1",
+    )
+    next_flat = bot_module.Track(
+        title="플레이리스트 곡 2",
+        stream_url="",
+        webpage_url="https://www.youtube.com/watch?v=vid002",
+        duration=182,
+        requester=FakeUser("F2X"),
+    )
+    state.queue.extend([flat_track, next_flat])
+
+    async def scenario():
+        await bot.advance(guild, state)
+
+    asyncio.run(scenario())
+
+    assert state.current is flat_track
+    assert len(calls) == 1  # 첫 곡만 해석하고 나머지는 대기열에 그대로 둔다
+    assert flat_track.stream_url.startswith("https://rr1.googlevideo.com/")
+    assert flat_track.http_headers == {"User-Agent": "RESOLVED-UA", "Accept": "*/*"}
+    assert flat_track.needs_stream_resolution is False
+    assert list(state.queue) == [next_flat]
+    assert len(vc.played) == 1
+    played = vc.played[0]["source"]
+    assert isinstance(played, discord.PCMVolumeTransformer)
+    assert played.original.source == flat_track.stream_url
+    assert "-user_agent" in played.original.before_options
+    assert "RESOLVED-UA" in played.original.before_options
+
+
+def test_advance_skips_unavailable_flat_track_and_plays_next(monkeypatch):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        if target.endswith("bad001"):
+            raise bot_module.yt_dlp.utils.DownloadError(
+                "ERROR: [youtube] bad001: Private video. Sign in if you've been granted access"
+            )
+        assert target.endswith("good002")
+        return {
+            "title": "재생 가능한 곡",
+            "webpage_url": "https://www.youtube.com/watch?v=good002",
+            "duration": 200,
+            "url": "https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251",
+            "http_headers": {"User-Agent": "GOOD-UA"},
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(16, vc)
+    state = bot.get_state(16)
+    bad = bot_module.Track(
+        title="비공개 곡",
+        stream_url="",
+        webpage_url="https://www.youtube.com/watch?v=bad001",
+        duration=100,
+        requester=FakeUser("F2X"),
+    )
+    good = bot_module.Track(
+        title="재생 가능한 곡",
+        stream_url="",
+        webpage_url="https://www.youtube.com/watch?v=good002",
+        duration=200,
+        requester=FakeUser("F2X"),
+    )
+    state.queue.extend([bad, good])
+    channel = FakeChannel()
+    state.text_channel = channel
+
+    async def scenario():
+        await bot.advance(guild, state)
+        await asyncio.sleep(0.05)
+        assert state.current is good
+        assert len(vc.played) == 1
+        assert vc.played[0]["source"].original.source == good.stream_url
+        assert any("건너뛰었어요" in str(m.get("content")) for m in channel.sent)
+        assert any("비공개 곡" in str(m.get("content")) for m in channel.sent)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+    assert len(calls) == 2
+
+
 def test_advance_retries_with_local_fallback_on_stream_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
 
@@ -1967,6 +2228,92 @@ def test_help_embed_uses_question_mark_prefix():
     assert not any("!" in name for name in field_names)
     assert not any("/data/data" in name for name in field_names)
     assert [field.value for field in embed.fields]
+
+
+def test_build_queue_embed_matches_clean_reference_layout_with_49_tracks():
+    bot = bot_module.MusicBot()
+    state = bot.get_state(90)
+    state.current = make_track(
+        title="STELLIVE - FANFARE! [Official MV]",
+        requester=FakeUser("F2X"),
+        uploader="스텔라이브 STELLIVE",
+    )
+    for i in range(1, 50):
+        state.queue.append(
+            make_track(
+                title=f"Christmas just makes me happy {i}",
+                requester=FakeUser("F2X"),
+                uploader=f"스텔라이브 STELLIVE OFFICIAL {i}",
+            )
+        )
+
+    embed = bot.build_queue_embed(state)
+
+    assert embed.title == "재생 대기열 (49곡)"
+    assert embed.fields == []
+    description = embed.description
+    assert description.startswith(
+        "현재 재생: STELLIVE - FANFARE! [Official MV] (신청: F2X)\n\n1. "
+    )
+    assert "1. Christmas just makes me happy 1 - 스텔라이브 STELLIVE OFFICIAL 1 (신청: F2X)" in description
+    assert "10. Christmas just makes me happy 10 - 스텔라이브 STELLIVE OFFICIAL 10 (신청: F2X)" in description
+    assert "11. " not in description
+    assert description.endswith("\n\n...외 39곡")
+    assert len(description) <= 4096
+
+
+def test_build_queue_embed_empty_queue_and_no_current():
+    bot = bot_module.MusicBot()
+    state = bot.get_state(91)
+
+    embed = bot.build_queue_embed(state)
+
+    assert embed.title == "재생 대기열 (0곡)"
+    assert "대기열이 비어 있어요" in embed.description
+    assert embed.fields == []
+
+
+def test_handle_play_playlist_sends_single_confirmation(monkeypatch):
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(92, vc)
+    ctx = FakeContext(guild)
+
+    async def fake_ensure_voice(context):
+        return vc
+
+    async def fake_extract_tracks(query, requester):
+        return [
+            bot_module.Track(
+                title=f"플레이리스트 곡 {i}",
+                stream_url="",
+                webpage_url=f"https://www.youtube.com/watch?v=vid{i:03d}",
+                duration=180,
+                requester=requester,
+                uploader="채널",
+            )
+            for i in range(1, 51)
+        ]
+
+    advance_calls = []
+
+    async def fake_advance(g, s):
+        advance_calls.append((g, s))
+
+    monkeypatch.setattr(bot, "ensure_voice", fake_ensure_voice)
+    monkeypatch.setattr(bot, "extract_tracks", fake_extract_tracks)
+    monkeypatch.setattr(bot, "advance", fake_advance)
+
+    asyncio.run(
+        bot.handle_play(ctx, "https://www.youtube.com/playlist?list=PL12345")
+    )
+
+    state = bot.get_state(92)
+    assert len(state.queue) == 50
+    assert advance_calls
+    # 곡마다 메시지를 뿌리지 않고 확인 메시지 1개만 보낸다
+    assert len(ctx.sent) == 1
+    assert ctx.sent[0][0][0] == "🎶 플레이리스트에서 **50곡**을 대기열에 추가했어요!"
 
 
 def test_now_playing_embed_footer_uses_question_mark_prefix():

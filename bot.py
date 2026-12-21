@@ -54,7 +54,8 @@ COLOR_PLAYING = 0x5865F2
 COLOR_IDLE = 0x95A5A6
 
 MAX_SEARCH_RESULTS = 5  # `ytsearch5:검색어`처럼 여러 곡을 요청했을 때의 최대 개수
-MAX_QUEUE_LINES = 15    # 대기열 임베드에 보여 줄 최대 곡 수
+MAX_QUEUE_LINES = 10    # 대기열 임베드에 보여 줄 최대 곡 수 (초과분은 `...외 N곡`)
+MAX_PLAYLIST_TRACKS = 100  # 플레이리스트 URL에서 한 번에 가져올 최대 곡 수 (무한 Mix 방지)
 
 VOLUME_MIN = 0          # 볼륨 최소 (%)
 VOLUME_MAX = 100        # 볼륨 최대 (%)
@@ -287,6 +288,14 @@ def safe_title(text: Optional[str], limit: int = 80) -> str:
     return title
 
 
+def safe_plain_text(text: Optional[str], limit: int = 80) -> str:
+    """링크 없이 임베드 설명에 표시할 일반 텍스트를 안전하게 다듬는다. (대괄호는 유지)"""
+    value = discord.utils.escape_markdown(text or "제목 없음")
+    if len(value) > limit:
+        value = value[: limit - 1] + "…"
+    return value
+
+
 def format_ffmpeg_headers(http_headers: Optional[Dict[str, str]]) -> str:
     """yt-dlp의 http_headers를 ffmpeg의 -user_agent / -headers 인자로 바꾼다.
 
@@ -350,6 +359,39 @@ def build_drm_fallback_ytdl_options(base_options: Optional[dict] = None) -> dict
     source = YTDL_OPTIONS if base_options is None else base_options
     options = copy.deepcopy(source)
     options["extractor_args"] = copy.deepcopy(YTDL_DRM_FALLBACK_EXTRACTOR_ARGS)
+    return options
+
+
+def looks_like_playlist_url(query: str) -> bool:
+    """URL이 재생목록(플레이리스트) 링크인지 확인한다. (list= 파라미터 또는 /playlist 경로)"""
+    text = (query or "").strip()
+    if not text:
+        return False
+    candidate = text if "://" in text else f"https://{text}"
+    try:
+        parsed = urllib.parse.urlparse(candidate)
+    except ValueError:
+        return "list=" in text or "/playlist" in text
+    if "/playlist" in parsed.path:
+        return True
+    return "list" in urllib.parse.parse_qs(parsed.query)
+
+
+def build_playlist_ytdl_options(base_options: Optional[dict] = None) -> dict:
+    """플레이리스트 전체를 빠르게 훑기 위한 yt-dlp 옵션을 만든다.
+
+    extract_flat으로 영상별 스트림 URL은 나중에 재생 직전에 하나씩 풀고,
+    playlistend로 무한 YouTube Mix 같은 재생목록이 끝없이 길어지지 않게 제한한다.
+    """
+    source = YTDL_OPTIONS if base_options is None else base_options
+    options = copy.deepcopy(source)
+    options.update(
+        {
+            "noplaylist": False,
+            "extract_flat": "in_playlist",
+            "playlistend": MAX_PLAYLIST_TRACKS,
+        }
+    )
     return options
 
 
@@ -464,6 +506,13 @@ class Track:
         if self.webpage_url:
             return f"[{name}]({self.webpage_url})"
         return name
+
+    @property
+    def needs_stream_resolution(self) -> bool:
+        """플레이리스트에서 지연 추출해 아직 오디오 스트림 URL이 비어 있는 트랙인지."""
+        if self.local_path:
+            return False
+        return not (self.stream_url or "").strip()
 
 
 @dataclass
@@ -582,12 +631,12 @@ class MusicBot(commands.Bot):
             await super().close()
 
     # ----- 유튜브 검색/추출 -----
-    def _extract_info_sync(self, target: str):
+    def _extract_info_sync(self, target: str, options: Optional[dict] = None):
         def attempt(options: dict):
             with yt_dlp.YoutubeDL(options) as ydl:
                 return ydl.extract_info(target, download=False)
 
-        return run_with_drm_fallback(attempt)
+        return run_with_drm_fallback(attempt, options)
 
     async def extract_tracks(self, query: str, requester: discord.abc.User) -> List[Track]:
         query = (query or "").strip()
@@ -606,9 +655,14 @@ class MusicBot(commands.Bot):
         else:
             target = f"ytsearch1:{query}"
 
+        playlist_query = looks_like_url and looks_like_playlist_url(query)
+        extract_options = build_playlist_ytdl_options() if playlist_query else None
+
         async with self._extract_semaphore:
             try:
-                info = await asyncio.to_thread(self._extract_info_sync, target)
+                info = await asyncio.to_thread(
+                    self._extract_info_sync, target, extract_options
+                )
             except yt_dlp.utils.DownloadError as exc:
                 raise MusicError(self._friendly_ytdlp_error(exc)) from exc
             except Exception as exc:
@@ -619,15 +673,22 @@ class MusicBot(commands.Bot):
             raise MusicError("검색 결과가 없어요.")
 
         entries = info.get("entries")
+        is_playlist = playlist_query or (
+            isinstance(info, dict) and info.get("_type") == "playlist"
+        )
         if entries is not None:
             tracks: List[Track] = []
+            limit = MAX_PLAYLIST_TRACKS if is_playlist else MAX_SEARCH_RESULTS
             for entry in entries:
                 if entry is None:
                     continue
-                track = self._track_from_info(entry, requester)
+                if is_playlist:
+                    track = self._track_from_playlist_entry(entry, requester)
+                else:
+                    track = self._track_from_info(entry, requester)
                 if track is not None:
                     tracks.append(track)
-                if len(tracks) >= MAX_SEARCH_RESULTS:
+                if len(tracks) >= limit:
                     break
             if not tracks:
                 raise MusicError("재생할 수 있는 영상을 찾지 못했어요.")
@@ -718,6 +779,105 @@ class MusicBot(commands.Bot):
             is_live=bool(info.get("is_live")),
             http_headers=cls._http_headers_from(info, selected),
         )
+
+    @classmethod
+    def _track_from_flat_entry(cls, entry: dict, requester: discord.abc.User) -> Optional[Track]:
+        """extract_flat으로 가져온 플레이리스트 항목을 스트림 URL 없는 Track으로 만든다."""
+        if not entry:
+            return None
+        if entry.get("live_status") == "is_upcoming":
+            return None
+        if entry.get("_type") in ("playlist", "multi_video"):
+            return None
+
+        webpage_url = entry.get("webpage_url") or entry.get("original_url") or ""
+        raw_url = entry.get("url") or ""
+        video_id = entry.get("id")
+        if raw_url.startswith("http://") or raw_url.startswith("https://"):
+            if not webpage_url:
+                webpage_url = raw_url
+        elif raw_url:
+            video_id = video_id or raw_url
+        if not webpage_url and video_id:
+            webpage_url = f"https://www.youtube.com/watch?v={video_id}"
+        if not webpage_url:
+            return None
+
+        thumbnail = entry.get("thumbnail")
+        if not thumbnail:
+            thumbnails = entry.get("thumbnails") or []
+            if thumbnails and isinstance(thumbnails[-1], dict):
+                thumbnail = thumbnails[-1].get("url")
+
+        return Track(
+            title=entry.get("title") or "제목 없음",
+            stream_url="",
+            webpage_url=webpage_url,
+            duration=entry.get("duration"),
+            requester=requester,
+            uploader=entry.get("uploader") or entry.get("channel"),
+            thumbnail=thumbnail,
+            is_live=bool(entry.get("is_live")),
+        )
+
+    @classmethod
+    def _track_from_playlist_entry(cls, entry: dict, requester: discord.abc.User) -> Optional[Track]:
+        """플레이리스트 항목이 이미 스트림 정보를 갖고 있으면 그대로, 아니면 flat 항목으로 만든다."""
+        if not entry:
+            return None
+        url = entry.get("url") or ""
+        if entry.get("formats") or "googlevideo.com" in url:
+            return cls._track_from_info(entry, requester)
+        return cls._track_from_flat_entry(entry, requester)
+
+    async def resolve_track_stream(self, track: Track) -> Track:
+        """지연 추출된 트랙의 실제 오디오 stream_url과 http_headers를 지금 채운다.
+
+        재생 직전에 noplaylist=True로 영상 하나만 추출하며, DRM 폴백은 _extract_info_sync가 처리한다.
+        재생할 수 없으면 MusicError를 던진다.
+        """
+        if not track.needs_stream_resolution:
+            return track
+        if not track.webpage_url:
+            raise MusicError("재생할 수 있는 영상 주소가 없어요.")
+
+        async with self._extract_semaphore:
+            try:
+                info = await asyncio.to_thread(self._extract_info_sync, track.webpage_url)
+            except yt_dlp.utils.DownloadError as exc:
+                raise MusicError(self._friendly_ytdlp_error(exc)) from exc
+            except Exception as exc:
+                logger.exception("지연 스트림 추출 중 예외: %s", track.title)
+                raise MusicError(f"유튜브 정보를 가져오지 못했어요: {exc}") from exc
+
+        if not isinstance(info, dict):
+            raise MusicError("재생할 수 있는 오디오를 찾지 못했어요.")
+        if info.get("entries") is not None:
+            entries = [entry for entry in (info.get("entries") or []) if entry]
+            if not entries:
+                raise MusicError("재생할 수 있는 오디오를 찾지 못했어요.")
+            info = entries[0]
+
+        resolved = self._track_from_info(info, track.requester)
+        if resolved is None or not resolved.stream_url:
+            if info.get("live_status") == "is_upcoming":
+                raise MusicError("아직 시작하지 않은 라이브 영상이에요.")
+            raise MusicError("재생할 수 있는 오디오를 찾지 못했어요.")
+
+        track.stream_url = resolved.stream_url
+        track.http_headers = resolved.http_headers
+        if resolved.webpage_url:
+            track.webpage_url = resolved.webpage_url
+        if (not track.title or track.title == "제목 없음") and resolved.title:
+            track.title = resolved.title
+        if track.duration is None and resolved.duration is not None:
+            track.duration = resolved.duration
+        if not track.uploader and resolved.uploader:
+            track.uploader = resolved.uploader
+        if not track.thumbnail and resolved.thumbnail:
+            track.thumbnail = resolved.thumbnail
+        track.is_live = resolved.is_live
+        return track
 
     # ----- 로컬 폴백 다운로드 -----
     @staticmethod
@@ -911,42 +1071,52 @@ class MusicBot(commands.Bot):
         embed.set_footer(text=f"{BOT_PREFIX}도움말 = 명령어 목록 · 아래 버튼으로 조작")
         return embed
 
+    @staticmethod
+    def _requester_name(track: Track) -> str:
+        name = getattr(track.requester, "display_name", None) or getattr(
+            track.requester, "name", None
+        )
+        return safe_plain_text(name or "알 수 없음", 30)
+
+    @classmethod
+    def _queue_track_text(cls, track: Track) -> str:
+        title = safe_plain_text(track.title)
+        uploader = safe_plain_text(track.uploader, 40) if track.uploader else ""
+        label = f"{title} - {uploader}" if uploader else title
+        return f"{label} (신청: {cls._requester_name(track)})"
+
     def build_queue_embed(self, state: GuildState) -> discord.Embed:
-        embed = discord.Embed(title="🎶 대기열", color=COLOR_PLAYING)
+        queue_list = list(state.queue)
+        embed = discord.Embed(
+            title=f"재생 대기열 ({len(queue_list)}곡)",
+            color=COLOR_PLAYING,
+        )
+
+        lines: List[str] = []
         if state.current is not None:
-            embed.add_field(
-                name="▶️ 지금 재생 중",
-                value=f"{state.current.link_text} `{state.current.duration_text}`",
-                inline=False,
+            lines.append(
+                f"현재 재생: {safe_plain_text(state.current.title)} "
+                f"(신청: {self._requester_name(state.current)})"
             )
 
-        queue_list = list(state.queue)
         if not queue_list:
-            embed.add_field(
-                name="📜 다음 곡",
-                value="대기열이 비어 있어요. `/재생 검색어`로 곡을 추가해 보세요!",
-                inline=False,
-            )
+            if lines:
+                lines.append("")
+            lines.append("대기열이 비어 있어요. `/재생 검색어`로 곡을 추가해 보세요!")
+            embed.description = "\n".join(lines)
             return embed
 
-        lines = []
-        total_duration = 0.0
+        lines.append("")
         for idx, track in enumerate(queue_list[:MAX_QUEUE_LINES], start=1):
-            line = (
-                f"`{idx}.` {track.link_text} `{track.duration_text}` "
-                f"— {safe_title(track.requester.display_name, 20)}"
-            )
-            lines.append(line[:200])
-            if track.duration:
-                total_duration += track.duration
+            lines.append(f"{idx}. {self._queue_track_text(track)}")
         if len(queue_list) > MAX_QUEUE_LINES:
-            lines.append(f"… 외 {len(queue_list) - MAX_QUEUE_LINES}곡")
-        value = "\n".join(lines)
-        if len(value) > 1024:
-            value = value[:1020] + "…"
-        embed.add_field(name=f"📜 다음 곡 ({len(queue_list)}곡)", value=value, inline=False)
-        if total_duration:
-            embed.set_footer(text=f"대기열 총 재생 시간: 약 {format_duration(total_duration)}")
+            lines.append("")
+            lines.append(f"...외 {len(queue_list) - MAX_QUEUE_LINES}곡")
+
+        description = "\n".join(lines)
+        if len(description) > 4000:
+            description = description[:3999] + "…"
+        embed.description = description
         return embed
 
     async def notify(self, state: GuildState, content: Optional[str] = None, **kwargs) -> None:
@@ -1442,6 +1612,29 @@ class MusicBot(commands.Bot):
 
             while state.queue:
                 track = state.queue.popleft()
+                if track.needs_stream_resolution:
+                    # 플레이리스트에서 지연 추출한 곡: 재생 직전에 스트림 URL을 채운다
+                    try:
+                        await self.resolve_track_stream(track)
+                    except MusicError as exc:
+                        logger.warning(
+                            "대기열 곡을 건너뜀(스트림 추출 실패): %s — %s", track.title, exc
+                        )
+                        self._cleanup_track(track)
+                        await self.notify(
+                            state,
+                            f"⚠️ **{safe_title(track.title, 50)}** 은(는) 재생할 수 없어 "
+                            f"건너뛰었어요. ({exc})",
+                        )
+                        continue
+                    except Exception as exc:
+                        logger.exception("대기열 곡 스트림 추출 중 예외: %s", track.title)
+                        self._cleanup_track(track)
+                        await self.notify(
+                            state,
+                            f"⚠️ **{safe_title(track.title, 50)}** 을(를) 재생하지 못했어요: {exc}",
+                        )
+                        continue
                 try:
                     if track.local_path:
                         raw_source = discord.FFmpegPCMAudio(
@@ -1537,7 +1730,15 @@ class MusicBot(commands.Bot):
         # 먼저 재생을 시작해 두고 응답을 보내 재생 시작이 응답 전송에 밀리지 않게 한다.
         await self.advance(guild, state)
 
-        if was_idle:
+        is_playlist_query = looks_like_playlist_url(query) and (
+            query.startswith("http") or "youtube" in query or "youtu.be" in query
+        )
+        if is_playlist_query:
+            await safe_send(
+                ctx,
+                f"🎶 플레이리스트에서 **{len(tracks)}곡**을 대기열에 추가했어요!",
+            )
+        elif was_idle:
             await safe_send(ctx, f"▶️ **{safe_title(tracks[0].title, 60)}** 재생을 시작할게요!")
         elif len(tracks) == 1:
             await safe_send(
