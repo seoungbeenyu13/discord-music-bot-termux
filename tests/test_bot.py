@@ -3524,3 +3524,428 @@ def test_readme_documents_record_command():
     assert "?전적" in readme
     assert "/전적" in readme
     assert "KR1" in readme
+
+
+# ---------------------------------------------------------------------------
+# 7) 위키백과·나무위키 검색 (?검색 / ?검색어 단축)
+# ---------------------------------------------------------------------------
+def _wiki_summary_payload(
+    title: str = "리센느",
+    extract: str = "리센느(RESCENE)는 대한민국의 5인조 걸그룹이다.",
+    thumbnail: str | None = "https://upload.wikimedia.org/thumb.jpg",
+    page_url: str = "https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+    type_: str = "standard",
+) -> dict:
+    payload = {
+        "type": type_,
+        "title": title,
+        "extract": extract,
+        "content_urls": {"desktop": {"page": page_url}},
+    }
+    if thumbnail:
+        payload["thumbnail"] = {"source": thumbnail}
+    return payload
+
+
+def _wiki_message_context(content: str, guild_id: int = 95) -> FakeContext:
+    channel = FakeChannel()
+    ctx = FakeContext(FakeGuild(guild_id, FakeVoiceClient()), channel=channel)
+    ctx.message = types.SimpleNamespace(content=content)
+    return ctx
+
+
+def test_parse_wiki_summary_extracts_fields_and_handles_disambiguation():
+    payload = _wiki_summary_payload()
+    summary = bot_module.parse_wiki_summary(payload)
+
+    assert summary is not None
+    assert summary.title == "리센느"
+    assert summary.extract == payload["extract"]
+    assert summary.thumbnail_url == "https://upload.wikimedia.org/thumb.jpg"
+    assert summary.wikipedia_url == payload["content_urls"]["desktop"]["page"]
+
+    # disambiguation / 요약 누락은 결과 없음으로 본다
+    assert bot_module.parse_wiki_summary(_wiki_summary_payload(type_="disambiguation")) is None
+    assert bot_module.parse_wiki_summary({"type": "standard", "title": "리센느", "extract": ""}) is None
+
+    summary_without_thumbnail = bot_module.parse_wiki_summary(
+        _wiki_summary_payload(thumbnail=None)
+    )
+    assert summary_without_thumbnail is not None
+    assert summary_without_thumbnail.thumbnail_url is None
+
+
+def test_parse_wiki_summary_truncates_long_extract_neatly_to_500_chars():
+    long_extract = " ".join(
+        f"리센느는 대한민국의 걸그룹이다. {i}번째 문장이 이어진다." for i in range(80)
+    )
+    summary = bot_module.parse_wiki_summary(
+        _wiki_summary_payload(extract=long_extract)
+    )
+
+    assert summary is not None
+    assert len(summary.extract) <= bot_module.WIKI_MAX_EXTRACT_CHARS
+    assert summary.extract.endswith("…")
+    assert "  " not in summary.extract
+
+
+def test_fetch_wikipedia_summary_uses_rest_summary_and_user_agent(monkeypatch):
+    query = "리센느"
+    summary_url = bot_module.build_wikipedia_summary_url(query)
+    assert summary_url == (
+        "https://ko.wikipedia.org/api/rest_v1/page/summary/"
+        "%EB%A6%AC%EC%84%BC%EB%8A%90"
+    )
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {summary_url: (200, json.dumps(_wiki_summary_payload(), ensure_ascii=False))},
+    )
+
+    summary = asyncio.run(bot_module.fetch_wikipedia_summary(query))
+
+    assert summary.title == "리센느"
+    assert summary.extract.startswith("리센느(RESCENE)")
+    session = sessions[0]
+    assert session.requested_urls == [summary_url]
+    assert session.headers == {"User-Agent": "DiscordMusicBot/1.0"}
+    assert session.timeout.total == 8.0
+    assert session.closed is True
+
+
+def test_fetch_wikipedia_summary_falls_back_to_opensearch_on_404(monkeypatch):
+    query = "아이유 가수"
+    summary_url = bot_module.build_wikipedia_summary_url(query)
+    opensearch_url = bot_module.build_wikipedia_opensearch_url(query)
+    resolved_url = bot_module.build_wikipedia_summary_url("아이유")
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {
+            summary_url: (404, "{}"),
+            opensearch_url: (
+                200,
+                json.dumps(
+                    ["아이유 가수", ["아이유"], [""], ["https://ko.wikipedia.org/wiki/아이유"]],
+                    ensure_ascii=False,
+                ),
+            ),
+            resolved_url: (
+                200,
+                json.dumps(
+                    _wiki_summary_payload(
+                        title="아이유",
+                        extract="아이유는 대한민국의 가수다.",
+                        page_url="https://ko.wikipedia.org/wiki/%EC%95%84%EC%9D%B4%EC%9C%A0",
+                    ),
+                    ensure_ascii=False,
+                ),
+            ),
+        },
+    )
+
+    summary = asyncio.run(bot_module.fetch_wikipedia_summary(query))
+
+    assert summary.title == "아이유"
+    assert summary.extract == "아이유는 대한민국의 가수다."
+    assert sessions[0].requested_urls == [summary_url, opensearch_url, resolved_url]
+
+
+def test_fetch_wikipedia_summary_resolves_disambiguation_via_opensearch(monkeypatch):
+    query = "사과"
+    summary_url = bot_module.build_wikipedia_summary_url(query)
+    opensearch_url = bot_module.build_wikipedia_opensearch_url(query)
+    resolved_url = bot_module.build_wikipedia_summary_url("사과 (과일)")
+    _patch_fake_session(
+        monkeypatch,
+        {
+            summary_url: (
+                200,
+                json.dumps(_wiki_summary_payload(type_="disambiguation"), ensure_ascii=False),
+            ),
+            opensearch_url: (
+                200,
+                json.dumps(["사과", ["사과 (과일)"], [""], [""]], ensure_ascii=False),
+            ),
+            resolved_url: (
+                200,
+                json.dumps(
+                    _wiki_summary_payload(
+                        title="사과 (과일)",
+                        extract="사과는 장미과 사과나무의 열매이다.",
+                    ),
+                    ensure_ascii=False,
+                ),
+            ),
+        },
+    )
+
+    summary = asyncio.run(bot_module.fetch_wikipedia_summary(query))
+
+    assert summary.title == "사과 (과일)"
+    assert summary.extract == "사과는 장미과 사과나무의 열매이다."
+
+
+def test_fetch_wikipedia_summary_raises_not_found_when_opensearch_empty(monkeypatch):
+    _patch_fake_session(monkeypatch, {})
+
+    with pytest.raises(bot_module.WikiError) as excinfo:
+        asyncio.run(bot_module.fetch_wikipedia_summary("없는문서"))
+
+    assert excinfo.value.not_found is True
+
+
+def test_fetch_wikipedia_summary_reports_timeout(monkeypatch):
+    summary_url = bot_module.build_wikipedia_summary_url("리센느")
+    _patch_fake_session(monkeypatch, {summary_url: asyncio.TimeoutError()})
+
+    with pytest.raises(bot_module.WikiError) as excinfo:
+        asyncio.run(bot_module.fetch_wikipedia_summary("리센느"))
+
+    assert excinfo.value.not_found is False
+    assert "너무 늦어요" in str(excinfo.value)
+
+
+def test_build_wiki_embed_is_clean_with_thumbnail_and_links():
+    bot = bot_module.MusicBot()
+    summary = bot_module.WikiSummary(
+        title="리센느",
+        extract="리센느(RESCENE)는 대한민국의 5인조 걸그룹이다.",
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+        thumbnail_url="https://upload.wikimedia.org/thumb.jpg",
+    )
+
+    embed = bot.build_wiki_embed(summary)
+
+    assert embed.title == "리센느"
+    assert embed.url == summary.wikipedia_url
+    assert embed.description == summary.extract
+    assert embed.thumbnail.url == summary.thumbnail_url
+    fields = _embed_fields(embed)
+    links = fields["더 보기"]
+    assert (
+        "[나무위키에서 보기](https://namu.wiki/w/%EB%A6%AC%EC%84%BC%EB%8A%90)"
+        in links
+    )
+    assert f"[위키백과에서 보기]({summary.wikipedia_url})" in links
+    assert "  ·  " in links
+    all_text = "\n".join(
+        [embed.title, embed.description, embed.footer.text or ""]
+        + [field.name for field in embed.fields]
+        + [field.value for field in embed.fields]
+    )
+    assert not _contains_emoji(all_text)
+
+
+def test_build_wiki_embed_without_thumbnail():
+    bot = bot_module.MusicBot()
+    summary = bot_module.WikiSummary(
+        title="강원중학교",
+        extract="강원중학교는 강원특별자치도 춘천시에 위치한 중학교이다.",
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EA%B0%95%EC%9B%90%EC%A4%91%ED%95%99%EA%B5%90",
+        thumbnail_url=None,
+    )
+
+    embed = bot.build_wiki_embed(summary)
+
+    assert embed.title == "강원중학교"
+    assert embed.thumbnail.url in (None, "")
+    assert "https://namu.wiki/w/%EA%B0%95%EC%9B%90%EC%A4%91%ED%95%99%EA%B5%90" in embed.fields[0].value
+
+
+def test_search_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    import inspect
+
+    command = registered_bot.get_command("검색")
+
+    assert command is not None
+    assert command.name == "검색"
+    assert set(command.aliases) == {"위키", "사전", "wiki"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert "query" in {param.name for param in command.app_command.parameters}
+    assert command.clean_params["query"].kind is inspect.Parameter.KEYWORD_ONLY
+
+    recorded = []
+
+    async def fake_handle_search(context, raw_query):
+        recorded.append(raw_query)
+
+    monkeypatch.setattr(registered_bot, "handle_search", fake_handle_search)
+
+    for content, expected_query in [
+        ("?검색 리센느", "리센느"),
+        ("?위키 아이유", "아이유"),
+        ("?사전 강원중학교", "강원중학교"),
+        ("?wiki NewJeans", "NewJeans"),
+    ]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "검색"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert recorded[-1] == expected_query
+
+
+def test_handle_search_sends_wiki_embed_when_found(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(91, FakeVoiceClient()))
+    calls = []
+    summary = bot_module.WikiSummary(
+        title="리센느",
+        extract="리센느(RESCENE)는 대한민국의 5인조 걸그룹이다.",
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+        thumbnail_url="https://upload.wikimedia.org/thumb.jpg",
+    )
+
+    async def fake_fetch(query, **kwargs):
+        calls.append(query)
+        return summary
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+
+    asyncio.run(bot.handle_search(ctx, "리센느"))
+
+    assert ctx.defer_calls == 1
+    assert calls == ["리센느"]
+    assert len(ctx.sent) == 1
+    _, kwargs = ctx.sent[-1]
+    embed = kwargs["embed"]
+    assert embed.title == "리센느"
+    assert embed.description == summary.extract
+    assert embed.url == summary.wikipedia_url
+    assert "https://namu.wiki/w/%EB%A6%AC%EC%84%BC%EB%8A%90" in embed.fields[0].value
+
+
+def test_handle_search_not_found_replies_with_namuwiki_search_link(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(92, FakeVoiceClient()))
+
+    async def fake_fetch(query, **kwargs):
+        raise bot_module.WikiError(bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True)
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+
+    asyncio.run(bot.handle_search(ctx, "리센느"))
+
+    assert ctx.defer_calls == 1
+    assert len(ctx.sent) == 1
+    args, kwargs = ctx.sent[-1]
+    assert "embed" not in kwargs
+    text = args[0]
+    assert "위키백과" in text
+    assert "찾지 못했어요" in text
+    assert "https://namu.wiki/Search?q=%EB%A6%AC%EC%84%BC%EB%8A%90" in text
+
+
+def test_command_not_found_shorthand_triggers_lookup_and_sends_embed(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = _wiki_message_context("?리센느")
+    calls = []
+    summary = bot_module.WikiSummary(
+        title="리센느",
+        extract="리센느(RESCENE)는 대한민국의 5인조 걸그룹이다.",
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+        thumbnail_url=None,
+    )
+
+    async def fake_fetch(query, **kwargs):
+        calls.append(query)
+        return summary
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+
+    asyncio.run(
+        bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?리센느"))
+    )
+
+    assert calls == ["리센느"]
+    assert ctx.defer_calls == 0
+    assert len(ctx.sent) == 1
+    _, kwargs = ctx.sent[-1]
+    embed = kwargs["embed"]
+    assert embed.title == "리센느"
+    assert embed.description == summary.extract
+
+
+def test_command_not_found_shorthand_stays_silent_when_not_found(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = _wiki_message_context("?뭐야")
+    calls = []
+
+    async def fake_fetch(query, **kwargs):
+        calls.append(query)
+        raise bot_module.WikiError(bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True)
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+
+    asyncio.run(
+        bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?뭐야"))
+    )
+
+    assert calls == ["뭐야"]
+    assert ctx.sent == []
+    assert ctx.channel.sent == []
+    assert ctx.defer_calls == 0
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "??",
+        "?!",
+        "?!!",
+        "?..",
+        "?123",
+        "?",
+        "?   ",
+        "?https://example.com",
+        "?www.example.com",
+        "?example.com",
+        "!리센느",
+        "리센느",
+    ],
+)
+def test_command_not_found_shorthand_ignores_noise_without_network_calls(
+    monkeypatch, content
+):
+    bot = bot_module.MusicBot()
+    ctx = _wiki_message_context(content)
+    calls = []
+
+    async def fake_fetch(query, **kwargs):
+        calls.append(query)
+        raise AssertionError("noise 입력에서는 네트워크 호출이 없어야 한다")
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+
+    asyncio.run(
+        bot.on_command_error(
+            ctx, bot_module.commands.CommandNotFound(content)
+        )
+    )
+
+    assert calls == []
+    assert ctx.sent == []
+    assert ctx.channel.sent == []
+    assert ctx.defer_calls == 0
+
+
+def test_help_embed_lists_search_command_without_description_or_footer():
+    ctx = FakeContext(FakeGuild(96, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    fields = {field.name: field.value for field in embed.fields}
+    assert "?검색 <검색어>" in fields
+    assert fields["?검색 <검색어>"] == "위키백과 설명 + 나무위키 링크 (?검색어 도 가능)"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert all(name.startswith("?") for name in fields)
+
+
+def test_readme_documents_wiki_search_command_and_shorthand():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "?검색" in readme
+    assert "/검색" in readme
+    assert "?단어" in readme
+    assert "위키백과" in readme
+    assert "나무위키" in readme

@@ -1433,6 +1433,211 @@ def _clip_embed_value(text: str, limit: int = 1024) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+# ---------------------------------------------------------------------------
+# 위키백과·나무위키 검색
+# ---------------------------------------------------------------------------
+WIKI_USER_AGENT = "DiscordMusicBot/1.0"
+WIKI_TIMEOUT_SECONDS = 8.0
+WIKI_SUMMARY_URL = "https://ko.wikipedia.org/api/rest_v1/page/summary/"
+WIKI_OPENSEARCH_URL = "https://ko.wikipedia.org/w/api.php"
+WIKI_HEADERS = {"User-Agent": WIKI_USER_AGENT}
+WIKI_MAX_EXTRACT_CHARS = 500
+WIKI_NOT_FOUND_MESSAGE = "위키백과에서 문서를 찾지 못했어요."
+
+_WIKI_URL_LIKE_RE = re.compile(
+    r"^(?:https?://|www\.)|://|\.(?:com|net|org|kr|io|co|me|tv|app|dev|gg|wiki)(?:[/?#]|$)",
+    re.IGNORECASE,
+)
+
+
+class WikiError(Exception):
+    """사용자에게 그대로 보여 줄 수 있는 위키백과 조회 오류."""
+
+    def __init__(self, message: str, *, not_found: bool = False) -> None:
+        super().__init__(message)
+        self.not_found = not_found
+
+
+@dataclass
+class WikiSummary:
+    title: str
+    extract: str
+    wikipedia_url: str
+    thumbnail_url: Optional[str] = None
+
+
+def is_valid_wiki_shorthand(term: str) -> bool:
+    """`?검색어` 단축 입력으로 위키백과를 찾아도 되는지 판단한다."""
+    text = (term or "").strip()
+    if not text:
+        return False
+    if not any(ch.isalpha() for ch in text):
+        return False
+    if _WIKI_URL_LIKE_RE.search(text):
+        return False
+    return True
+
+
+def build_wikipedia_summary_url(query: str) -> str:
+    return WIKI_SUMMARY_URL + urllib.parse.quote((query or "").strip())
+
+
+def build_wikipedia_opensearch_url(query: str) -> str:
+    params = urllib.parse.urlencode(
+        {
+            "action": "opensearch",
+            "search": (query or "").strip(),
+            "limit": 1,
+            "namespace": 0,
+            "format": "json",
+        }
+    )
+    return f"{WIKI_OPENSEARCH_URL}?{params}"
+
+
+def build_wikipedia_url(title: str) -> str:
+    return f"https://ko.wikipedia.org/wiki/{urllib.parse.quote((title or '').replace(' ', '_'))}"
+
+
+def build_namuwiki_url(title: str) -> str:
+    return f"https://namu.wiki/w/{urllib.parse.quote((title or '').strip())}"
+
+
+def truncate_wiki_extract(text: str, limit: int = WIKI_MAX_EXTRACT_CHARS) -> str:
+    """위키백과 요약을 문장/단어 경계에서 ~500자 안으로 다듬는다."""
+    cleaned = re.sub(r"\s+", " ", text or "").strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    window = cleaned[: max(1, limit - 1)].rstrip()
+    cut = window
+    for sep in (". ", "다.", "! ", "? "):
+        idx = window.rfind(sep)
+        if idx >= limit // 2:
+            cut = window[: idx + len(sep)].rstrip()
+            break
+    else:
+        idx = window.rfind(" ")
+        if idx >= limit // 2:
+            cut = window[:idx].rstrip()
+    return cut + "…"
+
+
+def parse_opensearch_title(payload: object) -> Optional[str]:
+    if (
+        isinstance(payload, list)
+        and len(payload) >= 2
+        and isinstance(payload[1], list)
+        and payload[1]
+    ):
+        title = str(payload[1][0] or "").strip()
+        return title or None
+    return None
+
+
+def parse_wiki_summary(payload: object, query: str = "") -> Optional[WikiSummary]:
+    """REST summary 응답에서 제목·요약·썸네일·문서 URL을 뽑는다."""
+    if not isinstance(payload, dict):
+        return None
+    if str(payload.get("type") or "").strip().lower() == "disambiguation":
+        return None
+    title = str(payload.get("title") or "").strip()
+    extract = truncate_wiki_extract(str(payload.get("extract") or ""))
+    if not title or not extract:
+        return None
+    content_urls = payload.get("content_urls")
+    desktop = content_urls.get("desktop") if isinstance(content_urls, dict) else None
+    page_url = str(desktop.get("page") or "").strip() if isinstance(desktop, dict) else ""
+    if not page_url:
+        page_url = build_wikipedia_url(title)
+    thumbnail = payload.get("thumbnail")
+    thumbnail_url = (
+        str(thumbnail.get("source") or "").strip()
+        if isinstance(thumbnail, dict)
+        else ""
+    )
+    return WikiSummary(
+        title=title,
+        extract=extract,
+        wikipedia_url=page_url,
+        thumbnail_url=thumbnail_url or None,
+    )
+
+
+async def _fetch_wiki_json(
+    session: aiohttp.ClientSession, url: str
+) -> Tuple[int, Optional[object]]:
+    async with session.get(url) as resp:
+        status = resp.status
+        text = await resp.text(errors="replace")
+    if not text:
+        return status, None
+    try:
+        return status, json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return status, None
+
+
+async def fetch_wikipedia_summary(
+    query: str, *, timeout: float = WIKI_TIMEOUT_SECONDS
+) -> WikiSummary:
+    """한국어 위키백과 REST summary를 조회한다. 실패 시 opensearch로 제목을 보정한다."""
+    cleaned = (query or "").strip()
+    if not cleaned:
+        raise WikiError(WIKI_NOT_FOUND_MESSAGE, not_found=True)
+    timeout_cfg = aiohttp.ClientTimeout(total=timeout)
+    try:
+        async with aiohttp.ClientSession(
+            headers=WIKI_HEADERS, timeout=timeout_cfg
+        ) as session:
+            status, payload = await _fetch_wiki_json(
+                session, build_wikipedia_summary_url(cleaned)
+            )
+            summary = parse_wiki_summary(payload, cleaned) if status == 200 else None
+            if summary is None and status in (200, 404):
+                os_status, os_payload = await _fetch_wiki_json(
+                    session, build_wikipedia_opensearch_url(cleaned)
+                )
+                if os_status == 200:
+                    resolved_title = parse_opensearch_title(os_payload)
+                    if resolved_title and resolved_title != cleaned:
+                        resolved_status, resolved_payload = await _fetch_wiki_json(
+                            session, build_wikipedia_summary_url(resolved_title)
+                        )
+                        if resolved_status == 200:
+                            summary = parse_wiki_summary(resolved_payload, cleaned)
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        raise WikiError(
+            "위키백과 응답이 너무 늦어요. 잠시 후 다시 시도해 주세요."
+        ) from exc
+    except aiohttp.ClientError as exc:
+        logger.warning("위키백과 요청 실패: %s", exc)
+        raise WikiError(
+            "위키백과에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."
+        ) from exc
+    except Exception as exc:
+        logger.warning("위키백과 요청 중 오류: %s", exc)
+        raise WikiError(
+            "위키백과 문서를 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
+        ) from exc
+
+    if summary is not None:
+        return summary
+    if status in (200, 404):
+        raise WikiError(WIKI_NOT_FOUND_MESSAGE, not_found=True)
+    raise WikiError(
+        f"위키백과에서 정보를 가져오지 못했어요 (HTTP {status}). 잠시 후 다시 시도해 주세요."
+    )
+
+
+def build_wiki_not_found_message(query: str) -> str:
+    cleaned = (query or "").strip()
+    encoded = urllib.parse.quote(cleaned)
+    return (
+        f"'{safe_plain_text(cleaned, 60)}'에 대한 위키백과 문서를 찾지 못했어요. "
+        f"나무위키에서 검색해 보세요: https://namu.wiki/Search?q={encoded}"
+    )
+
+
 class RepeatMode(enum.Enum):
     OFF = "off"
     ONE = "one"
@@ -3034,9 +3239,79 @@ class MusicBot(commands.Bot):
 
         await safe_send(ctx, embed=self.build_record_embed(profile))
 
+    # ----- 위키백과·나무위키 검색 -----
+    def build_wiki_embed(self, summary: WikiSummary) -> discord.Embed:
+        embed = discord.Embed(
+            title=safe_plain_text(summary.title, 100),
+            url=summary.wikipedia_url or None,
+            description=_clip_embed_value(summary.extract),
+            color=COLOR_PLAYING,
+        )
+        if summary.thumbnail_url:
+            embed.set_thumbnail(url=summary.thumbnail_url)
+        namu_url = build_namuwiki_url(summary.title)
+        links = (
+            f"[나무위키에서 보기]({namu_url})  ·  "
+            f"[위키백과에서 보기]({summary.wikipedia_url})"
+        )
+        embed.add_field(name="더 보기", value=_clip_embed_value(links), inline=False)
+        return embed
+
+    async def handle_search(self, ctx: commands.Context, raw_query: str) -> None:
+        query = (raw_query or "").strip()
+        if not query:
+            await safe_send(
+                ctx,
+                f"검색어를 입력해 주세요. 예: `{BOT_PREFIX}검색 아이유`",
+            )
+            return
+
+        await safe_defer(ctx)
+        try:
+            summary = await fetch_wikipedia_summary(query)
+        except WikiError as exc:
+            if exc.not_found:
+                await safe_send(ctx, build_wiki_not_found_message(query))
+            else:
+                await safe_send(ctx, f"❌ {exc}")
+            return
+        except Exception:
+            logger.exception("위키백과 검색 중 예외")
+            await safe_send(
+                ctx, "❌ 위키백과 문서를 불러오는 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
+            )
+            return
+
+        await safe_send(ctx, embed=self.build_wiki_embed(summary))
+
+    async def handle_wiki_shorthand(self, ctx: commands.Context, term: str) -> bool:
+        """`?리센느`처럼 명령어가 아닌 단축 입력을 위키백과에서 찾는다. 없으면 조용히 넘어간다."""
+        cleaned = (term or "").strip()
+        if not is_valid_wiki_shorthand(cleaned):
+            return False
+        try:
+            summary = await fetch_wikipedia_summary(cleaned)
+        except WikiError as exc:
+            logger.debug("위키백과 단축 검색 결과 없음(무시): %s — %s", cleaned, exc)
+            return False
+        except Exception:
+            logger.exception("위키백과 단축 검색 중 예외(무시): %s", cleaned)
+            return False
+        await safe_send(ctx, embed=self.build_wiki_embed(summary))
+        return True
+
+    async def handle_command_not_found(self, ctx: commands.Context) -> None:
+        message = getattr(ctx, "message", None)
+        content = getattr(message, "content", None)
+        if not isinstance(content, str) or not content.startswith(BOT_PREFIX):
+            return
+        term = content[len(BOT_PREFIX):].strip()
+        await self.handle_wiki_shorthand(ctx, term)
+
     # ----- 오류 처리 -----
     async def on_command_error(self, ctx: commands.Context, error: Exception) -> None:
         if isinstance(error, commands.CommandNotFound):
+            await self.handle_command_not_found(ctx)
             return
         if is_expired_interaction_error(error):
             # 429 대기 등으로 3초를 넘겨 인터랙션이 만료된 경우 — 스택 없이 조용히 넘긴다
@@ -3341,6 +3616,16 @@ async def record_command(ctx: commands.Context, *, query: str) -> None:
 
 
 @bot.hybrid_command(
+    name="검색",
+    aliases=["위키", "사전", "wiki"],
+    description="위키백과에서 문서를 찾아 요약과 나무위키 링크를 보여줍니다.",
+)
+@app_commands.describe(query="위키백과에서 찾을 검색어 (예: 리센느)")
+async def search_command(ctx: commands.Context, *, query: str) -> None:
+    await bot.handle_search(ctx, query)
+
+
+@bot.hybrid_command(
     name="도움말",
     aliases=["help", "h", "명령어"],
     description="사용할 수 있는 명령어를 보여줍니다.",
@@ -3370,6 +3655,11 @@ async def help_command(ctx: commands.Context) -> None:
     embed.add_field(
         name=f"{BOT_PREFIX}전적 <닉네임#태그>",
         value="OP.GG 롤 전적 조회 (태그 생략 시 KR1 · 별칭: lol, 롤, opgg)",
+        inline=True,
+    )
+    embed.add_field(
+        name=f"{BOT_PREFIX}검색 <검색어>",
+        value="위키백과 설명 + 나무위키 링크 (?검색어 도 가능)",
         inline=True,
     )
     embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
