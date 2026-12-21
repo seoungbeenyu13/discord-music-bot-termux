@@ -2718,11 +2718,14 @@ def test_parse_opgg_page_unranked_player_uses_unranked_rank_info():
     assert fields["모스트 챔피언"] == "챔피언 기록이 없어요."
     assert fields["최근 게임"] == "최근 게임 기록이 없어요."
     assert profile.url == "https://op.gg/summoners/kr/FAKER-KR%201"
-    # 섹션 사이 빈 줄(스페이서) 필드 2개
-    spacers = [field for field in embed.fields if field.name == bot_module.OPGG_EMBED_SPACER]
-    assert len(spacers) == 2
-    assert all(field.value == bot_module.OPGG_EMBED_SPACER for field in spacers)
-    assert all(field.inline is False for field in spacers)
+    # 모스트 챔피언·최근 게임 위 스페이서 필드 없이 랭크 → 모스트 → 최근 게임 순서
+    assert [field.name for field in embed.fields] == [
+        "솔로/듀오",
+        "자유랭크",
+        "모스트 챔피언",
+        "최근 게임",
+    ]
+    assert not any(field.name == bot_module.OPGG_EMBED_SPACER for field in embed.fields)
 
 
 def test_parse_opgg_page_merges_ai_json_recent_games_and_fallbacks():
@@ -2882,17 +2885,15 @@ def test_build_record_embed_formats_all_required_sections():
     assert "**패배** · **라이즈** (미드) · 13/12/11 · KDA 2.00:1 · 솔로랭크" in recent_value
     assert "**승리** · **아칼리** (미드) · 8/4/11 · KDA 4.75:1 · 솔로랭크" in recent_value
     assert "\n\n" in recent_value  # 게임 사이 빈 줄 간격
-    # 필드 순서와 여백: 랭크 2개(한 줄) → 스페이서 → 모스트 → 스페이서 → 최근 게임
+    # 필드 순서: 랭크 2개(한 줄) → 모스트 챔피언 → 최근 게임 (위쪽 스페이서 필드 없음)
     assert [field.name for field in embed.fields] == [
         "솔로/듀오",
         "자유랭크",
-        bot_module.OPGG_EMBED_SPACER,
         "모스트 챔피언",
-        bot_module.OPGG_EMBED_SPACER,
         "최근 게임",
     ]
     assert embed.fields[0].inline is True and embed.fields[1].inline is True
-    assert embed.fields[2].inline is False
+    assert embed.fields[2].inline is False and embed.fields[3].inline is False
     # 임베드 어디에도 이모지가 없어야 한다
     all_text = "\n".join(
         [embed.title, embed.description, embed.footer.text or ""]

@@ -2950,11 +2950,6 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, f"🔀 대기열 {len(items)}곡의 순서를 섞었어요!")
 
     # ----- OP.GG 전적 -----
-    @staticmethod
-    def _add_record_spacer(embed: discord.Embed) -> None:
-        """섹션 사이에 빈 줄을 하나 넣어 임베드가 빽빽해 보이지 않게 한다."""
-        embed.add_field(name=OPGG_EMBED_SPACER, value=OPGG_EMBED_SPACER, inline=False)
-
     def build_record_embed(self, profile: SummonerProfile) -> discord.Embed:
         display_name = safe_plain_text(profile.name, 40)
         display_tag = safe_plain_text(profile.tag, 20)
@@ -2982,7 +2977,6 @@ class MusicBot(commands.Bot):
             value=_clip_embed_value(format_rank_value(profile.flex_rank)),
             inline=True,
         )
-        self._add_record_spacer(embed)
 
         if profile.champions:
             champ_lines = [
@@ -2999,7 +2993,6 @@ class MusicBot(commands.Bot):
             value=_clip_embed_value(champ_value),
             inline=False,
         )
-        self._add_record_spacer(embed)
 
         if profile.recent_games:
             game_lines = [
