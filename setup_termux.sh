@@ -26,8 +26,8 @@ if [ "$IS_TERMUX" -eq 1 ]; then
 
   echo ""
   echo "📦 [2/4] 필수 패키지 설치 중..."
-  echo "   python · ffmpeg · git · clang · make · libsodium · libffi · openssl"
-  pkg install -y python ffmpeg git clang make libsodium libffi openssl
+  echo "   python · ffmpeg · git · clang · make · rust · binutils · libsodium · libffi · openssl"
+  pkg install -y python ffmpeg git clang make rust binutils libsodium libffi openssl
 
   echo ""
   echo "🔐 PyNaCl 빌드 오류 방지: Termux 저장소의 python-pynacl 설치 시도..."
@@ -43,6 +43,23 @@ python -m pip install --upgrade pip setuptools wheel || echo "ℹ️  pip 업그
 
 if [ "$IS_TERMUX" -eq 1 ]; then
   export SODIUM_INSTALL=system
+
+  # 🦀 davey(Rust/maturin) 빌드용 환경변수
+  export ANDROID_API_LEVEL="${ANDROID_API_LEVEL:-$(getprop ro.build.version.sdk 2>/dev/null || echo 24)}"
+  ANDROID_API_LEVEL="${ANDROID_API_LEVEL:-24}"
+  export ANDROID_API_LEVEL
+
+  if [ -z "${CARGO_BUILD_TARGET:-}" ]; then
+    case "$(uname -m)" in
+      aarch64|arm64)     CARGO_BUILD_TARGET="aarch64-linux-android" ;;
+      armv7l|armv8l|arm) CARGO_BUILD_TARGET="armv7-linux-androideabi" ;;
+      x86_64|amd64)      CARGO_BUILD_TARGET="x86_64-linux-android" ;;
+      i686|i386|x86)      CARGO_BUILD_TARGET="i686-linux-android" ;;
+      *)                 CARGO_BUILD_TARGET="$(uname -m)-linux-android" ;;
+    esac
+  fi
+  export CARGO_BUILD_TARGET
+  echo "🦀 Rust 빌드 환경: ANDROID_API_LEVEL=$ANDROID_API_LEVEL, CARGO_BUILD_TARGET=$CARGO_BUILD_TARGET"
 fi
 
 if ! python -m pip install --no-cache-dir -r requirements.txt; then
