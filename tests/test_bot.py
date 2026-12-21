@@ -4686,8 +4686,17 @@ def test_parse_meal_payload_handles_info_200_and_empty_rows_as_none():
         ("?아침브리핑", "브리핑", "아침브리핑"),
         ("?급식", "브리핑", "급식"),
         ("?날씨", "브리핑", "날씨"),
+        ("?브리핑 설정", "브리핑", "브리핑"),
+        ("?브리핑 설정 6시", "브리핑", "브리핑"),
+        ("?브리핑 설정 6시 30분", "브리핑", "브리핑"),
+        ("?브리핑 설정 해제", "브리핑", "브리핑"),
         ("?브리핑설정", "브리핑설정", "브리핑설정"),
+        ("?브리핑설정 6시", "브리핑설정", "브리핑설정"),
+        ("?브리핑설정 6시 30분", "브리핑설정", "브리핑설정"),
+        ("?브리핑설정 07:20", "브리핑설정", "브리핑설정"),
+        ("?브리핑설정 해제", "브리핑설정", "브리핑설정"),
         ("?브리핑채널 해제", "브리핑설정", "브리핑채널"),
+        ("?브리핑채널 6시", "브리핑설정", "브리핑채널"),
     ],
 )
 def test_briefing_prefix_commands_are_recognized(registered_bot, content, expected_command, expected_with):
@@ -4706,22 +4715,45 @@ def test_briefing_command_registered_as_hybrid_with_aliases(registered_bot, monk
     assert set(command.aliases) == {"아침브리핑", "급식", "날씨"}
     assert isinstance(command, discord.ext.commands.HybridCommand)
     assert command.app_command is not None
-    assert list(command.app_command.parameters) == []
+    params = list(command.app_command.parameters)
+    assert [param.name for param in params] == ["option"]
+    assert params[0].required is False
 
-    called = []
+    briefed = []
+    configured = []
 
-    async def fake_handle_briefing(context):
-        called.append(context)
+    async def fake_handle_briefing(context, *args, **kwargs):
+        briefed.append(context)
+
+    async def fake_handle_briefing_config(context, option="", **kwargs):
+        configured.append(option)
 
     monkeypatch.setattr(registered_bot, "handle_briefing", fake_handle_briefing)
+    monkeypatch.setattr(registered_bot, "handle_briefing_config", fake_handle_briefing_config)
 
     for content in ["?브리핑", "?아침브리핑", "?급식", "?날씨"]:
         ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
         assert ctx.valid
         assert ctx.command.name == "브리핑"
         asyncio.run(registered_bot.invoke(ctx))
-        assert called[-1] is ctx
-    assert len(called) == 4
+        assert briefed[-1] is ctx
+    assert len(briefed) == 4
+    assert configured == []
+
+    # `?브리핑 설정 ...` 은 `설정`을 떼고 브리핑설정 처리로 넘긴다
+    for content, expected_option in [
+        ("?브리핑 설정 6시", "6시"),
+        ("?브리핑 설정 6시 30분", "6시 30분"),
+        ("?브리핑 설정", ""),
+        ("?브리핑 설정 해제", "해제"),
+    ]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "브리핑"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert configured[-1] == expected_option
+    assert len(configured) == 4
+    assert len(briefed) == 4
 
 
 def test_briefing_set_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
@@ -4732,26 +4764,38 @@ def test_briefing_set_command_registered_as_hybrid_with_aliases(registered_bot, 
     assert set(command.aliases) == {"브리핑채널"}
     assert isinstance(command, discord.ext.commands.HybridCommand)
     assert command.app_command is not None
-    assert [param.name for param in command.app_command.parameters] == ["mode"]
-    assert command.app_command.parameters[0].required is False
+    params = list(command.app_command.parameters)
+    assert [param.name for param in params] == ["option"]
+    assert params[0].required is False
 
     called = []
 
-    async def fake_handle_briefing_set(context, mode):
-        called.append(mode)
+    async def fake_handle_briefing_config(context, option="", **kwargs):
+        called.append(option)
 
-    monkeypatch.setattr(registered_bot, "handle_briefing_set", fake_handle_briefing_set)
+    monkeypatch.setattr(registered_bot, "handle_briefing_config", fake_handle_briefing_config)
 
     ctx = asyncio.run(registered_bot.get_context(_make_prefix_message("?브리핑설정")))
     assert ctx.valid
     asyncio.run(registered_bot.invoke(ctx))
-    assert called[-1] is None
+    assert called[-1] == ""
+
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message("?브리핑설정 6시 30분")))
+    assert ctx.valid
+    assert ctx.command.name == "브리핑설정"
+    asyncio.run(registered_bot.invoke(ctx))
+    assert called[-1] == "6시 30분"
 
     ctx = asyncio.run(registered_bot.get_context(_make_prefix_message("?브리핑채널 해제")))
     assert ctx.valid
     assert ctx.command.name == "브리핑설정"
     asyncio.run(registered_bot.invoke(ctx))
     assert called[-1] == "해제"
+
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message("?브리핑채널 07:20")))
+    assert ctx.valid
+    asyncio.run(registered_bot.invoke(ctx))
+    assert called[-1] == "07:20"
 
 
 def test_briefing_url_builders_include_required_params(monkeypatch):
@@ -5016,6 +5060,256 @@ def test_is_briefing_window_checks_0700_to_0705_kst(monkeypatch):
     monkeypatch.setattr(bot_module, "BRIEFING_MINUTE", 30)
     assert bot_module.is_briefing_window(datetime(2026, 12, 22, 6, 31, tzinfo=bot_module.KST))
     assert not bot_module.is_briefing_window(datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST))
+
+
+@pytest.mark.parametrize(
+    "text,expected_hour,expected_minute",
+    [
+        ("", 7, 0),
+        ("   ", 7, 0),
+        ("켜기", 7, 0),
+        ("설정", 7, 0),
+        ("on", 7, 0),
+        ("6시", 6, 0),
+        ("6시 30분", 6, 30),
+        ("6시30분", 6, 30),
+        ("6 시 30 분", 6, 30),
+        ("6시 30", 6, 30),
+        ("6시 반", 6, 30),
+        ("07:20", 7, 20),
+        ("7:20", 7, 20),
+        ("06:00", 6, 0),
+        ("23:59", 23, 59),
+        ("0:00", 0, 0),
+        ("오전 6시", 6, 0),
+        ("오전 6시 30분", 6, 30),
+        ("오후 1시", 13, 0),
+        ("오후 1시 30분", 13, 30),
+        ("오전 12시", 0, 0),
+        ("오후 12시", 12, 0),
+        ("오전 07:20", 7, 20),
+        ("오후 7:20", 19, 20),
+        ("13시", 13, 0),
+        ("13", 13, 0),
+        ("6", 6, 0),
+        ("7", 7, 0),
+        ("0", 0, 0),
+        ("23", 23, 0),
+        (" 6시 30분 ", 6, 30),
+    ],
+)
+def test_parse_briefing_time_and_mode_returns_hour_and_minute(
+    text, expected_hour, expected_minute
+):
+    parsed = bot_module.parse_briefing_time_and_mode(text)
+
+    assert parsed.is_set is True
+    assert parsed.action == "set"
+    assert (parsed.hour, parsed.minute) == (expected_hour, expected_minute)
+    assert parsed.error is None
+
+
+@pytest.mark.parametrize(
+    "text", ["해제", "off", "끄기", "삭제", "OFF", "해제 ", "비활성화", "없음"]
+)
+def test_parse_briefing_time_and_mode_recognizes_disable_words(text):
+    parsed = bot_module.parse_briefing_time_and_mode(text)
+
+    assert parsed.is_off is True
+    assert parsed.action == "off"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["이상한값", "25시", "24시", "6시 60분", "6:60", "-1시", "오후 13시", "오전 13시", "6.5", "6시 30분 15", "시간", "오전"],
+)
+def test_parse_briefing_time_and_mode_rejects_invalid_input_with_examples(text):
+    parsed = bot_module.parse_briefing_time_and_mode(text)
+
+    assert parsed.is_error is True
+    assert parsed.action == "error"
+    assert parsed.hour is None and parsed.minute is None
+    assert "시간을 이해하지 못했어요" in parsed.error
+    assert "?브리핑설정 6시" in parsed.error
+    assert "?브리핑설정 6시 30분" in parsed.error
+    assert "?브리핑설정 07:20" in parsed.error
+    assert "?브리핑설정 해제" in parsed.error
+
+
+@pytest.mark.parametrize(
+    "hour,minute,expected",
+    [
+        (6, 0, "오전 6시 00분"),
+        (6, 30, "오전 6시 30분"),
+        (0, 0, "오전 12시 00분"),
+        (12, 0, "오후 12시 00분"),
+        (13, 0, "오후 1시 00분"),
+        (23, 5, "오후 11시 05분"),
+    ],
+)
+def test_format_briefing_time_korean(hour, minute, expected):
+    assert bot_module.format_briefing_time_korean(hour, minute) == expected
+
+
+def test_is_briefing_window_accepts_custom_hour_minute_and_hour_wrap(monkeypatch):
+    assert bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 6, 0, tzinfo=bot_module.KST), 6, 0
+    )
+    assert bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 6, 4, 59, tzinfo=bot_module.KST), 6, 0
+    )
+    assert not bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 6, 5, tzinfo=bot_module.KST), 6, 0
+    )
+    assert bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 7, 30, tzinfo=bot_module.KST), 7, 30
+    )
+    assert not bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 7, 29, tzinfo=bot_module.KST), 7, 30
+    )
+    # 6시 58분 + 5분 창은 7시 02분까지 이어진다
+    assert bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 7, 2, tzinfo=bot_module.KST), 6, 58
+    )
+    assert not bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 7, 3, tzinfo=bot_module.KST), 6, 58
+    )
+    # 자정을 넘기는 창
+    assert bot_module.is_briefing_window(
+        datetime(2026, 12, 23, 0, 1, tzinfo=bot_module.KST), 23, 58
+    )
+    assert not bot_module.is_briefing_window(
+        datetime(2026, 12, 22, 23, 57, tzinfo=bot_module.KST), 23, 58
+    )
+
+
+def test_configured_briefing_targets_reads_per_guild_times_and_defaults(monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_HOUR", 7)
+    monkeypatch.setattr(bot_module, "BRIEFING_MINUTE", 0)
+    config = {
+        "guilds": {
+            "1": {"channel_id": 100, "hour": 6, "minute": 0},
+            "2": {"channel_id": 200, "hour": "7", "minute": "30"},
+            "3": {"channel_id": 300},
+            "4": {"channel_id": 100, "hour": 9, "minute": 0},
+            "5": {"channel_id": 400, "hour": 99, "minute": -5},
+            "bad": {"channel_id": "abc"},
+            "legacy": 500,
+        },
+        "last_sent": {},
+    }
+
+    assert bot_module.configured_briefing_targets(config, env_channel_id="900") == [
+        (900, 7, 0),
+        (100, 6, 0),
+        (200, 7, 30),
+        (300, 7, 0),
+        (400, 7, 0),
+        (500, 7, 0),
+    ]
+    assert bot_module.configured_briefing_channel_ids(config, env_channel_id="") == [
+        100,
+        200,
+        300,
+        400,
+        500,
+    ]
+
+
+def test_run_briefing_tick_per_guild_custom_times_send_at_each_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    channel_a = FakeChannel(channel_id=111)
+    channel_b = FakeChannel(channel_id=222)
+    channels = {111: channel_a, 222: channel_b}
+    bot.get_channel = lambda cid: channels.get(cid)
+    bot_module.write_briefing_config(
+        {
+            "guilds": {
+                "1": {"channel_id": 111, "hour": 6, "minute": 0},
+                "2": {"channel_id": 222, "hour": 7, "minute": 30},
+            },
+            "last_sent": {},
+        },
+        bot.briefing_config_path,
+    )
+    fetch_calls = []
+
+    async def fake_fetch(moment=None, **kwargs):
+        fetch_calls.append(moment)
+        return _briefing_data_full()
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    def at(hour, minute, day=22):
+        return datetime(2026, 12, day, hour, minute, tzinfo=bot_module.KST)
+
+    # 6시 정각: 6시 서버(111)만 받는다
+    assert asyncio.run(bot.run_briefing_tick(at(5, 59))) == []
+    assert asyncio.run(bot.run_briefing_tick(at(6, 0))) == [111]
+    assert len(channel_a.sent) == 1
+    assert len(channel_b.sent) == 0
+    assert len(fetch_calls) == 1
+
+    # 같은 날 중복 발송 금지
+    assert asyncio.run(bot.run_briefing_tick(at(6, 1))) == []
+    assert len(channel_a.sent) == 1
+
+    # 7시 정각에는 7시 30분 서버(222)가 아직 시간 전이다
+    assert asyncio.run(bot.run_briefing_tick(at(7, 0))) == []
+    assert asyncio.run(bot.run_briefing_tick(at(7, 29))) == []
+    assert len(channel_b.sent) == 0
+
+    # 7시 30분: 222만 받는다 (111은 이미 보냈고 창도 지났다)
+    assert asyncio.run(bot.run_briefing_tick(at(7, 30))) == [222]
+    assert len(channel_b.sent) == 1
+    assert len(fetch_calls) == 2
+    assert asyncio.run(bot.run_briefing_tick(at(7, 31))) == []
+    assert len(channel_b.sent) == 1
+
+    saved = bot_module.read_briefing_config(bot.briefing_config_path)
+    assert saved["last_sent"] == {"111": "20261222", "222": "20261222"}
+    assert saved["guilds"]["1"] == {"channel_id": 111, "hour": 6, "minute": 0}
+    assert saved["guilds"]["2"] == {"channel_id": 222, "hour": 7, "minute": 30}
+
+    # 다음 날에는 각자의 시각에 다시 받는다
+    assert asyncio.run(bot.run_briefing_tick(at(6, 0, day=23))) == [111]
+    assert asyncio.run(bot.run_briefing_tick(at(7, 30, day=23))) == [222]
+    assert len(channel_a.sent) == 2
+    assert len(channel_b.sent) == 2
+
+
+def test_run_briefing_tick_mixes_custom_time_with_legacy_default_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    channel_legacy = FakeChannel(channel_id=333)
+    channel_custom = FakeChannel(channel_id=444)
+    channels = {333: channel_legacy, 444: channel_custom}
+    bot.get_channel = lambda cid: channels.get(cid)
+    bot_module.write_briefing_config(
+        {
+            "guilds": {
+                "1": {"channel_id": 333},  # hour/minute 없음 -> 기본 07:00
+                "2": {"channel_id": 444, "hour": 6, "minute": 15},
+            },
+            "last_sent": {},
+        },
+        bot.briefing_config_path,
+    )
+
+    async def fake_fetch(moment=None, **kwargs):
+        return _briefing_data_full()
+
+    monkeypatch.setattr(bot_module, "fetch_briefing_data", fake_fetch)
+
+    assert asyncio.run(
+        bot.run_briefing_tick(datetime(2026, 12, 22, 6, 15, tzinfo=bot_module.KST))
+    ) == [444]
+    assert asyncio.run(
+        bot.run_briefing_tick(datetime(2026, 12, 22, 7, 0, tzinfo=bot_module.KST))
+    ) == [333]
+    assert len(channel_custom.sent) == 1
+    assert len(channel_legacy.sent) == 1
 
 
 def test_run_briefing_tick_sends_at_0700_kst_and_never_twice_same_day(tmp_path, monkeypatch):
@@ -5335,20 +5629,165 @@ def test_handle_briefing_set_sets_current_channel_and_persists(tmp_path):
     channel = FakeChannel(channel_id=777)
     ctx = FakeContext(guild, channel=channel)
 
-    asyncio.run(bot.handle_briefing_set(ctx, None))
+    asyncio.run(bot.handle_briefing_config(ctx, None))
 
     message = ctx.sent[-1][0][0]
-    assert "07:00" in message
-    assert "설정했어요" in message
+    assert "오전 7시 00분" in message
+    assert "설정됐어요" in message
     saved = bot_module.read_briefing_config(bot.briefing_config_path)
-    assert saved["guilds"] == {"4242": {"channel_id": 777}}
+    assert saved["guilds"] == {
+        "4242": {"channel_id": 777, "hour": 7, "minute": 0}
+    }
 
     # 채널을 바꿔 다시 설정하면 새 채널로 덮어쓴다
     other_channel = FakeChannel(channel_id=888)
     other_ctx = FakeContext(guild, channel=other_channel)
-    asyncio.run(bot.handle_briefing_set(other_ctx, "on"))
+    asyncio.run(bot.handle_briefing_config(other_ctx, "on"))
     saved = bot_module.read_briefing_config(bot.briefing_config_path)
-    assert saved["guilds"] == {"4242": {"channel_id": 888}}
+    assert saved["guilds"] == {
+        "4242": {"channel_id": 888, "hour": 7, "minute": 0}
+    }
+
+
+def test_handle_briefing_config_parses_and_persists_custom_times(tmp_path):
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    guild = FakeGuild(4242, FakeVoiceClient())
+    channel = FakeChannel(channel_id=777)
+
+    cases = [
+        ("6시", 6, 0, "오전 6시 00분"),
+        ("6시 30분", 6, 30, "오전 6시 30분"),
+        ("6시30분", 6, 30, "오전 6시 30분"),
+        ("07:20", 7, 20, "오전 7시 20분"),
+        ("오후 1시", 13, 0, "오후 1시 00분"),
+        ("13시", 13, 0, "오후 1시 00분"),
+        ("오후 12시 30분", 12, 30, "오후 12시 30분"),
+    ]
+    for option, hour, minute, label in cases:
+        ctx = FakeContext(guild, channel=channel)
+        asyncio.run(bot.handle_briefing_config(ctx, option, now=datetime(2026, 12, 22, 1, 0, tzinfo=bot_module.KST)))
+        message = ctx.sent[-1][0][0]
+        assert f"매일 **{label}** 아침 브리핑이 설정됐어요" in message
+        saved = bot_module.read_briefing_config(bot.briefing_config_path)
+        assert saved["guilds"]["4242"] == {
+            "channel_id": 777,
+            "hour": hour,
+            "minute": minute,
+        }
+
+
+def test_handle_briefing_config_explains_today_status_for_new_time(tmp_path):
+    bot = _briefing_bot_with_tmp_config(tmp_path)
+    guild = FakeGuild(4242, FakeVoiceClient())
+    channel = FakeChannel(channel_id=777)
+    before_six = datetime(2026, 12, 22, 5, 0, tzinfo=bot_module.KST)
+    after_six = datetime(2026, 12, 22, 8, 0, tzinfo=bot_module.KST)
+
+    # 아직 새 시각 전이면 오늘부터 적용된다고 안내
+    ctx = FakeContext(guild, channel=channel)
+    asyncio.run(bot.handle_briefing_config(ctx, "6시", now=before_six))
+    assert "오늘 오전 6시 00분부터 적용돼요" in ctx.sent[-1][0][0]
+
+    # 이미 지난 시각이면 내일부터라고 안내
+    ctx = FakeContext(guild, channel=channel)
+    asyncio.run(bot.handle_briefing_config(ctx, "6시", now=after_six))
+    assert "이미 지나서 내일부터" in ctx.sent[-1][0][0]
+
+    # 오늘 이미 보낸 채널이면 중복 발송하지 않고 내일부터라고 안내
+    bot_module.write_briefing_config(
+        {
+            "guilds": {"4242": {"channel_id": 777, "hour": 7, "minute": 0}},
+            "last_sent": {"777": "20261222"},
+        },
+        bot.briefing_config_path,
+    )
+    ctx = FakeContext(guild, channel=channel)
+    asyncio.run(bot.handle_briefing_config(ctx, "9시", now=after_six))
+    message = ctx.sent[-1][0][0]
+    assert "매일 **오전 9시 00분**" in message
+    assert "오늘 브리핑은 이미 보냈어요" in message
+    saved = bot_module.read_briefing_config(bot.briefing_config_path)
+    assert saved["last_sent"] == {"777": "20261222"}
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        ("?브리핑 설정 6시", (6, 0)),
+        ("?브리핑 설정 6시 30분", (6, 30)),
+        ("?브리핑설정 6시", (6, 0)),
+        ("?브리핑설정 6시 30분", (6, 30)),
+        ("?브리핑설정 6시30분", (6, 30)),
+        ("?브리핑설정 07:20", (7, 20)),
+        ("?브리핑설정 오후 2시", (14, 0)),
+        ("?브리핑설정 13시", (13, 0)),
+        ("?브리핑설정", (7, 0)),
+        ("?브리핑 설정", (7, 0)),
+    ],
+)
+def test_briefing_config_prefix_commands_persist_custom_time(
+    tmp_path, registered_bot, monkeypatch, content, expected
+):
+    config_path = str(tmp_path / ".briefing_config.json")
+    monkeypatch.setattr(registered_bot, "briefing_config_path", config_path)
+
+    async def fake_safe_send(ctx, content=None, **kwargs):
+        ctx.channel.sent.append({"content": content, **kwargs})
+
+    monkeypatch.setattr(bot_module, "safe_send", fake_safe_send)
+    message = _make_prefix_message(content)
+    message.guild = FakeGuild(4242, FakeVoiceClient())
+    message.channel = FakeChannel(channel_id=777)
+
+    ctx = asyncio.run(registered_bot.get_context(message))
+    assert ctx.valid
+    asyncio.run(registered_bot.invoke(ctx))
+
+    saved = bot_module.read_briefing_config(config_path)
+    assert saved["guilds"] == {
+        "4242": {
+            "channel_id": 777,
+            "hour": expected[0],
+            "minute": expected[1],
+        }
+    }
+    assert "아침 브리핑이 설정됐어요" in message.channel.sent[-1]["content"]
+
+
+def test_briefing_set_with_space_syntax_off_and_invalid(
+    tmp_path, registered_bot, monkeypatch
+):
+    config_path = str(tmp_path / ".briefing_config.json")
+    monkeypatch.setattr(registered_bot, "briefing_config_path", config_path)
+
+    async def fake_safe_send(ctx, content=None, **kwargs):
+        ctx.channel.sent.append({"content": content, **kwargs})
+
+    monkeypatch.setattr(bot_module, "safe_send", fake_safe_send)
+    bot_module.write_briefing_config(
+        {"guilds": {"4242": {"channel_id": 777, "hour": 6, "minute": 30}}, "last_sent": {}},
+        config_path,
+    )
+
+    message = _make_prefix_message("?브리핑 설정 해제")
+    message.guild = FakeGuild(4242, FakeVoiceClient())
+    message.channel = FakeChannel(channel_id=777)
+    ctx = asyncio.run(registered_bot.get_context(message))
+    assert ctx.valid
+    asyncio.run(registered_bot.invoke(ctx))
+    assert bot_module.read_briefing_config(config_path)["guilds"] == {}
+    assert "해제" in message.channel.sent[-1]["content"]
+
+    message = _make_prefix_message("?브리핑 설정 99시")
+    message.guild = FakeGuild(4242, FakeVoiceClient())
+    message.channel = FakeChannel(channel_id=777)
+    ctx = asyncio.run(registered_bot.get_context(message))
+    assert ctx.valid
+    asyncio.run(registered_bot.invoke(ctx))
+    text = message.channel.sent[-1]["content"]
+    assert "시간을 이해하지 못했어요" in text
+    assert "?브리핑설정 6시" in text
+    assert "?브리핑설정 해제" in text
 
 
 def test_handle_briefing_set_off_removes_guild_setting(tmp_path):
@@ -5364,7 +5803,7 @@ def test_handle_briefing_set_off_removes_guild_setting(tmp_path):
     channel = FakeChannel(channel_id=777)
 
     ctx = FakeContext(guild, channel=channel)
-    asyncio.run(bot.handle_briefing_set(ctx, "해제"))
+    asyncio.run(bot.handle_briefing_config(ctx, "해제"))
 
     assert "해제" in ctx.sent[-1][0][0]
     saved = bot_module.read_briefing_config(bot.briefing_config_path)
@@ -5373,7 +5812,7 @@ def test_handle_briefing_set_off_removes_guild_setting(tmp_path):
 
     # 이미 설정이 없을 때 다시 해제하면 안내만 하고 끝난다
     again_ctx = FakeContext(guild, channel=channel)
-    asyncio.run(bot.handle_briefing_set(again_ctx, "off"))
+    asyncio.run(bot.handle_briefing_config(again_ctx, "off"))
     assert "설정되어 있지 않아요" in again_ctx.sent[-1][0][0]
 
 
@@ -5381,13 +5820,19 @@ def test_handle_briefing_set_requires_guild_and_validates_argument(tmp_path):
     bot = _briefing_bot_with_tmp_config(tmp_path)
 
     dm_ctx = FakeContext(None, channel=FakeChannel())
-    asyncio.run(bot.handle_briefing_set(dm_ctx, None))
+    asyncio.run(bot.handle_briefing_config(dm_ctx, None))
     assert "서버" in dm_ctx.sent[-1][0][0]
 
     guild = FakeGuild(4242, FakeVoiceClient())
-    ctx = FakeContext(guild, channel=FakeChannel())
-    asyncio.run(bot.handle_briefing_set(ctx, "이상한값"))
-    assert "알 수 없는 설정" in ctx.sent[-1][0][0]
+    for bad in ["이상한값", "25시", "6시 60분", "6:60", "오후 25시", "-1시"]:
+        ctx = FakeContext(guild, channel=FakeChannel())
+        asyncio.run(bot.handle_briefing_config(ctx, bad))
+        message = ctx.sent[-1][0][0]
+        assert "시간을 이해하지 못했어요" in message
+        assert "?브리핑설정 6시" in message
+        assert "?브리핑설정 6시 30분" in message
+        assert "?브리핑설정 07:20" in message
+        assert "?브리핑설정 해제" in message
     assert not Path(bot.briefing_config_path).exists()
 
 
@@ -5399,8 +5844,8 @@ def test_help_embed_lists_briefing_commands_without_description_or_footer():
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
     assert fields["?브리핑"] == "오늘의 춘천 날씨·미세먼지·강원중 급식 보기 (아침브리핑, 급식, 날씨)"
-    assert fields["?브리핑설정 [해제]"] == (
-        "이 채널을 매일 07:00 자동 브리핑 채널로 설정 (브리핑채널)"
+    assert fields["?브리핑설정 [시간|해제]"] == (
+        "매일 지정한 시각 자동 브리핑 (예: 6시, 7시 30분 · 브리핑채널)"
     )
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -5416,6 +5861,10 @@ def test_readme_env_and_gitignore_document_briefing_feature():
     assert "?날씨" in readme
     assert "?브리핑설정" in readme
     assert "?브리핑채널" in readme
+    assert "?브리핑설정 6시" in readme
+    assert "?브리핑 설정 6시 30분" in readme
+    assert "?브리핑설정 07:20" in readme
+    assert "?브리핑설정 해제" in readme
     assert "07:00" in readme
     assert ".briefing_config.json" in readme
     assert "BRIEFING_CHANNEL_ID" in readme

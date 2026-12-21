@@ -2092,13 +2092,140 @@ def to_kst(moment: Optional[datetime] = None) -> datetime:
     return moment.astimezone(KST)
 
 
-def is_briefing_window(moment: Optional[datetime] = None) -> bool:
-    """브리핑 발송 시간(기본 매일 07:00 KST)과 놓침 보정 창(5분) 안인지 확인한다."""
+BRIEFING_DISABLE_WORDS = {
+    "해제",
+    "끄기",
+    "삭제",
+    "비활성화",
+    "없음",
+    "off",
+    "disable",
+}
+BRIEFING_DEFAULT_WORDS = {"", "켜기", "설정", "on", "enable"}
+
+
+@dataclass(frozen=True)
+class BriefingTimeOption:
+    """`?브리핑설정` 인자를 해석한 결과. action 은 "set" · "off" · "error" 중 하나다."""
+
+    action: str
+    hour: Optional[int] = None
+    minute: Optional[int] = None
+    error: Optional[str] = None
+
+    @property
+    def is_set(self) -> bool:
+        return self.action == "set"
+
+    @property
+    def is_off(self) -> bool:
+        return self.action == "off"
+
+    @property
+    def is_error(self) -> bool:
+        return self.action == "error"
+
+
+def build_briefing_time_error_message(prefix: Optional[str] = None) -> str:
+    """시간 형식이 잘못됐을 때 예시와 함께 보여 줄 안내 문구."""
+    p = BOT_PREFIX if prefix is None else prefix
+    return (
+        "시간을 이해하지 못했어요. 예: "
+        f"`{p}브리핑설정 6시`, `{p}브리핑설정 6시 30분`, "
+        f"`{p}브리핑설정 07:20`, `{p}브리핑설정 해제`"
+    )
+
+
+def format_briefing_time_korean(hour: int, minute: int) -> str:
+    """(6, 0) -> '오전 6시 00분', (13, 30) -> '오후 1시 30분'."""
+    period = "오전" if hour < 12 else "오후"
+    display_hour = hour % 12 or 12
+    return f"{period} {display_hour}시 {minute:02d}분"
+
+
+def parse_briefing_time_and_mode(text: str) -> BriefingTimeOption:
+    """`?브리핑설정` 뒤에 붙은 글자를 시각(시/분) 또는 해제 동작으로 해석한다.
+
+    - `""`(빼기), `"켜기"`, `"설정"`, `"on"` -> 기본 시각 (보통 07:00)
+    - `"해제"`, `"끄기"`, `"삭제"`, `"off"` -> 해제
+    - `"6시"`, `"6시 30분"`, `"6시30분"`, `"6시 반"` -> 한국어 시각 표기
+    - `"07:20"`, `"7:20"`, `"06:00"` -> 콜론 표기
+    - `"오전 6시"`, `"오후 1시"`, `"오후 1시 30분"`, `"오전 07:20"` -> 오전/오후 표기
+    - `"6"`, `"7"`, `"13"` -> 시간 정수만 (분은 0)
+    """
+    raw = (text or "").strip()
+    normalized = re.sub(r"\s+", " ", raw).lower()
+
+    if normalized in BRIEFING_DISABLE_WORDS:
+        return BriefingTimeOption(action="off")
+    if normalized in BRIEFING_DEFAULT_WORDS:
+        return BriefingTimeOption("set", BRIEFING_HOUR, BRIEFING_MINUTE)
+
+    meridiem: Optional[str] = None
+    body = normalized
+    for prefix, value in (("오전", "am"), ("오후", "pm"), ("am", "am"), ("pm", "pm")):
+        if body.startswith(prefix):
+            meridiem = value
+            body = body[len(prefix):].strip()
+            break
+    if not body:
+        return BriefingTimeOption("error", error=build_briefing_time_error_message())
+
+    hour: Optional[int] = None
+    minute: Optional[int] = None
+
+    colon_match = re.fullmatch(r"(\d{1,2})\s*[:：]\s*(\d{1,2})", body)
+    if colon_match:
+        hour = int(colon_match.group(1))
+        minute = int(colon_match.group(2))
+    else:
+        korean_match = re.fullmatch(
+            r"(\d{1,2})\s*시(?:\s*(?:(\d{1,2})\s*(?:분)?|(반)))?", body
+        )
+        if korean_match:
+            hour = int(korean_match.group(1))
+            if korean_match.group(3):
+                minute = 30
+            elif korean_match.group(2) is not None:
+                minute = int(korean_match.group(2))
+            else:
+                minute = 0
+        else:
+            plain_match = re.fullmatch(r"(\d{1,2})", body)
+            if plain_match:
+                hour = int(plain_match.group(1))
+                minute = 0
+
+    if hour is None or minute is None:
+        return BriefingTimeOption("error", error=build_briefing_time_error_message())
+
+    if meridiem is not None:
+        if not 0 <= hour <= 12:
+            return BriefingTimeOption("error", error=build_briefing_time_error_message())
+        if meridiem == "am":
+            hour = 0 if hour == 12 else hour
+        else:
+            hour = 12 if hour == 12 else hour + 12
+
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return BriefingTimeOption("error", error=build_briefing_time_error_message())
+
+    return BriefingTimeOption("set", hour, minute)
+
+
+def is_briefing_window(
+    moment: Optional[datetime] = None,
+    hour: Optional[int] = None,
+    minute: Optional[int] = None,
+) -> bool:
+    """지정한 시각(기본 매일 07:00 KST)과 놓침 보정 창(5분) 안인지 확인한다."""
     kst_now = to_kst(moment)
-    if kst_now.hour != BRIEFING_HOUR:
-        return False
-    window_end = min(BRIEFING_MINUTE + BRIEFING_WINDOW_MINUTES, 60)
-    return BRIEFING_MINUTE <= kst_now.minute < window_end
+    target_hour = BRIEFING_HOUR if hour is None else hour
+    target_minute = BRIEFING_MINUTE if minute is None else minute
+    now_minutes = kst_now.hour * 60 + kst_now.minute
+    start_minutes = target_hour * 60 + target_minute
+    elapsed = (now_minutes - start_minutes) % (24 * 60)
+    return elapsed < BRIEFING_WINDOW_MINUTES
 
 
 def _first_daily_value(daily: Dict[str, object], key: str) -> Optional[float]:
@@ -2417,30 +2544,69 @@ def write_briefing_config(
         return False
 
 
-def configured_briefing_channel_ids(
-    config: Dict[str, object], env_channel_id: Optional[str] = None
-) -> List[int]:
-    """`.env` 의 BRIEFING_CHANNEL_ID 와 서버별 설정 채널을 중복 없이 모은다."""
-    channel_ids: List[int] = []
+def _coerce_briefing_hour(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        hour = int(value)
+    except (TypeError, ValueError):
+        return default
+    return hour if 0 <= hour <= 23 else default
 
-    def add(value: object) -> None:
+
+def _coerce_briefing_minute(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        minute = int(value)
+    except (TypeError, ValueError):
+        return default
+    return minute if 0 <= minute <= 59 else default
+
+
+def configured_briefing_targets(
+    config: Dict[str, object], env_channel_id: Optional[str] = None
+) -> List[Tuple[int, int, int]]:
+    """`.env` 기본 채널과 서버별 설정 채널을 `(channel_id, hour, minute)` 목록으로 중복 없이 모은다.
+
+    `hour`/`minute` 이 없는 예전 설정 항목은 기본 시각(BRIEFING_HOUR:BRIEFING_MINUTE)으로 본다.
+    같은 채널이 여러 항목에 있으면 먼저 나온 설정을 쓴다.
+    """
+    targets: List[Tuple[int, int, int]] = []
+    seen: Set[int] = set()
+
+    def add(value: object, hour: object = None, minute: object = None) -> None:
         try:
             channel_id = int(str(value).strip())
         except (TypeError, ValueError):
             return
-        if channel_id > 0 and channel_id not in channel_ids:
-            channel_ids.append(channel_id)
+        if channel_id <= 0 or channel_id in seen:
+            return
+        resolved_hour = _coerce_briefing_hour(hour, BRIEFING_HOUR)
+        resolved_minute = _coerce_briefing_minute(minute, BRIEFING_MINUTE)
+        seen.add(channel_id)
+        targets.append((channel_id, resolved_hour, resolved_minute))
 
     raw_env = BRIEFING_CHANNEL_ID if env_channel_id is None else env_channel_id
-    add(raw_env)
+    add(raw_env, BRIEFING_HOUR, BRIEFING_MINUTE)
     guilds = config.get("guilds") if isinstance(config, dict) else None
     if isinstance(guilds, dict):
         for entry in guilds.values():
             if isinstance(entry, dict):
-                add(entry.get("channel_id"))
+                add(entry.get("channel_id"), entry.get("hour"), entry.get("minute"))
             else:
-                add(entry)
-    return channel_ids
+                add(entry, BRIEFING_HOUR, BRIEFING_MINUTE)
+    return targets
+
+
+def configured_briefing_channel_ids(
+    config: Dict[str, object], env_channel_id: Optional[str] = None
+) -> List[int]:
+    """`.env` 의 BRIEFING_CHANNEL_ID 와 서버별 설정 채널을 중복 없이 모은다."""
+    return [
+        channel_id
+        for channel_id, _, _ in configured_briefing_targets(config, env_channel_id)
+    ]
 
 
 class RepeatMode(enum.Enum):
@@ -4250,21 +4416,19 @@ class MusicBot(commands.Bot):
         return None
 
     async def run_briefing_tick(self, now: Optional[datetime] = None) -> List[int]:
-        """발송 시간 창(기본 07:00~07:04 KST)이면 설정된 채널에 하루 한 번만 브리핑을 보낸다."""
+        """채널별 설정 시각(기본 07:00~07:04 KST 창)이면 그 채널에 하루 한 번만 브리핑을 보낸다."""
         moment = to_kst(now)
-        if not is_briefing_window(moment):
-            return []
         today_ymd = moment.strftime("%Y%m%d")
         config = read_briefing_config(self.briefing_config_path)
         last_sent = config.get("last_sent")
         if not isinstance(last_sent, dict):
             last_sent = {}
             config["last_sent"] = last_sent
-        channel_ids = configured_briefing_channel_ids(config)
         pending = [
             channel_id
-            for channel_id in channel_ids
+            for channel_id, hour, minute in configured_briefing_targets(config)
             if str(last_sent.get(str(channel_id), "")) != today_ymd
+            and is_briefing_window(moment, hour, minute)
         ]
         if not pending:
             return []
@@ -4304,8 +4468,12 @@ class MusicBot(commands.Bot):
             return
         await safe_send(ctx, embed=build_briefing_embed(data))
 
-    async def handle_briefing_set(
-        self, ctx: commands.Context, mode: Optional[str] = None
+    async def handle_briefing_config(
+        self,
+        ctx: commands.Context,
+        option: Optional[str] = "",
+        *,
+        now: Optional[datetime] = None,
     ) -> None:
         guild = getattr(ctx, "guild", None)
         channel = getattr(ctx, "channel", None)
@@ -4316,9 +4484,13 @@ class MusicBot(commands.Bot):
             await safe_send(ctx, "채널 정보를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.")
             return
 
-        argument = (mode or "").strip()
-        lowered = argument.lower()
-        time_text = f"{BRIEFING_HOUR:02d}:{BRIEFING_MINUTE:02d}"
+        parsed = parse_briefing_time_and_mode(option or "")
+        if parsed.is_error:
+            await safe_send(
+                ctx, parsed.error or build_briefing_time_error_message()
+            )
+            return
+
         config = read_briefing_config(self.briefing_config_path)
         guilds = config.get("guilds")
         if not isinstance(guilds, dict):
@@ -4326,24 +4498,7 @@ class MusicBot(commands.Bot):
             config["guilds"] = guilds
         guild_key = str(guild.id)
 
-        if lowered in {"", "켜기", "설정", "on"}:
-            try:
-                channel_id = int(channel.id)
-            except (TypeError, ValueError):
-                await safe_send(ctx, "채널 정보를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.")
-                return
-            guilds[guild_key] = {"channel_id": channel_id}
-            if not write_briefing_config(config, self.briefing_config_path):
-                await safe_send(ctx, "브리핑 설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.")
-                return
-            await safe_send(
-                ctx,
-                f"이 채널을 매일 {time_text} 아침 브리핑 채널로 설정했어요. "
-                f"지금 바로 보려면 `{BOT_PREFIX}브리핑`을 입력해 주세요.",
-            )
-            return
-
-        if lowered in {"해제", "끄기", "off", "비활성화", "없음"}:
+        if parsed.is_off:
             if guild_key not in guilds:
                 await safe_send(ctx, "이 서버에는 아침 브리핑이 설정되어 있지 않아요.")
                 return
@@ -4354,11 +4509,46 @@ class MusicBot(commands.Bot):
             await safe_send(ctx, "이 서버의 아침 브리핑 설정을 해제했어요.")
             return
 
+        try:
+            channel_id = int(channel.id)
+        except (TypeError, ValueError):
+            await safe_send(ctx, "채널 정보를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.")
+            return
+        hour = parsed.hour if parsed.hour is not None else BRIEFING_HOUR
+        minute = parsed.minute if parsed.minute is not None else BRIEFING_MINUTE
+        guilds[guild_key] = {"channel_id": channel_id, "hour": hour, "minute": minute}
+        if not write_briefing_config(config, self.briefing_config_path):
+            await safe_send(ctx, "브리핑 설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.")
+            return
+
+        time_label = format_briefing_time_korean(hour, minute)
+        kst_now = to_kst(now)
+        today_ymd = kst_now.strftime("%Y%m%d")
+        last_sent = config.get("last_sent")
+        if not isinstance(last_sent, dict):
+            last_sent = {}
+        already_sent_today = str(last_sent.get(str(channel_id), "")) == today_ymd
+        diff_minutes = (kst_now.hour * 60 + kst_now.minute) - (hour * 60 + minute)
+        if already_sent_today:
+            note = "\n오늘 브리핑은 이미 보냈어요. 새 시각으로는 내일부터 보내요."
+        elif 0 <= diff_minutes < BRIEFING_WINDOW_MINUTES:
+            note = f"\n오늘 {time_label}에 보내 드릴게요."
+        elif diff_minutes < 0:
+            note = f"\n오늘 {time_label}부터 적용돼요."
+        else:
+            note = f"\n오늘 {time_label}은 이미 지나서 내일부터 보내요."
+
         await safe_send(
             ctx,
-            f"알 수 없는 설정이에요. `{BOT_PREFIX}브리핑설정`(이 채널로 설정) 또는 "
-            f"`{BOT_PREFIX}브리핑설정 해제`처럼 사용해 주세요.",
+            f"이 채널에 매일 **{time_label}** 아침 브리핑이 설정됐어요.{note} "
+            f"지금 바로 보려면 `{BOT_PREFIX}브리핑`을 입력해 주세요.",
         )
+
+    async def handle_briefing_set(
+        self, ctx: commands.Context, mode: Optional[str] = None
+    ) -> None:
+        """예전 이름 — `handle_briefing_config` 로 그대로 넘긴다."""
+        await self.handle_briefing_config(ctx, mode)
 
     async def handle_command_not_found(self, ctx: commands.Context) -> None:
         message = getattr(ctx, "message", None)
@@ -4697,20 +4887,28 @@ async def status_command(ctx: commands.Context) -> None:
 @bot.hybrid_command(
     name="브리핑",
     aliases=["아침브리핑", "급식", "날씨"],
-    description="오늘의 춘천 날씨·미세먼지·강원중학교 급식을 바로 보여줍니다.",
+    description="오늘의 춘천 날씨·미세먼지·강원중학교 급식을 바로 보여줍니다. (`설정 ...`으로 자동 브리핑 설정)",
 )
-async def briefing_command(ctx: commands.Context) -> None:
+@app_commands.describe(
+    option="비우면 오늘 브리핑 바로 보기 · `설정 6시`처럼 쓰면 자동 브리핑 설정"
+)
+async def briefing_command(ctx: commands.Context, *, option: str = "") -> None:
+    text = (option or "").strip()
+    if text.startswith("설정"):
+        rest = text[len("설정"):].strip()
+        await bot.handle_briefing_config(ctx, rest)
+        return
     await bot.handle_briefing(ctx)
 
 
 @bot.hybrid_command(
     name="브리핑설정",
     aliases=["브리핑채널"],
-    description="이 채널을 매일 아침 자동 브리핑 채널로 설정하거나 해제합니다.",
+    description="이 채널을 매일 지정한 시각에 자동 브리핑 채널로 설정하거나 해제합니다.",
 )
-@app_commands.describe(mode="해제 (빼면 현재 채널을 매일 아침 브리핑 채널로 설정)")
-async def briefing_set_command(ctx: commands.Context, mode: Optional[str] = None) -> None:
-    await bot.handle_briefing_set(ctx, mode)
+@app_commands.describe(option="시각 (예: 6시, 6시 30분, 07:20) 또는 해제 · 빼면 07:00")
+async def briefing_config_command(ctx: commands.Context, *, option: str = "") -> None:
+    await bot.handle_briefing_config(ctx, option)
 
 
 @bot.hybrid_command(
@@ -4761,11 +4959,8 @@ async def help_command(ctx: commands.Context) -> None:
         inline=True,
     )
     embed.add_field(
-        name=f"{BOT_PREFIX}브리핑설정 [해제]",
-        value=(
-            f"이 채널을 매일 {BRIEFING_HOUR:02d}:{BRIEFING_MINUTE:02d} 자동 브리핑 채널로 설정 "
-            "(브리핑채널)"
-        ),
+        name=f"{BOT_PREFIX}브리핑설정 [시간|해제]",
+        value="매일 지정한 시각 자동 브리핑 (예: 6시, 7시 30분 · 브리핑채널)",
         inline=True,
     )
     embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
