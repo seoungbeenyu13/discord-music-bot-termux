@@ -64,7 +64,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "6.0"
+DEFAULT_BOT_UI_VERSION = "6.1"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -97,7 +97,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(6.0)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(6.1)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -108,13 +108,13 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 6.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 6.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
@@ -1571,6 +1571,26 @@ WEB_SEARCH_TITLE_MAX_CHARS = 70
 WEB_SEARCH_SNIPPET_MAX_CHARS = 120
 WEB_SEARCH_RESULTS_FIELD_NAME = "웹 검색 결과"
 
+# 웹 검색 결과 임베드용 대표 사진(썸네일) — DuckDuckGo 이미지 검색 JSON
+DDG_IMAGE_PAGE_URL = "https://duckduckgo.com/"
+DDG_IMAGE_API_URL = "https://duckduckgo.com/i.js"
+DDG_IMAGE_REFERER = "https://duckduckgo.com/"
+DDG_IMAGE_TIMEOUT_SECONDS = 6.0
+DDG_IMAGE_SAFE_SEARCH_PARAM = "1"  # p=1: SafeSearch 켜기
+DDG_IMAGE_CANDIDATE_LIMIT = 5
+# 브라우저가 이미지 API 를 부를 때 보내는 fetch 헤더 — 없으면 DDG 가 202 challenge 를 준다.
+DDG_IMAGE_FETCH_HEADERS = {
+    "Accept": "*/*",
+    "Referer": DDG_IMAGE_REFERER,
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-origin",
+    "sec-ch-ua-mobile": "?1",
+    "sec-ch-ua-platform": '"Android"',
+}
+_DDG_VQD_RE = re.compile(r"vqd=[\"']?([0-9-]+)[\"']?")
+_DDG_IMAGE_SKIP_KEYWORDS = ("bannerpop",)
+
 _WIKI_URL_LIKE_RE = re.compile(
     r"^(?:https?://|www\.)|://|\.(?:com|net|org|kr|io|co|me|tv|app|dev|gg|wiki)(?:[/?#]|$)",
     re.IGNORECASE,
@@ -1921,6 +1941,133 @@ async def fetch_web_search_results(
     return parse_duckduckgo_html(body, limit=limit)
 
 
+def build_duckduckgo_vqd_url(query: str) -> str:
+    """DuckDuckGo 검색 페이지(vqd 토큰 발급용) URL을 만든다."""
+    return f"{DDG_IMAGE_PAGE_URL}?q={urllib.parse.quote_plus((query or '').strip())}"
+
+
+def build_duckduckgo_image_api_url(query: str, vqd: str) -> str:
+    """DuckDuckGo 이미지 검색 API URL. `p=1` 로 SafeSearch 를 켠다."""
+    cleaned = (query or "").strip()
+    token = (vqd or "").strip()
+    return (
+        f"{DDG_IMAGE_API_URL}?l=kr-kr&o=json&q={urllib.parse.quote_plus(cleaned)}"
+        f"&vqd={urllib.parse.quote(token, safe='')}&p={DDG_IMAGE_SAFE_SEARCH_PARAM}"
+    )
+
+
+def extract_ddg_vqd(html_text: str) -> Optional[str]:
+    """DuckDuckGo 검색 페이지 HTML 에서 vqd 토큰을 꺼낸다. 없으면 None."""
+    if not html_text:
+        return None
+    match = _DDG_VQD_RE.search(html_text)
+    if not match:
+        return None
+    token = match.group(1).strip()
+    return token or None
+
+
+def _is_valid_image_thumbnail_url(url: str, *, require_https: bool = False) -> bool:
+    """임베드 썸네일로 쓸 수 있는 이미지 URL 인지 판단한다."""
+    candidate = (url or "").strip()
+    if not candidate or candidate.lower().startswith("data:"):
+        return False
+    parsed = urllib.parse.urlsplit(candidate)
+    scheme = parsed.scheme.lower()
+    if require_https:
+        if scheme != "https":
+            return False
+    elif scheme not in ("http", "https"):
+        return False
+    if not parsed.netloc:
+        return False
+    path = (parsed.path or "").lower()
+    if path.endswith(".svg"):
+        return False
+    return True
+
+
+def pick_ddg_image_url(payload: object) -> Optional[str]:
+    """DuckDuckGo 이미지 검색 JSON 에서 대표 썸네일 URL 하나를 고른다.
+
+    앞쪽 5개 결과의 `thumbnail`(없거나 https 가 아니면 `image`)을 살펴보고,
+    data URI·.svg·bannerpop 같은 광고 URL 은 다른 유효한 결과가 있을 때 건넌다.
+    """
+    if not isinstance(payload, dict):
+        return None
+    results = payload.get("results")
+    if not isinstance(results, list):
+        return None
+    fallback: Optional[str] = None
+    for entry in results[:DDG_IMAGE_CANDIDATE_LIMIT]:
+        if not isinstance(entry, dict):
+            continue
+        for key in ("thumbnail", "image"):
+            value = entry.get(key)
+            if not isinstance(value, str):
+                continue
+            candidate = value.strip()
+            if not _is_valid_image_thumbnail_url(candidate, require_https=True):
+                continue
+            lowered = candidate.lower()
+            if any(keyword in lowered for keyword in _DDG_IMAGE_SKIP_KEYWORDS):
+                if fallback is None:
+                    fallback = candidate
+                continue
+            return candidate
+    return fallback
+
+
+async def fetch_web_image_url(
+    query: str, *, timeout: float = DDG_IMAGE_TIMEOUT_SECONDS
+) -> Optional[str]:
+    """DuckDuckGo 이미지 검색에서 웹 검색 결과용 대표 사진 URL을 가져온다.
+
+    실패·시간 초과·vqd 없음·잘못된 JSON 은 모두 조용히 None 을 돌려준다.
+    """
+    cleaned = (query or "").strip()
+    if not cleaned:
+        return None
+    headers = dict(DDG_HEADERS)
+    headers["Referer"] = DDG_IMAGE_REFERER
+    timeout_cfg = aiohttp.ClientTimeout(total=timeout)
+    try:
+        async with aiohttp.ClientSession(
+            headers=headers, timeout=timeout_cfg
+        ) as session:
+            async with session.get(build_duckduckgo_vqd_url(cleaned)) as resp:
+                if resp.status != 200:
+                    logger.debug("DuckDuckGo vqd 응답 HTTP %s (무시)", resp.status)
+                    return None
+                html_text = await resp.text(errors="replace")
+            vqd = extract_ddg_vqd(html_text)
+            if not vqd:
+                logger.debug("DuckDuckGo vqd 토큰 없음(무시): %s", cleaned)
+                return None
+            async with session.get(
+                build_duckduckgo_image_api_url(cleaned, vqd),
+                headers=DDG_IMAGE_FETCH_HEADERS,
+            ) as resp:
+                if resp.status != 200:
+                    logger.debug("DuckDuckGo 이미지 응답 HTTP %s (무시)", resp.status)
+                    return None
+                body = await resp.text(errors="replace")
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        logger.debug("DuckDuckGo 이미지 검색 시간 초과(무시): %s", exc)
+        return None
+    except aiohttp.ClientError as exc:
+        logger.debug("DuckDuckGo 이미지 요청 실패(무시): %s", exc)
+        return None
+    except Exception as exc:
+        logger.debug("DuckDuckGo 이미지 검색 중 오류(무시): %s", exc)
+        return None
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return None
+    return pick_ddg_image_url(payload)
+
+
 def _safe_web_url(url: str) -> str:
     """마크다운 링크 `[제목](URL)` 안에서 깨지지 않게 URL을 다듬는다."""
     return (
@@ -2176,7 +2323,10 @@ def _safe_web_summary(text: str) -> str:
 
 
 def build_web_search_embed(
-    query: str, web_results: Sequence[WebSearchResult]
+    query: str,
+    web_results: Sequence[WebSearchResult],
+    *,
+    thumbnail_url: Optional[str] = None,
 ) -> discord.Embed:
     """위키백과 문서가 없을 때 보여 줄 웹 검색 결과 임베드(최대 4문장 요약)."""
     cleaned = (query or "").strip()
@@ -2195,6 +2345,8 @@ def build_web_search_embed(
         f"[구글에서 검색]({build_google_search_url(cleaned)})"
     )
     embed.add_field(name="더 보기", value=_clip_embed_value(links), inline=False)
+    if _is_valid_image_thumbnail_url(thumbnail_url):
+        embed.set_thumbnail(url=thumbnail_url.strip())
     return embed
 
 
@@ -5996,7 +6148,14 @@ class MusicBot(commands.Bot):
             if not summary_result.not_found:
                 await safe_send(ctx, f"❌ {summary_result}")
             elif web_results:
-                await safe_send(ctx, embed=build_web_search_embed(query, web_results))
+                # 위키백과에 없을 때만 대표 사진을 찾는다(위키 조회는 빠르게 유지).
+                thumbnail_url = await fetch_web_image_url(query)
+                await safe_send(
+                    ctx,
+                    embed=build_web_search_embed(
+                        query, web_results, thumbnail_url=thumbnail_url
+                    ),
+                )
             else:
                 await safe_send(ctx, build_wiki_not_found_message(query))
             return
@@ -6024,14 +6183,42 @@ class MusicBot(commands.Bot):
                 logger.debug("위키백과 단축 검색 실패(무시): %s — %s", cleaned, exc)
                 return False
             try:
-                web_results = await fetch_web_search_results(cleaned, limit=3)
+                web_result, image_result = await asyncio.gather(
+                    fetch_web_search_results(cleaned, limit=3),
+                    fetch_web_image_url(cleaned),
+                    return_exceptions=True,
+                )
             except Exception:
                 logger.exception("단축 검색 웹 검색 중 예외(무시): %s", cleaned)
                 return False
+            if isinstance(web_result, BaseException) and not isinstance(
+                web_result, Exception
+            ):
+                raise web_result
+            if isinstance(image_result, BaseException) and not isinstance(
+                image_result, Exception
+            ):
+                raise image_result
+            if isinstance(web_result, Exception):
+                logger.debug(
+                    "단축 검색 웹 검색 중 예외(무시): %s — %s", cleaned, web_result
+                )
+                return False
+            web_results: List[WebSearchResult] = (
+                [item for item in web_result if isinstance(item, WebSearchResult)]
+                if isinstance(web_result, list)
+                else []
+            )
             if not web_results:
                 logger.debug("위키백과·웹 검색 결과 없음(무시): %s", cleaned)
                 return False
-            await safe_send(ctx, embed=build_web_search_embed(cleaned, web_results))
+            thumbnail_url = image_result if isinstance(image_result, str) else None
+            await safe_send(
+                ctx,
+                embed=build_web_search_embed(
+                    cleaned, web_results, thumbnail_url=thumbnail_url
+                ),
+            )
             return True
         except Exception:
             logger.exception("위키백과 단축 검색 중 예외(무시): %s", cleaned)

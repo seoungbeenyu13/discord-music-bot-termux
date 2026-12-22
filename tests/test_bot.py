@@ -2130,7 +2130,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 6.0"
+    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 6.1"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2224,7 +2224,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.0"
+    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.1"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     field_names = [field.name for field in embed.fields]
@@ -3917,8 +3917,12 @@ def test_handle_search_sends_wiki_embed_when_found(monkeypatch):
         web_calls.append((query, kwargs))
         return []
 
+    async def forbidden_image_fetch(*args, **kwargs):
+        raise AssertionError("위키백과 문서가 있으면 대표 사진을 찾지 않는다")
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
     monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", forbidden_image_fetch)
 
     asyncio.run(bot.handle_search(ctx, "리센느"))
 
@@ -3981,8 +3985,12 @@ def test_command_not_found_shorthand_triggers_lookup_and_sends_embed(monkeypatch
     async def forbidden_web_fetch(*args, **kwargs):
         raise AssertionError("단축 입력에서는 DuckDuckGo 웹 검색을 호출하지 않는다")
 
+    async def forbidden_image_fetch(*args, **kwargs):
+        raise AssertionError("위키백과 문서가 있으면 대표 사진을 찾지 않는다")
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
     monkeypatch.setattr(bot_module, "fetch_web_search_results", forbidden_web_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", forbidden_image_fetch)
 
     asyncio.run(
         bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?리센느"))
@@ -4007,6 +4015,8 @@ def test_command_not_found_shorthand_falls_back_to_web_search_when_wiki_misses(
     ctx = _wiki_message_context("?텐코시부키")
     wiki_calls = []
     web_calls = []
+    image_calls = []
+    image_url = "https://tse1.mm.bing.net/th?id=tenkoshibuki"
 
     async def fake_fetch(query, **kwargs):
         wiki_calls.append(query)
@@ -4016,8 +4026,13 @@ def test_command_not_found_shorthand_falls_back_to_web_search_when_wiki_misses(
         web_calls.append((query, kwargs))
         return _web_results_sample()[:3]
 
+    async def fake_image_fetch(query, **kwargs):
+        image_calls.append(query)
+        return image_url
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
     monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", fake_image_fetch)
 
     asyncio.run(
         bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?텐코시부키"))
@@ -4025,11 +4040,13 @@ def test_command_not_found_shorthand_falls_back_to_web_search_when_wiki_misses(
 
     assert wiki_calls == ["텐코시부키"]
     assert web_calls == [("텐코시부키", {"limit": 3})]
+    assert image_calls == ["텐코시부키"]
     assert ctx.defer_calls == 0
     assert len(ctx.sent) == 1
     _, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     assert embed.title == "검색 결과: 텐코시부키"
+    assert embed.thumbnail.url == image_url
     assert embed.description == "리센느는 대한민국의 걸그룹이다."
     assert "[리센느 - 위키백과]" not in embed.description
     assert "example.com" not in embed.description
@@ -4063,8 +4080,12 @@ def test_command_not_found_shorthand_stays_silent_when_wiki_and_web_both_miss(
         web_calls.append((query, kwargs))
         return []
 
+    async def fake_image_fetch(query, **kwargs):
+        return None
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
     monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", fake_image_fetch)
 
     asyncio.run(
         bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?뭐야"))
@@ -4087,8 +4108,12 @@ def test_command_not_found_shorthand_stays_silent_when_web_search_raises(monkeyp
     async def broken_web_fetch(query, **kwargs):
         raise RuntimeError("web exploded")
 
+    async def fake_image_fetch(query, **kwargs):
+        return None
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
     monkeypatch.setattr(bot_module, "fetch_web_search_results", broken_web_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", fake_image_fetch)
 
     asyncio.run(
         bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?텐코시부키"))
@@ -4171,8 +4196,12 @@ def test_command_not_found_shorthand_ignores_noise_without_network_calls(
         web_calls.append(query)
         raise AssertionError("noise 입력에서는 웹 검색 호출이 없어야 한다")
 
+    async def forbidden_image_fetch(query, **kwargs):
+        raise AssertionError("noise 입력에서는 대표 사진 호출이 없어야 한다")
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
     monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", forbidden_image_fetch)
 
     asyncio.run(
         bot.on_command_error(
@@ -4432,6 +4461,229 @@ def test_fetch_web_search_results_returns_empty_on_failure(monkeypatch, failure)
     _patch_fake_session(monkeypatch, {url: failure})
 
     assert asyncio.run(bot_module.fetch_web_search_results("리센느")) == []
+
+
+def test_extract_ddg_vqd_handles_quotes_and_missing_token():
+    assert (
+        bot_module.extract_ddg_vqd('... vqd="4-127275687262662988" ...')
+        == "4-127275687262662988"
+    )
+    assert bot_module.extract_ddg_vqd("vqd='4-123-456'") == "4-123-456"
+    assert bot_module.extract_ddg_vqd("var x = vqd=4-12345&y=1") == "4-12345"
+    assert bot_module.extract_ddg_vqd("<html>no token</html>") is None
+    assert bot_module.extract_ddg_vqd("") is None
+    assert bot_module.extract_ddg_vqd(None) is None
+
+
+def test_build_duckduckgo_image_api_url_enables_safe_search_and_korean_region():
+    url = bot_module.build_duckduckgo_image_api_url("이나리", "4-12345")
+    assert url.startswith("https://duckduckgo.com/i.js?")
+    assert "l=kr-kr" in url
+    assert "o=json" in url
+    assert "q=%EC%9D%B4%EB%82%98%EB%A6%AC" in url
+    assert "vqd=4-12345" in url
+    assert "p=1" in url
+    assert bot_module.build_duckduckgo_vqd_url("이나리") == (
+        "https://duckduckgo.com/?q=%EC%9D%B4%EB%82%98%EB%A6%AC"
+    )
+
+
+def test_pick_ddg_image_url_prefers_thumbnail_and_skips_bad_or_ad_urls():
+    payload = {
+        "results": [
+            {
+                "thumbnail": "https://tse1.mm.bing.net/th?id=1",
+                "image": "https://example.com/1.jpg",
+            },
+            {
+                "thumbnail": "https://tse1.mm.bing.net/th?id=2",
+                "image": "https://example.com/2.jpg",
+            },
+        ]
+    }
+    assert bot_module.pick_ddg_image_url(payload) == (
+        "https://tse1.mm.bing.net/th?id=1"
+    )
+
+    # data URI·.svg·http 썸네일은 건너뛰고 https image 로 폴백
+    payload = {
+        "results": [
+            {
+                "thumbnail": "data:image/png;base64,AAAA",
+                "image": "https://example.com/a.jpg",
+            },
+            {
+                "thumbnail": "https://example.com/icon.svg",
+                "image": "https://example.com/b.jpg",
+            },
+            {
+                "thumbnail": "http://example.com/insecure.jpg",
+                "image": "https://example.com/c.jpg",
+            },
+        ]
+    }
+    assert bot_module.pick_ddg_image_url(payload) == "https://example.com/a.jpg"
+
+    # bannerpop 광고 URL 은 앞 5개 안에 더 나은 결과가 있으면 건너뛴다
+    payload = {
+        "results": [
+            {
+                "thumbnail": "https://bannerpop.example/ad.jpg",
+                "image": "https://bannerpop.example/ad2.jpg",
+            },
+            {
+                "thumbnail": "https://tse1.mm.bing.net/th?id=good",
+                "image": "https://example.com/good.jpg",
+            },
+        ]
+    }
+    assert bot_module.pick_ddg_image_url(payload) == (
+        "https://tse1.mm.bing.net/th?id=good"
+    )
+
+    # 앞 5개에 유효한 결과가 없으면 6번째는 보지 않는다
+    payload = {
+        "results": [{"thumbnail": "data:image/png;base64,AAAA"}] * 5
+        + [{"thumbnail": "https://tse1.mm.bing.net/th?id=late"}]
+    }
+    assert bot_module.pick_ddg_image_url(payload) is None
+
+    # bannerpop 뿐이면 어쩔 수 없이 그 값을 쓴다
+    only_ads = {"results": [{"thumbnail": "https://bannerpop.example/ad.jpg"}]}
+    assert bot_module.pick_ddg_image_url(only_ads) == (
+        "https://bannerpop.example/ad.jpg"
+    )
+
+    assert bot_module.pick_ddg_image_url({}) is None
+    assert bot_module.pick_ddg_image_url({"results": "not a list"}) is None
+    assert bot_module.pick_ddg_image_url(None) is None
+    assert bot_module.pick_ddg_image_url(
+        {"results": [{"thumbnail": "", "image": "not-a-url"}]}
+    ) is None
+
+
+def test_fetch_web_image_url_uses_vqd_and_returns_https_thumbnail(monkeypatch):
+    query = "이나리"
+    vqd_url = bot_module.build_duckduckgo_vqd_url(query)
+    api_url = bot_module.build_duckduckgo_image_api_url(query, "4-12345-678")
+    page = '<html><script>vqd="4-12345-678";</script></html>'
+    payload = {
+        "results": [
+            {
+                "thumbnail": "https://tse1.mm.bing.net/th?id=inari",
+                "image": "https://example.com/inari.jpg",
+            }
+        ]
+    }
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {vqd_url: (200, page), api_url: (200, json.dumps(payload))},
+    )
+
+    url = asyncio.run(bot_module.fetch_web_image_url(query))
+
+    assert url == "https://tse1.mm.bing.net/th?id=inari"
+    session = sessions[0]
+    assert session.requested_urls == [vqd_url, api_url]
+    assert session.headers["Referer"] == "https://duckduckgo.com/"
+    assert session.headers["User-Agent"] == bot_module.DDG_USER_AGENT
+    assert session.timeout.total == 6.0
+    assert session.closed is True
+    # 이미지 API 요청은 브라우저 fetch 헤더를 함께 보낸다(DDG 202 challenge 회피)
+    api_headers = session.request_kwargs[1]["headers"]
+    assert api_headers["Referer"] == "https://duckduckgo.com/"
+    assert api_headers["Sec-Fetch-Mode"] == "cors"
+    assert api_headers["Sec-Fetch-Site"] == "same-origin"
+    assert api_headers["Accept"] == "*/*"
+    # 이미지 API 요청에 SafeSearch(p=1)와 kr-kr 지역이 들어간다
+    assert "p=1" in session.requested_urls[1]
+    assert "l=kr-kr" in session.requested_urls[1]
+    # 빈 검색어는 요청 없이 None
+    assert asyncio.run(bot_module.fetch_web_image_url("  ")) is None
+
+
+def test_fetch_web_image_url_returns_none_without_vqd_token(monkeypatch):
+    query = "이나리"
+    vqd_url = bot_module.build_duckduckgo_vqd_url(query)
+    sessions = _patch_fake_session(
+        monkeypatch, {vqd_url: (200, "<html>no token</html>")}
+    )
+
+    assert asyncio.run(bot_module.fetch_web_image_url(query)) is None
+    assert sessions[0].requested_urls == [vqd_url]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        (500, "server error"),
+        (503, "unavailable"),
+        asyncio.TimeoutError(),
+        aiohttp.ClientError("boom"),
+    ],
+)
+def test_fetch_web_image_url_returns_none_on_vqd_failure(monkeypatch, failure):
+    query = "이나리"
+    vqd_url = bot_module.build_duckduckgo_vqd_url(query)
+    _patch_fake_session(monkeypatch, {vqd_url: failure})
+
+    assert asyncio.run(bot_module.fetch_web_image_url(query)) is None
+
+
+def test_fetch_web_image_url_handles_api_failures_and_bad_json(monkeypatch):
+    query = "이나리"
+    vqd_url = bot_module.build_duckduckgo_vqd_url(query)
+    api_url = bot_module.build_duckduckgo_image_api_url(query, "4-1")
+    page = '<html>vqd="4-1"</html>'
+
+    for api_response in [
+        (500, "err"),
+        (503, "unavailable"),
+        asyncio.TimeoutError(),
+        aiohttp.ClientError("boom"),
+        (200, "{not json"),
+        (200, "[]"),
+    ]:
+        _patch_fake_session(
+            monkeypatch, {vqd_url: (200, page), api_url: api_response}
+        )
+        assert asyncio.run(bot_module.fetch_web_image_url(query)) is None
+
+
+def test_build_web_search_embed_sets_thumbnail_only_for_valid_url():
+    results = _web_results_sample()[:1]
+    thumb = "https://tse1.mm.bing.net/th?id=inari"
+
+    with_image = bot_module.build_web_search_embed(
+        "이나리", results, thumbnail_url=thumb
+    )
+    assert with_image.thumbnail.url == thumb
+
+    without_image = bot_module.build_web_search_embed("이나리", results)
+    assert without_image.thumbnail.url is None
+
+    none_image = bot_module.build_web_search_embed(
+        "이나리", results, thumbnail_url=None
+    )
+    assert none_image.thumbnail.url is None
+
+    http_image = bot_module.build_web_search_embed(
+        "이나리", results, thumbnail_url="http://example.com/a.jpg"
+    )
+    assert http_image.thumbnail.url == "http://example.com/a.jpg"
+
+    for bad in [
+        "",
+        "   ",
+        "data:image/png;base64,AAAA",
+        "javascript:alert(1)",
+        "https://",
+        "not-a-url",
+    ]:
+        embed = bot_module.build_web_search_embed(
+            "이나리", results, thumbnail_url=bad
+        )
+        assert embed.thumbnail.url is None
 
 
 def test_summarize_web_results_cleans_noise_and_caps_at_four_sentences():
@@ -4757,6 +5009,8 @@ def test_handle_search_combines_wiki_and_web_results(monkeypatch):
 def test_handle_search_shows_web_results_when_wiki_not_found(monkeypatch):
     bot = bot_module.MusicBot()
     ctx = FakeContext(FakeGuild(94, FakeVoiceClient()))
+    image_calls = []
+    image_url = "https://tse2.mm.bing.net/th?id=rescence"
 
     async def fake_wiki_fetch(query, **kwargs):
         raise bot_module.WikiError(bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True)
@@ -4764,17 +5018,24 @@ def test_handle_search_shows_web_results_when_wiki_not_found(monkeypatch):
     async def fake_web_fetch(query, **kwargs):
         return _web_results_sample()[:3]
 
+    async def fake_image_fetch(query, **kwargs):
+        image_calls.append(query)
+        return image_url
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_wiki_fetch)
     monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", fake_image_fetch)
 
     asyncio.run(bot.handle_search(ctx, "리센느"))
 
     assert ctx.defer_calls == 1
+    assert image_calls == ["리센느"]
     assert len(ctx.sent) == 1
     args, kwargs = ctx.sent[-1]
     assert args == (None,)
     embed = kwargs["embed"]
     assert embed.title == "검색 결과: 리센느"
+    assert embed.thumbnail.url == image_url
     # 원시 링크 목록 대신 깔끔한 요약 문단만 보여 준다
     assert embed.description == "리센느는 대한민국의 걸그룹이다."
     assert "example.com" not in embed.description
@@ -9124,12 +9385,12 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_6_0():
+def test_version_file_exists_with_6_1():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "6.0\n"
-    assert bot_module.load_bot_ui_version() == "6.0"
-    assert bot_module.format_bot_ui_version() == "Bot UI 6.0"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "6.0"
+    assert version_path.read_text(encoding="utf-8") == "6.1\n"
+    assert bot_module.load_bot_ui_version() == "6.1"
+    assert bot_module.format_bot_ui_version() == "Bot UI 6.1"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "6.1"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -9144,10 +9405,10 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "6.2"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "6.0"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "6.1"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "6.0"
+    assert bot_module.load_bot_ui_version(str(missing)) == "6.1"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -9157,9 +9418,10 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module._to_script_text("Bot UI") == "𝓑𝓸𝓽 𝓤𝓘"
     assert bot_module.BOT_UI_DISPLAY_NAME == "𝓑𝓸𝓽 𝓤𝓘"
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
+    assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(6.0)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
+    # version 생략 시 VERSION 파일(6.1)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -9205,7 +9467,7 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot._startup_greeting_sent is True
 
 
@@ -9256,7 +9518,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -9327,18 +9589,18 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 6.0"
+    assert _embed_fields(embed)["버전"] == "Bot UI 6.1"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
-    changed.write_text("6.0\n", encoding="utf-8")
+    changed.write_text("6.1\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
-    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 6.0"
+    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 6.1"
 
     ctx = FakeContext(FakeGuild(99, FakeVoiceClient()))
     asyncio.run(bot_module.help_command.callback(ctx))
     help_embed = ctx.sent[-1][1]["embed"]
-    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.0"
+    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.1"
     assert getattr(help_embed.footer, "text", None) in (None, "")
 
 
@@ -9346,7 +9608,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "6.0" in readme
+    assert "6.1" in readme
     assert "5.3" not in readme
     assert "X.0 → X.1 → X.2 → X.3 → (X+1).0" in readme
     assert ".3" in readme
@@ -9357,4 +9619,4 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟔.𝟎*" in env_example
+    assert "*𝟔.𝟏*" in env_example
