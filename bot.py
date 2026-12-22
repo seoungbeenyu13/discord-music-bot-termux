@@ -22,11 +22,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Deque, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -65,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "7.3"
+DEFAULT_BOT_UI_VERSION = "8.0"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -98,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(7.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(8.0)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -109,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 7.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 8.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟎*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -515,13 +516,46 @@ def build_ffmpeg_before_options(
 # yt-dlp 표준출력 → ffmpeg 표준입력 파이프 스트리밍 (임시 파일 없이 바로 재생)
 PIPE_YTDLP_FORMAT = "bestaudio[ext=webm]/bestaudio/best"
 PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS = 2.0
+# yt-dlp가 한 번에 읽고 쓰는 양을 늘려 작은 조각이 띄엄띄엄 오는 현상을 줄인다
+PIPE_YTDLP_BUFFER_SIZE = "64K"
+# 파이프 버퍼도 넉넉히 잡아 폰(Termux)의 순간적인 CPU/IO 지연을 흡수한다
+PIPE_PROCESS_BUFSIZE = 65536
+# ffmpeg 입력 패킷 큐를 키우고, 약간의 타임스탬프 흔들림은 피치 왜곡 없이 펴 준다
+PIPE_FFMPEG_BEFORE_OPTIONS = "-thread_queue_size 1024"
+PIPE_FFMPEG_OPTIONS = f"{FFMPEG_OPTIONS} -af aresample=async=1:first_pts=0"
+# 파이프를 시도할 유튜브 player_client 순서. None = yt-dlp 기본 자동 선택.
+# 첫 시도(기본)가 403·'봇 확인' 등으로 실패하면 android 클라이언트로 1회 폴백한다.
+PIPE_PLAYER_CLIENT_SEQUENCE: Tuple[Optional[str], ...] = (None, "android")
+# yt-dlp stderr는 계속 읽어 비우되(파이프 막힘 방지) 마지막 일부만 보관한다
+PIPE_STDERR_MAX_BYTES = 4096
+PIPE_STDERR_LOG_LIMIT = 400
+PIPE_STDERR_DRAIN_READ_SIZE = 1024
 
 
-def build_ytdlp_pipe_command(webpage_url: str) -> List[str]:
+def next_pipe_player_client(current: Optional[str]) -> Optional[str]:
+    """파이프 재생이 실패했을 때 다음에 시도할 player_client. 더 없으면 None."""
+    sequence = PIPE_PLAYER_CLIENT_SEQUENCE
+    if current is None:
+        index = 0
+    else:
+        try:
+            index = sequence.index(current)
+        except ValueError:
+            return None
+    if index + 1 < len(sequence):
+        return sequence[index + 1]
+    return None
+
+
+def build_ytdlp_pipe_command(
+    webpage_url: str, *, player_client: Optional[str] = None
+) -> List[str]:
     """유튜브 영상을 표준출력(`-o -`)으로 바로 흘려보내는 yt-dlp 명령을 만든다.
 
     `yt-dlp` 실행 파일이 PATH 에 없는 Termux 환경에서도 되도록
     지금 봇을 돌리는 파이썬으로 `python -m yt_dlp` 를 실행한다.
+    player_client 를 주면 `--extractor-args youtube:player_client=<client>` 로
+    유튜브 클라이언트를 지정한다(예: android). None 이면 yt-dlp 기본 선택에 맡긴다.
     """
     command = [
         sys.executable,
@@ -531,11 +565,15 @@ def build_ytdlp_pipe_command(webpage_url: str) -> List[str]:
         "--quiet",
         "--no-warnings",
         "--force-ipv4",
+        "--buffer-size",
+        PIPE_YTDLP_BUFFER_SIZE,
         "-f",
         PIPE_YTDLP_FORMAT,
         "-o",
         "-",
     ]
+    if player_client:
+        command.extend(["--extractor-args", f"youtube:player_client={player_client}"])
     if COOKIES_FILE:
         command.extend(["--cookies", os.path.expanduser(COOKIES_FILE)])
     command.append(webpage_url)
@@ -543,33 +581,107 @@ def build_ytdlp_pipe_command(webpage_url: str) -> List[str]:
 
 
 def spawn_ytdlp_pipe_process(command: Sequence[str]) -> subprocess.Popen:
-    """yt-dlp 파이프 프로세스를 띄운다. (테스트에서 가짜 프로세스로 바꿔 끼우는 지점)"""
+    """yt-dlp 파이프 프로세스를 띄운다. (테스트에서 가짜 프로세스로 바꿔 끼우는 지점)
+
+    stderr 는 파이프로 받아 PipedYTDLSource 가 PipeStderrDrain 으로 계속 비운다.
+    (읽지 않고 두면 파이프 버퍼가 차서 yt-dlp 가 멈출 수 있다)
+    """
     return subprocess.Popen(
         list(command),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        bufsize=0,
+        stderr=subprocess.PIPE,
+        bufsize=PIPE_PROCESS_BUFSIZE,
     )
+
+
+class PipeStderrDrain:
+    """yt-dlp stderr 를 백그라운드 스레드로 계속 읽으며 마지막 일부만 보관한다.
+
+    stderr 를 subprocess.DEVNULL 로 버리면 403·'봇 확인' 같은 실패 원인이 로그에
+    전혀 남지 않고, 파이프를 비우지 않으면 버퍼가 차서 프로세스가 멈춘다.
+    그래서 스레드 하나로 끝까지 읽어 비우면서 마지막 PIPE_STDERR_MAX_BYTES 바이트만 남긴다.
+    """
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._buffer = bytearray()
+        self._thread: Optional[threading.Thread] = None
+        if stream is not None:
+            self._thread = threading.Thread(
+                target=self._drain, name="ytdlp-pipe-stderr", daemon=True
+            )
+            self._thread.start()
+
+    def _drain(self) -> None:
+        stream = self._stream
+        if stream is None:
+            return
+        reader = getattr(stream, "read1", None) or stream.read
+        try:
+            while True:
+                chunk = reader(PIPE_STDERR_DRAIN_READ_SIZE)
+                if not chunk:
+                    break
+                if isinstance(chunk, str):
+                    chunk = chunk.encode("utf-8", "replace")
+                with self._lock:
+                    self._buffer.extend(chunk)
+                    overflow = len(self._buffer) - PIPE_STDERR_MAX_BYTES
+                    if overflow > 0:
+                        del self._buffer[:overflow]
+        except Exception:
+            # 스트림이 닫히는 등으로 읽기가 끝나면 조용히 멈춘다
+            pass
+
+    def tail(
+        self, limit: int = PIPE_STDERR_LOG_LIMIT, *, wait_timeout: float = 0.0
+    ) -> str:
+        if wait_timeout > 0:
+            self.finish(wait_timeout)
+        limit = max(1, int(limit))
+        with self._lock:
+            data = bytes(self._buffer[-limit:])
+        return data.decode("utf-8", "replace").strip()
+
+    def finish(self, timeout: Optional[float] = None) -> None:
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            try:
+                thread.join(timeout)
+            except RuntimeError:
+                pass
 
 
 class PipedYTDLSource(discord.AudioSource):
     """yt-dlp 표준출력 → ffmpeg 표준입력 파이프로 디스크 저장 없이 재생하는 소스."""
 
-    def __init__(self, webpage_url: str, *, executable: str = "ffmpeg") -> None:
+    def __init__(
+        self,
+        webpage_url: str,
+        *,
+        executable: str = "ffmpeg",
+        player_client: Optional[str] = None,
+    ) -> None:
         self.webpage_url = webpage_url
-        self.command = build_ytdlp_pipe_command(webpage_url)
+        self.player_client = player_client
+        self.command = build_ytdlp_pipe_command(webpage_url, player_client=player_client)
         self.process: Optional[subprocess.Popen] = None
         self.audio: Optional[discord.FFmpegPCMAudio] = None
         self._closed = False
+        self._stderr = PipeStderrDrain(None)
+        self._failure_logged = False
 
         self.process = spawn_ytdlp_pipe_process(self.command)
+        self._stderr = PipeStderrDrain(getattr(self.process, "stderr", None))
         try:
             self.audio = discord.FFmpegPCMAudio(
                 self.process.stdout,
                 executable=executable,
                 pipe=True,
-                options=FFMPEG_OPTIONS,
+                before_options=PIPE_FFMPEG_BEFORE_OPTIONS,
+                options=PIPE_FFMPEG_OPTIONS,
             )
         except Exception:
             self.cleanup()
@@ -582,6 +694,45 @@ class PipedYTDLSource(discord.AudioSource):
 
     def is_opus(self) -> bool:
         return bool(self.audio is not None and self.audio.is_opus())
+
+    def _poll_returncode(self) -> Optional[int]:
+        proc = self.process
+        if proc is None:
+            return None
+        try:
+            return proc.poll()
+        except Exception:
+            return None
+
+    def failure_snapshot(self) -> Optional[Dict[str, object]]:
+        """yt-dlp 파이프가 스스로 비정상 종료(returncode != 0)했으면 오류 정보를 돌려준다.
+
+        ffmpeg가 일찍 끝난 이유가 403·'봇 확인' 같은 파이프 자체의 시작 실패인지
+        구분하는 데 쓰며, 이때만 stderr 마지막 ~400자를 로그로 남긴다.
+        """
+        code = self._poll_returncode()
+        if code in (None, 0):
+            return None
+        stderr_tail = self._stderr.tail(
+            PIPE_STDERR_LOG_LIMIT, wait_timeout=PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS
+        )
+        self._log_failure_once(code, stderr_tail)
+        return {
+            "returncode": code,
+            "stderr": stderr_tail,
+            "player_client": self.player_client,
+        }
+
+    def _log_failure_once(self, code: int, stderr_tail: str) -> None:
+        if self._failure_logged:
+            return
+        self._failure_logged = True
+        logger.warning(
+            "yt-dlp 파이프 비정상 종료(code=%s, player_client=%s): %s",
+            code,
+            self.player_client or "default",
+            stderr_tail or "(stderr 없음)",
+        )
 
     def cleanup(self) -> None:
         """ffmpeg 와 yt-dlp 프로세스를 모두 정리한다. 여러 번 불려도 안전하다."""
@@ -610,9 +761,12 @@ class PipedYTDLSource(discord.AudioSource):
     def _terminate_process(self) -> None:
         proc = self.process
         if proc is None:
+            self._stderr.finish(timeout=PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS)
             return
+        terminated_by_us = False
         try:
             if proc.poll() is None:
+                terminated_by_us = True
                 proc.terminate()
                 try:
                     proc.wait(timeout=PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS)
@@ -628,6 +782,13 @@ class PipedYTDLSource(discord.AudioSource):
         except Exception:
             logger.debug("yt-dlp 파이프 프로세스 종료 중 오류(무시)", exc_info=True)
         finally:
+            self._stderr.finish(timeout=PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS)
+            if not terminated_by_us:
+                code = self._poll_returncode()
+                if code not in (None, 0):
+                    self._log_failure_once(
+                        code, self._stderr.tail(PIPE_STDERR_LOG_LIMIT)
+                    )
             for name in ("stdout", "stdin", "stderr"):
                 stream = getattr(proc, name, None)
                 close = getattr(stream, "close", None)
@@ -641,6 +802,24 @@ class PipedYTDLSource(discord.AudioSource):
 def is_drm_download_error(exc: Exception) -> bool:
     """yt-dlp 예외 메시지에 DRM 관련 문구가 있는지 대소문자 구분 없이 확인한다."""
     return "drm" in str(exc).lower()
+
+
+# yt-dlp 기본 클라이언트가 실패했을 때 android 로 다시 시도할 만한 오류 문구
+YOUTUBE_CLIENT_FALLBACK_ERROR_MARKERS = (
+    "sign in to confirm",
+    "not a bot",
+    "http error 403",
+    "403: forbidden",
+    "unable to download api page",
+)
+
+
+def is_youtube_client_fallback_error(exc: Exception) -> bool:
+    """기본 클라이언트 문제(DRM·403·'봇 확인')로 android 재시도가 의미 있는 오류인지."""
+    if is_drm_download_error(exc):
+        return True
+    low = str(exc).lower()
+    return any(marker in low for marker in YOUTUBE_CLIENT_FALLBACK_ERROR_MARKERS)
 
 
 def build_drm_fallback_ytdl_options(base_options: Optional[dict] = None) -> dict:
@@ -689,19 +868,27 @@ def run_with_drm_fallback(
     base_options: Optional[dict] = None,
     *,
     before_retry=None,
+    should_retry=None,
 ):
-    """attempt(options)를 실행하고, DRM DownloadError면 android 클라이언트로 1회만 재시도한다.
+    """attempt(options)를 실행하고, DRM·유튜브 클라이언트 오류면 android 클라이언트로 1회만 재시도한다.
 
     attempt()는 받은 옵션으로 실제 yt-dlp 호출을 수행하는 함수다.
+    should_retry 를 주면 그 판정 함수로 재시도 여부를 정한다(기본: DRM 오류만).
     재시도 전에 before_retry가 있으면 호출해 이전 시도의 임시 파일을 정리할 수 있다.
     """
     base = copy.deepcopy(YTDL_OPTIONS if base_options is None else base_options)
+    predicate = should_retry or is_drm_download_error
     try:
         return attempt(base)
     except yt_dlp.utils.DownloadError as exc:
-        if not is_drm_download_error(exc):
+        if not predicate(exc):
             raise
-        logger.warning("YouTube DRM 오류 감지 — android 클라이언트로 1회 재시도: %s", exc)
+        if is_drm_download_error(exc):
+            logger.warning("YouTube DRM 오류 감지 — android 클라이언트로 1회 재시도: %s", exc)
+        else:
+            logger.warning(
+                "YouTube 클라이언트 오류 감지 — android 클라이언트로 1회 재시도: %s", exc
+            )
         if before_retry is not None:
             before_retry()
         return attempt(build_drm_fallback_ytdl_options(base))
@@ -4228,6 +4415,8 @@ class Track:
     http_headers: Dict[str, str] = field(default_factory=dict)
     local_path: Optional[str] = None
     retried_download: bool = False
+    # 파이프 재생에 쓴 youtube player_client (None = yt-dlp 기본, "android" = 1회 폴백 시도)
+    pipe_player_client: Optional[str] = None
 
     @property
     def duration_text(self) -> str:
@@ -5529,7 +5718,10 @@ class MusicBot(commands.Bot):
 
         try:
             path = run_with_drm_fallback(
-                attempt, base_options, before_retry=clear_tmp_files
+                attempt,
+                base_options,
+                before_retry=clear_tmp_files,
+                should_retry=is_youtube_client_fallback_error,
             )
             if path:
                 return path
@@ -6073,6 +6265,26 @@ class MusicBot(commands.Bot):
         state = self.get_state(guild_id)
         await self.advance(guild, state, finished_token=token, error=error)
 
+    @staticmethod
+    def _snapshot_pipe_failure(
+        source: Optional[discord.AudioSource],
+    ) -> Optional[Dict[str, object]]:
+        """PCMVolumeTransformer 로 감싼 소스에서 PipedYTDLSource 를 찾아 실패 정보를 얻는다."""
+        seen: Set[int] = set()
+        current = source
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if isinstance(current, PipedYTDLSource):
+                try:
+                    return current.failure_snapshot()
+                except Exception:
+                    logger.debug(
+                        "yt-dlp 파이프 실패 확인 중 오류(무시)", exc_info=True
+                    )
+                    return None
+            current = getattr(current, "original", None)
+        return None
+
     def is_abnormal_stream_end(
         self,
         state: GuildState,
@@ -6149,7 +6361,9 @@ class MusicBot(commands.Bot):
             state.skip_requested = False
 
             if finished is not None:
-                # 이전 곡의 파이프(yt-dlp·ffmpeg) 프로세스를 정리한다
+                # 이전 곡의 파이프(yt-dlp·ffmpeg) 프로세스를 정리한다.
+                # 정리하기 전에 yt-dlp 가 스스로 비정상 종료(403·'봇 확인' 등)했는지 확인해 둔다.
+                pipe_failure = self._snapshot_pipe_failure(state.current_source)
                 self._cleanup_source(state.current_source)
                 state.current_source = None
                 failed = self.is_abnormal_stream_end(state, finished, error, skip_requested)
@@ -6169,26 +6383,52 @@ class MusicBot(commands.Bot):
                             finished.duration,
                             finished.title,
                         )
-                    fallback_track: Optional[Track] = None
+                    pipe_retry_track: Optional[Track] = None
                     if (
-                        finished.local_path is None
+                        pipe_failure is not None
+                        and finished.local_path is None
                         and not finished.retried_download
                         and finished.webpage_url
                     ):
-                        fallback_track = await self._create_fallback_track(finished)
-                    if fallback_track is not None:
-                        state.queue.appendleft(fallback_track)
+                        next_client = next_pipe_player_client(finished.pipe_player_client)
+                        if next_client is not None:
+                            pipe_retry_track = replace(
+                                finished, pipe_player_client=next_client
+                            )
+                    if pipe_retry_track is not None:
+                        state.queue.appendleft(pipe_retry_track)
+                        logger.warning(
+                            "yt-dlp 파이프 재생 실패(code=%s) — %s 클라이언트로 1회 재시도: %s",
+                            pipe_failure.get("returncode"),
+                            pipe_retry_track.pipe_player_client,
+                            finished.title,
+                        )
                         await self.notify(
                             state,
-                            f"⚠️ **{safe_title(finished.title, 50)}** 스트리밍 재생에 실패해 "
-                            "오디오를 임시로 내려받아 다시 시도할게요.",
+                            f"⚠️ **{safe_title(finished.title, 50)}** 파이프 재생에 실패해 "
+                            f"`{pipe_retry_track.pipe_player_client}` 클라이언트로 다시 시도할게요.",
                         )
                     else:
-                        await self.notify(
-                            state,
-                            f"⚠️ **{safe_title(finished.title, 50)}** 재생 중 문제가 생겨 "
-                            "다음 곡으로 넘어갔어요.",
-                        )
+                        fallback_track: Optional[Track] = None
+                        if (
+                            finished.local_path is None
+                            and not finished.retried_download
+                            and finished.webpage_url
+                        ):
+                            fallback_track = await self._create_fallback_track(finished)
+                        if fallback_track is not None:
+                            state.queue.appendleft(fallback_track)
+                            await self.notify(
+                                state,
+                                f"⚠️ **{safe_title(finished.title, 50)}** 스트리밍 재생에 실패해 "
+                                "오디오를 임시로 내려받아 다시 시도할게요.",
+                            )
+                        else:
+                            await self.notify(
+                                state,
+                                f"⚠️ **{safe_title(finished.title, 50)}** 재생 중 문제가 생겨 "
+                                "다음 곡으로 넘어갔어요.",
+                            )
                     self._cleanup_track(finished)
                 elif skip_requested:
                     self._cleanup_track(finished)
@@ -6236,7 +6476,10 @@ class MusicBot(commands.Bot):
                         )
                     elif track.webpage_url:
                         # 임시 파일 없이 yt-dlp → ffmpeg 파이프로 실시간 스트리밍한다
-                        raw_source = PipedYTDLSource(track.webpage_url)
+                        raw_source = PipedYTDLSource(
+                            track.webpage_url,
+                            player_client=track.pipe_player_client,
+                        )
                     else:
                         raw_source = discord.FFmpegPCMAudio(
                             track.stream_url,
@@ -6890,7 +7133,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟎*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
