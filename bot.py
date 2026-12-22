@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "9.1"
+DEFAULT_BOT_UI_VERSION = "9.2"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.1)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.2)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 9.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 9.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -538,11 +538,12 @@ PIPE_FFMPEG_BEFORE_OPTIONS = None
 # 초반 배속 현상을 일으키므로 제거했다. (BEFORE_OPTIONS 도 쓰지 않는다)
 PIPE_FFMPEG_OPTIONS = FFMPEG_OPTIONS
 # 파이프를 시도할 유튜브 player_client 순서. None = yt-dlp 기본 자동 선택.
-# 첫 시도(기본)가 403·'봇 확인'·포맷 없음 등으로 실패하면 android → tv → web_safari 순으로 폴백한다.
+# 첫 시도(기본)가 403·'봇 확인'·포맷 없음 등으로 실패하면 android → web_embedded → web_safari 순으로 폴백한다.
+# (2026 yt-dlp 지침: tv 클라이언트는 깨져 있어 피하고 web_embedded·android·web_safari 를 사용)
 PIPE_PLAYER_CLIENT_SEQUENCE: Tuple[Optional[str], ...] = (
     None,
     "android",
-    "tv",
+    "web_embedded",
     "web_safari",
 )
 # 파이프·임시 다운로드 폴백에서 차례로 시도할 클라이언트(기본 자동 선택 제외)
@@ -977,7 +978,7 @@ def run_with_drm_fallback(
 
     attempt()는 받은 옵션으로 실제 yt-dlp 호출을 수행하는 함수다.
     should_retry 를 주면 그 판정 함수로 재시도 여부를 정한다(기본: DRM 오류만).
-    fallback_clients 를 주면 그 순서대로(예: android → tv → web_safari) 차례로 시도하고,
+    fallback_clients 를 주면 그 순서대로(예: android → web_embedded → web_safari) 차례로 시도하고,
     없으면 기존처럼 android 클라이언트로 1회만 재시도한다.
     재시도 전에 before_retry가 있으면 호출해 이전 시도의 임시 파일을 정리할 수 있다.
     """
@@ -5511,6 +5512,7 @@ WORDCHAIN_MODE_LABELS = {
 WORDCHAIN_PHASE_LOBBY = "lobby"
 WORDCHAIN_PHASE_PLAYING = "playing"
 WORDCHAIN_LOBBY_SECONDS = 5
+WORDCHAIN_TURN_SECONDS = 8
 WORDCHAIN_BOT_NAME = "봇"
 WORDCHAIN_WORD_RE = re.compile(r"^[가-힣]{2,}$")
 WORDCHAIN_START_ALIASES = {"시작", "start", "멀티", "multi", "함께", "여럿"}
@@ -5522,6 +5524,10 @@ WORDCHAIN_LEAVE_ALIASES = {"나가기", "퇴장", "leave"}
 WORDCHAIN_NO_GAME_MESSAGE = "진행 중인 끝말잇기가 없어요."
 WORDCHAIN_LOOKUP_FAILED_MESSAGE = "단어를 확인하지 못했어요. 잠시 후 다시 시도해 주세요."
 WORDCHAIN_WIKI_TIMEOUT_SECONDS = 5.0
+# /summary/{word} 가 404 일 때 띄어쓰기·다른 표기까지 찾아 주는 한국어 위키백과 검색 API
+WORDCHAIN_WIKI_SEARCH_URL = "https://ko.wikipedia.org/w/api.php"
+WORDCHAIN_WIKI_SEARCH_LIMIT = 5
+WORDCHAIN_WIKI_SEARCH_TIMEOUT_SECONDS = 4.0
 
 HANGUL_BASE = 0xAC00
 HANGUL_CHOSEONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
@@ -5722,6 +5728,20 @@ class WordChainGame:
     chain_count: int = 0
     used_words: Set[str] = field(default_factory=set)
     created_at: float = field(default_factory=time.time)
+    turn_task: Optional[asyncio.Task] = field(default=None, repr=False, compare=False)
+
+    def cancel_turn_task(self) -> None:
+        """진행 중인 턴 제한 타이머를 안전하게 취소한다."""
+        task = self.turn_task
+        self.turn_task = None
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is not current:
+            task.cancel()
 
     def required_starts(self) -> Set[str]:
         if not self.current_word:
@@ -5875,10 +5895,65 @@ def parse_wordchain_wiki_summary(status: int, payload: object) -> bool:
     return bool(title or extract)
 
 
+def build_wordchain_wiki_search_url(word: str) -> str:
+    """한국어 위키백과 검색 API 주소. (상위 5개 검색 결과) """
+    query = urllib.parse.quote((word or "").strip())
+    return (
+        f"{WORDCHAIN_WIKI_SEARCH_URL}?action=query&list=search"
+        f"&srsearch={query}&srlimit={WORDCHAIN_WIKI_SEARCH_LIMIT}&format=json"
+    )
+
+
+def _normalize_wordchain_search_text(text: str) -> str:
+    """검색 비교용으로 모든 공백을 지운다. (사과 주스 ↔ 사과주스)"""
+    return re.sub(r"\s+", "", text or "")
+
+
+def _strip_wiki_search_snippet(snippet: str) -> str:
+    """검색 결과 snippet 에서 HTML 태그를 지우고 엔티티를 풀어 준다."""
+    return html.unescape(re.sub(r"<[^>]+>", "", snippet or ""))
+
+
+def parse_wordchain_wiki_search(payload: object, word: str) -> bool:
+    """한국어 위키백과 검색 결과 상위 5개에서 단어가 실제로 쓰이는지 판정한다.
+
+    공백을 지운 제목이 단어와 같거나(사과주스 ↔ 사과 주스), 괄호를 뺀 제목·요약
+    안에 같은 낱말이 정확히 들어 있으면 인정한다. 검색 결과가 없거나 상관없으면 거절.
+    """
+    target = _normalize_wordchain_search_text((word or "").strip())
+    if not target or not isinstance(payload, dict):
+        return False
+    query = payload.get("query")
+    if not isinstance(query, dict):
+        return False
+    items = query.get("search")
+    if not isinstance(items, list):
+        return False
+    separators = r"[\s,·/\\|:;\[\]{}<>\"'“”‘’()]+"
+    for item in items[:WORDCHAIN_WIKI_SEARCH_LIMIT]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if title:
+            # 1) 제목 전체가 같은 단어 (공백 무시: 사과주스 ↔ 사과 주스)
+            if _normalize_wordchain_search_text(title) == target:
+                return True
+            # 2) 괄호 설명을 뺀 제목 안에 한 낱말로 정확히 들어 있는지
+            title_no_parens = re.sub(r"\([^)]*\)", " ", title)
+            for token in re.split(separators, title_no_parens):
+                if _normalize_wordchain_search_text(token) == target:
+                    return True
+        # 3) HTML 태그를 지운 요약에 공백을 빼고 같은 단어가 들어 있는지
+        snippet = _strip_wiki_search_snippet(str(item.get("snippet") or ""))
+        if target in _normalize_wordchain_search_text(snippet):
+            return True
+    return False
+
+
 async def fetch_wordchain_wiki_word(
     word: str, *, timeout: float = WORDCHAIN_WIKI_TIMEOUT_SECONDS
 ) -> bool:
-    """한국어 위키백과 REST summary 로 단어 존재를 확인한다."""
+    """한국어 위키백과 REST summary 로 확인하고, 404 면 검색 API로 한 번 더 확인한다."""
     url = build_wordchain_wiki_url(word)
     timeout_cfg = aiohttp.ClientTimeout(total=timeout)
     try:
@@ -5890,7 +5965,25 @@ async def fetch_wordchain_wiki_word(
         raise WordChainLookupError("위키백과 응답 시간 초과") from exc
     except aiohttp.ClientError as exc:
         raise WordChainLookupError(str(exc)) from exc
-    return parse_wordchain_wiki_summary(status, payload)
+    if status != 404:
+        return parse_wordchain_wiki_summary(status, payload)
+    # 404: 정확한 제목 문서가 없으니 검색 API로 띄어쓰기·다른 표기까지 찾아 본다
+    search_url = build_wordchain_wiki_search_url(word)
+    search_timeout_cfg = aiohttp.ClientTimeout(
+        total=min(timeout, WORDCHAIN_WIKI_SEARCH_TIMEOUT_SECONDS)
+    )
+    try:
+        async with aiohttp.ClientSession(
+            headers=WIKI_HEADERS, timeout=search_timeout_cfg
+        ) as session:
+            search_status, search_payload = await _fetch_wiki_json(session, search_url)
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        raise WordChainLookupError("위키백과 검색 응답 시간 초과") from exc
+    except aiohttp.ClientError as exc:
+        raise WordChainLookupError(str(exc)) from exc
+    if search_status != 200:
+        raise WordChainLookupError(f"HTTP {search_status}")
+    return parse_wordchain_wiki_search(search_payload, word)
 
 
 async def is_valid_wordchain_word(
@@ -5929,17 +6022,20 @@ def normalize_wordchain_option(option: Optional[str]) -> Tuple[str, Optional[str
 def build_wordchain_start_embed(game: WordChainGame) -> discord.Embed:
     mode_label = WORDCHAIN_MODE_LABELS.get(game.mode, game.mode)
     embed = discord.Embed(title=f"끝말잇기 시작 · {mode_label}", color=COLOR_PLAYING)
+    turn_rule = f"매 턴 {WORDCHAIN_TURN_SECONDS}초 제한! 시간 초과하거나 한 번 틀리면 탈락해요.\n"
     if game.mode == WORDCHAIN_MODE_BOT:
         embed.description = (
             "2글자 이상 한글 단어를 치면 봇이 바로 답해요.\n"
             "두음법칙도 인정돼요 (예: 력 → 역).\n"
-            f"끝내려면 `{BOT_PREFIX}끝말잇기 종료`"
+            + turn_rule
+            + f"끝내려면 `{BOT_PREFIX}끝말잇기 종료`"
         )
     else:
         embed.description = (
             "2글자 이상 한글 단어로 이어 가요. 두음법칙도 인정돼요 (예: 력 → 역).\n"
             "같은 사람이 연달아 두 번 칠 수 없어요.\n"
-            f"참여: `{BOT_PREFIX}참가` · `{BOT_PREFIX}끝말잇기 참여` · "
+            + turn_rule
+            + f"참여: `{BOT_PREFIX}참가` · `{BOT_PREFIX}끝말잇기 참여` · "
             f"나가기: `{BOT_PREFIX}끝말잇기 나가기` · "
             f"끝내기: `{BOT_PREFIX}끝말잇기 종료`"
         )
@@ -6016,6 +6112,8 @@ class MusicBot(commands.Bot):
         self.shortcuts_path: str = SHORTCUTS_FILE_PATH
         # 시작 환영 메시지는 프로세스당 한 번만 보낸다 (게이트웨이 재연결 스팸 방지)
         self._startup_greeting_sent: bool = False
+        # JS 런타임(deno/node) 부재 경고는 프로세스당 한 번만 남긴다
+        self._js_runtime_warning_logged: bool = False
         # 채널별 한글 끝말잇기 게임 상태·잠금·5초 모집 카운트다운 태스크
         self.wordchain_games: Dict[int, WordChainGame] = {}
         self._wordchain_locks: Dict[int, asyncio.Lock] = {}
@@ -6044,8 +6142,22 @@ class MusicBot(commands.Bot):
         except Exception:
             logger.exception("슬래시 명령어 동기화 실패 — 봇은 계속 실행합니다.")
 
+    def log_missing_js_runtime_warning(self) -> bool:
+        """yt-dlp 가 쓸 JS 런타임(deno/node)이 없으면 Termux 로그에 한 번만 경고한다."""
+        if self._js_runtime_warning_logged:
+            return False
+        if detect_ytdlp_js_runtime() is not None:
+            return False
+        self._js_runtime_warning_logged = True
+        logger.warning(
+            'JS 런타임(deno/node)이 없어요. 유튜브 403/포맷 오류 방지를 위해 실행 권장: '
+            'pip install -U "yt-dlp[default]" && pkg install -y nodejs'
+        )
+        return True
+
     async def on_ready(self) -> None:
         logger.info("로그인 완료: %s (ID: %s)", self.user, getattr(self.user, "id", "?"))
+        self.log_missing_js_runtime_warning()
         try:
             await self.change_presence(
                 status=discord.Status.online,
@@ -6106,6 +6218,8 @@ class MusicBot(commands.Bot):
             if not task.done():
                 task.cancel()
         self._wordchain_lobby_tasks.clear()
+        for game in list(self.wordchain_games.values()):
+            game.cancel_turn_task()
         for task in list(self._background_tasks):
             if not task.done():
                 task.cancel()
@@ -7070,16 +7184,12 @@ class MusicBot(commands.Bot):
                 )
         if pipe_retry_track is not None:
             state.queue.appendleft(pipe_retry_track)
+            # 중간 재시도는 Termux 로그에만 남기고 디스코드 채팅에는 보내지 않는다
             logger.warning(
                 "yt-dlp 파이프 재생 실패(code=%s) — %s 클라이언트로 1회 재시도: %s",
                 pipe_failure.get("returncode"),
                 pipe_retry_track.pipe_player_client,
                 track.title,
-            )
-            await self.notify(
-                state,
-                f"⚠️ **{safe_title(track.title, 50)}** 파이프 재생에 실패해 "
-                f"`{pipe_retry_track.pipe_player_client}` 클라이언트로 다시 시도할게요.",
             )
             return
         fallback_track: Optional[Track] = None
@@ -7088,20 +7198,25 @@ class MusicBot(commands.Bot):
             and not track.retried_download
             and track.webpage_url
         ):
+            # 숨은 로컬 폴백 시도도 로그에만 남긴다
+            logger.warning(
+                "yt-dlp 파이프 재생 실패 — 임시 파일 다운로드 폴백 시도: %s",
+                track.title,
+            )
             fallback_track = await self._create_fallback_track(track)
         if fallback_track is not None:
             state.queue.appendleft(fallback_track)
-            await self.notify(
-                state,
-                f"⚠️ **{safe_title(track.title, 50)}** 스트리밍 재생에 실패해 "
-                "오디오를 임시로 내려받아 다시 시도할게요.",
+            logger.warning(
+                "임시 파일 다운로드 폴백 준비 완료 — 로컬 재생으로 1회 재시도: %s",
+                track.title,
             )
-        else:
-            await self.notify(
-                state,
-                f"⚠️ **{safe_title(track.title, 50)}** 재생 중 문제가 생겨 "
-                "다음 곡으로 넘어갔어요.",
-            )
+            return
+        # 모든 재시도와 로컬 폴백까지 실패해 건너뛸 때만 디스코드에 한 줄 알린다
+        await self.notify(
+            state,
+            f"⚠️ **{safe_title(track.title, 50)}** 재생 중 문제가 생겨 "
+            "다음 곡으로 넘어갔어요.",
+        )
 
     async def advance(
         self,
@@ -7907,7 +8022,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -8802,7 +8917,109 @@ class MusicBot(commands.Bot):
     def _remove_wordchain_game(self, channel_id: int) -> Optional[WordChainGame]:
         game = self.wordchain_games.pop(channel_id, None)
         self._cancel_wordchain_lobby_task(channel_id)
+        if game is not None:
+            game.cancel_turn_task()
         return game
+
+    def _start_wordchain_turn_timer(
+        self, channel_id: int, channel, game: WordChainGame
+    ) -> Optional[asyncio.Task]:
+        """현재 턴의 8초 제한 타이머를 취소하고 새로 시작한다."""
+        game.cancel_turn_task()
+        if game.phase != WORDCHAIN_PHASE_PLAYING:
+            return None
+        try:
+            task = asyncio.create_task(
+                self._run_wordchain_turn_countdown(channel_id, channel, game)
+            )
+        except RuntimeError:
+            # 실행 중인 이벤트 루프가 없으면 타이머를 만들지 않는다
+            return None
+        game.turn_task = task
+        return task
+
+    async def _run_wordchain_turn_countdown(
+        self, channel_id: int, channel, game: WordChainGame
+    ) -> None:
+        """WORDCHAIN_TURN_SECONDS초 안에 단어가 이어지지 않으면 게임을 끝낸다."""
+        turn_marker = game.chain_count
+        try:
+            current_task = asyncio.current_task()
+        except RuntimeError:
+            current_task = None
+        try:
+            try:
+                await asyncio.sleep(WORDCHAIN_TURN_SECONDS)
+            except asyncio.CancelledError:
+                return
+            async with self._get_wordchain_lock(channel_id):
+                current = self.wordchain_games.get(channel_id)
+                if current is not game or game.phase != WORDCHAIN_PHASE_PLAYING:
+                    return
+                if game.chain_count != turn_marker:
+                    # 그 사이 단어가 이어져 턴이 넘어갔다
+                    return
+                self._remove_wordchain_game(channel_id)
+                if game.mode == WORDCHAIN_MODE_BOT:
+                    await self._send_wordchain_channel(
+                        channel,
+                        "시간 초과! 8초 안에 입력하지 못했어요. 봇 승리!",
+                        embed=build_wordchain_summary_embed(game),
+                    )
+                else:
+                    await self._send_wordchain_channel(
+                        channel,
+                        "시간 초과! 8초 안에 이어가지 못해 게임이 끝났어요.",
+                        embed=build_wordchain_summary_embed(game),
+                    )
+        finally:
+            if current_task is not None and game.turn_task is current_task:
+                game.turn_task = None
+
+    async def _eliminate_wordchain_player(
+        self,
+        channel_id: int,
+        channel,
+        game: WordChainGame,
+        user_id: int,
+        user_name: str,
+    ) -> None:
+        """무효 단어를 낸 참가자를 탈락시킨다 (한 번 틀리면 땡!)."""
+        if game.mode == WORDCHAIN_MODE_BOT:
+            self._remove_wordchain_game(channel_id)
+            await self._send_wordchain_channel(
+                channel,
+                f"{user_name} 님 탈락! 봇 승리!",
+                embed=build_wordchain_summary_embed(game),
+            )
+            return
+
+        had_multiple = len(game.participants) >= 2
+        game.remove_participant(user_id)
+        remaining = sorted(game.participants)
+        if len(remaining) == 0:
+            self._remove_wordchain_game(channel_id)
+            await self._send_wordchain_channel(
+                channel,
+                f"{user_name} 님 탈락! 게임 종료!",
+                embed=build_wordchain_summary_embed(game),
+            )
+            return
+        if len(remaining) == 1 and had_multiple:
+            winner_name = game.participant_label(remaining[0])
+            self._remove_wordchain_game(channel_id)
+            await self._send_wordchain_channel(
+                channel,
+                f"{user_name} 님 탈락! {winner_name} 님 승리!",
+                embed=build_wordchain_summary_embed(game),
+            )
+            return
+        # 남은 참가자가 2명 이상이면 게임을 계속하고 8초 타이머를 다시 시작한다
+        self._start_wordchain_turn_timer(channel_id, channel, game)
+        await self._send_wordchain_channel(
+            channel,
+            f"{user_name} 님 탈락! (남은 참가자 {len(remaining)}명)",
+        )
 
     async def handle_wordchain(
         self, ctx: commands.Context, mode: Optional[str] = None
@@ -8871,6 +9088,7 @@ class MusicBot(commands.Bot):
             game.add_participant(user_id, user_name)
             self.wordchain_games[channel_id] = game
             await safe_send(ctx, embed=build_wordchain_start_embed(game))
+            self._start_wordchain_turn_timer(channel_id, channel, game)
             return
 
         # 멀티플레이는 5초 모집(lobby) 뒤에 시작한다.
@@ -8887,6 +9105,7 @@ class MusicBot(commands.Bot):
             ctx,
             f"끝말잇기 모집 중! {WORDCHAIN_LOBBY_SECONDS}초 안에 `{BOT_PREFIX}참가`를 입력해 주세요. "
             f"(현재 {len(game.participants)}명)\n"
+            f"매 턴 {WORDCHAIN_TURN_SECONDS}초 제한! 한 번 틀리면 탈락해요.\n"
             f"`{BOT_PREFIX}끝말잇기 참여`도 같은 명령이에요. · "
             f"끝내려면 `{BOT_PREFIX}끝말잇기 종료`",
         )
@@ -8912,19 +9131,23 @@ class MusicBot(commands.Bot):
                     game.current_word = opening
                 game.phase = WORDCHAIN_PHASE_PLAYING
                 names = [game.participant_label(uid) for uid in sorted(game.participants)]
+                turn_rule = f"매 턴 {WORDCHAIN_TURN_SECONDS}초 제한! 시간 초과하거나 한 번 틀리면 탈락해요."
                 if opening:
                     starts_text = format_wordchain_starts(game.required_starts())
                     await self._send_wordchain_channel(
                         channel,
                         f"끝말잇기 시작! 참가자: {', '.join(names)} ({len(names)}명)\n"
+                        f"{turn_rule}\n"
                         f"첫 단어: **{opening}** → 다음 시작 글자: **{starts_text}**",
                     )
                 else:
                     await self._send_wordchain_channel(
                         channel,
                         f"끝말잇기 시작! 참가자: {', '.join(names)} ({len(names)}명)\n"
+                        f"{turn_rule}\n"
                         "첫 단어를 자유롭게 입력해 주세요.",
                     )
+                self._start_wordchain_turn_timer(channel_id, channel, game)
         finally:
             try:
                 current_task = asyncio.current_task()
@@ -9049,16 +9272,25 @@ class MusicBot(commands.Bot):
             if not check.ok:
                 await self._react_wordchain(message, "❌")
                 await self._send_wordchain_channel(channel, check.message)
+                # 한 번 틀리면 땡! (연속 입력·차례 위반은 탈락시키지 않고 안내만 한다)
+                if check.code in ("duplicate", "wrong_start"):
+                    await self._eliminate_wordchain_player(
+                        channel_id, channel, game, user_id, user_name
+                    )
                 return True
             try:
                 valid = await is_valid_wordchain_word(word)
             except WordChainLookupError as exc:
+                # 네트워크·API 타임아웃은 참가자 잘못이 아니므로 탈락시키지 않는다
                 logger.debug("끝말잇기 단어 확인 실패(무시): %s — %s", word, exc)
                 await self._send_wordchain_channel(channel, WORDCHAIN_LOOKUP_FAILED_MESSAGE)
                 return True
             if not valid:
                 await self._react_wordchain(message, "❌")
                 await self._send_wordchain_channel(channel, f"사전에 없는 단어 같아요: {word}")
+                await self._eliminate_wordchain_player(
+                    channel_id, channel, game, user_id, user_name
+                )
                 return True
             await self._react_wordchain(message, "✅")
             apply_wordchain_word(game, user_id, user_name, word)
@@ -9083,6 +9315,7 @@ class MusicBot(commands.Bot):
                     f"**{word}** → 다음 시작 글자: "
                     f"**{format_wordchain_starts(allowed_start_chars(word))}**",
                 )
+            self._start_wordchain_turn_timer(channel_id, channel, game)
             return True
 
     async def handle_command_not_found(self, ctx: commands.Context) -> None:
@@ -9327,7 +9560,7 @@ HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
         "끝말잇기 [봇|상태|종료]",
         (
             "한글 끝말잇기 미니 게임 (빼면 멀티·5초 모집 뒤 `{p}참가`로 참여 · "
-            "봇 1:1 · 두음법칙 허용 · 별칭: 끝말, wordchain)"
+            "봇 1:1 · 두음법칙 허용 · 매 턴 8초 제한 · 한 번 틀리면 탈락 · 별칭: 끝말, wordchain)"
         ),
         True,
     ),

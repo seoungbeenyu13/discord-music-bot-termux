@@ -1367,7 +1367,7 @@ def test_download_track_sync_gives_up_after_all_fallback_clients(monkeypatch):
     assert "extractor_args" not in calls[0]
     assert [call["extractor_args"]["youtube"]["player_client"] for call in calls[1:]] == [
         ["android"],
-        ["tv"],
+        ["web_embedded"],
         ["web_safari"],
     ]
     assert not os.path.exists(os.path.dirname(calls[0]["outtmpl"]))
@@ -1422,7 +1422,7 @@ def test_youtube_client_fallback_markers_include_format_and_images_errors():
     assert "only images are available" in bot_module.YOUTUBE_CLIENT_FALLBACK_ERROR_MARKERS
 
 
-def test_download_track_sync_falls_back_past_android_to_tv_and_web_safari_on_format_errors(
+def test_download_track_sync_falls_back_past_android_to_web_embedded_and_web_safari_on_format_errors(
     monkeypatch,
 ):
     calls = []
@@ -1451,7 +1451,7 @@ def test_download_track_sync_falls_back_past_android_to_tv_and_web_safari_on_for
         assert "extractor_args" not in calls[0]
         assert [call["extractor_args"]["youtube"]["player_client"] for call in calls[1:]] == [
             ["android"],
-            ["tv"],
+            ["web_embedded"],
             ["web_safari"],
         ]
         # 포맷 문자열도 worstaudio/worst 까지 넓혀 둔다
@@ -2262,14 +2262,30 @@ def test_build_ytdlp_pipe_command_includes_js_runtimes_when_detected_and_omits_w
     assert "--js-runtimes" not in cmd
 
 
-def test_next_pipe_player_client_sequence_tries_android_tv_web_safari():
-    assert bot_module.PIPE_PLAYER_CLIENT_SEQUENCE == (None, "android", "tv", "web_safari")
-    assert bot_module.PIPE_FALLBACK_PLAYER_CLIENTS == ("android", "tv", "web_safari")
+def test_next_pipe_player_client_sequence_tries_android_web_embedded_web_safari():
+    assert bot_module.PIPE_PLAYER_CLIENT_SEQUENCE == (
+        None,
+        "android",
+        "web_embedded",
+        "web_safari",
+    )
+    assert bot_module.PIPE_FALLBACK_PLAYER_CLIENTS == (
+        "android",
+        "web_embedded",
+        "web_safari",
+    )
     assert bot_module.next_pipe_player_client(None) == "android"
-    assert bot_module.next_pipe_player_client("android") == "tv"
-    assert bot_module.next_pipe_player_client("tv") == "web_safari"
+    assert bot_module.next_pipe_player_client("android") == "web_embedded"
+    assert bot_module.next_pipe_player_client("web_embedded") == "web_safari"
     assert bot_module.next_pipe_player_client("web_safari") is None
+    assert bot_module.next_pipe_player_client("tv") is None
     assert bot_module.next_pipe_player_client("web") is None
+
+    # 설치된 yt-dlp 가 web_embedded 클라이언트를 실제로 알고 있어야 한다
+    from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
+
+    for client in bot_module.PIPE_FALLBACK_PLAYER_CLIENTS:
+        assert client in INNERTUBE_CLIENTS
 
     url = "https://www.youtube.com/watch?v=Y9CbnkkKIs0"
     for client in bot_module.PIPE_FALLBACK_PLAYER_CLIENTS:
@@ -2541,7 +2557,7 @@ def test_piped_ytdl_source_normal_exit_does_not_log_failure(monkeypatch, caplog)
     )
 
 
-def test_advance_retries_pipe_through_android_tv_web_safari_then_local_fallback(
+def test_advance_retries_pipe_through_android_web_embedded_web_safari_silently_then_local_fallback(
     monkeypatch, caplog
 ):
     monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
@@ -2592,7 +2608,7 @@ def test_advance_retries_pipe_through_android_tv_web_safari_then_local_fallback(
         with caplog.at_level(logging.WARNING, logger="music-bot"):
             await fail_current_and_advance()
 
-        # 임시 파일 없이 같은 곡을 android → tv → web_safari 파이프로 차례로 재시도한다
+        # 임시 파일 없이 같은 곡을 android → web_embedded → web_safari 파이프로 차례로 재시도한다
         assert download_calls == []
         assert len(spawned) == 2
         retry_cmd = spawned[1].command
@@ -2608,15 +2624,19 @@ def test_advance_retries_pipe_through_android_tv_web_safari_then_local_fallback(
         assert retry_track.title == track.title
         assert retry_track.pipe_player_client == "android"
         assert first_source._closed is True
-        assert any("다시 시도할게요" in str(m.get("content")) for m in channel.sent)
-        assert not any("임시로 내려받아" in str(m.get("content")) for m in channel.sent)
+        # 중간 클라이언트 재시도는 디스코드에 보내지 않고 Termux 로그에만 남긴다
+        assert channel.sent == []
+        assert any(
+            "android 클라이언트로 1회 재시도" in record.getMessage()
+            for record in caplog.records
+        )
         assert any(
             "403: Forbidden" in record.getMessage() for record in caplog.records
         )
 
         previous_source = second_source
         previous_track = retry_track
-        for index, client in enumerate(("tv", "web_safari"), start=2):
+        for index, client in enumerate(("web_embedded", "web_safari"), start=2):
             await fail_current_and_advance()
             assert len(spawned) == index + 1
             retry_cmd = spawned[-1].command
@@ -2632,9 +2652,10 @@ def test_advance_retries_pipe_through_android_tv_web_safari_then_local_fallback(
             assert retry_track is not previous_track
             assert retry_track.title == track.title
             assert retry_track.pipe_player_client == client
+            assert channel.sent == []
             assert any(
-                f"`{client}` 클라이언트로 다시 시도할게요" in str(m.get("content"))
-                for m in channel.sent
+                f"{client} 클라이언트로 1회 재시도" in record.getMessage()
+                for record in caplog.records
             )
             assert download_calls == []
             previous_source = current_source
@@ -2646,9 +2667,15 @@ def test_advance_retries_pipe_through_android_tv_web_safari_then_local_fallback(
         assert len(spawned) == 4
         assert download_calls == [previous_track]
         assert state.current is None
+        # 로컬 폴백 시도도 조용히 넘기고, 모두 실패해 건너뛸 때만 디스코드에 한 줄 보낸다
+        assert len(channel.sent) == 1
+        assert (
+            "재생 중 문제가 생겨 다음 곡으로 넘어갔어요"
+            in str(channel.sent[0].get("content"))
+        )
         assert any(
-            "재생 중 문제가 생겨 다음 곡으로 넘어갔어요" in str(m.get("content"))
-            for m in channel.sent
+            "임시 파일 다운로드 폴백 시도" in record.getMessage()
+            for record in caplog.records
         )
         bot.cancel_pending_player_update(state)
         for task in list(bot._background_tasks):
@@ -2863,8 +2890,12 @@ def test_advance_prebuffer_zero_frame_eof_logs_failure_and_retries_next_client_w
     )
     assert any("403: Forbidden" in record.getMessage() for record in caplog.records)
     assert any("선버퍼 0프레임" in record.getMessage() for record in caplog.records)
-    assert any("다시 시도할게요" in str(m.get("content")) for m in channel.sent)
-    assert any("`android` 클라이언트로" in str(m.get("content")) for m in channel.sent)
+    # 중간 재시도는 Termux 로그에만 남기고 디스코드에는 보내지 않는다
+    assert channel.sent == []
+    assert any(
+        "android 클라이언트로 1회 재시도" in record.getMessage()
+        for record in caplog.records
+    )
 
 
 def test_advance_prebuffer_zero_frame_eof_falls_back_to_local_download_when_no_next_client(
@@ -2927,7 +2958,12 @@ def test_advance_prebuffer_zero_frame_eof_falls_back_to_local_download_when_no_n
     assert state.current is not None
     assert state.current.local_path == str(local_file)
     assert state.current.retried_download is True
-    assert any("임시로 내려받아" in str(m.get("content")) for m in channel.sent)
+    # 숨은 로컬 폴백도 디스코드 알림 없이 조용히 재시도한다
+    assert channel.sent == []
+    assert any(
+        "임시 파일 다운로드 폴백 시도" in record.getMessage()
+        for record in caplog.records
+    )
 
 
 @pytest.mark.parametrize("cancel_kind", ["skip", "stop_or_leave", "disconnect", "cleanup"])
@@ -3015,11 +3051,10 @@ def test_advance_falls_back_to_temp_download_once_when_pipe_stream_ends_early(
         assert pipe_source._closed is True
         assert proc.terminate_calls == 1
         assert proc.stdout.closed
-        assert sum(
-            1 for m in channel.sent if "임시로 내려받아" in str(m.get("content"))
-        ) == 1
+        # 로컬 폴백 재시도도 조용히 진행되어 디스코드 메시지가 없다
+        assert channel.sent == []
 
-        # 폴백으로 내려받은 곡도 비정상 종료되면 두 번 다시 내려받지 않는다
+        # 폴백으로 내려받은 곡도 비정상 종료되면 두 번 다시 내려받지 않고 한 줄 알린다
         vc.playing = False
         state.current_started_at = time.monotonic()
         await bot.advance(
@@ -3028,9 +3063,15 @@ def test_advance_falls_back_to_temp_download_once_when_pipe_stream_ends_early(
             finished_token=state.token,
             error=discord.FFmpegProcessError("FFmpeg exited with code 8"),
         )
+        await asyncio.sleep(0.01)
         assert len(download_calls) == 1
         assert state.current is None
         assert not local_file.exists()
+        assert len(channel.sent) == 1
+        assert (
+            "재생 중 문제가 생겨 다음 곡으로 넘어갔어요"
+            in str(channel.sent[0].get("content"))
+        )
         bot.cancel_pending_player_update(state)
         for task in list(bot._background_tasks):
             task.cancel()
@@ -3247,7 +3288,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 9.1"
+    assert lines[1] == "음악 명령어 · Bot UI 9.2"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3341,7 +3382,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 9.1"
+    assert embed.title == "음악 명령어 · Bot UI 9.2"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3384,22 +3425,22 @@ HELP_FEATURE_FIELDS = {
 }
 
 
-def test_bot_ui_9_1_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "9.1"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.1"
-    assert bot_module.load_bot_ui_version() == "9.1"
-    assert bot_module.format_bot_ui_version() == "Bot UI 9.1"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*"
+def test_bot_ui_9_2_version_file_default_greeting_and_version_command():
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "9.2"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.2"
+    assert bot_module.load_bot_ui_version() == "9.2"
+    assert bot_module.format_bot_ui_version() == "Bot UI 9.2"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 9.1"
+    assert embed.title == "음악 명령어 · Bot UI 9.2"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3423,7 +3464,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 9.1"
+    assert embed.title == "기능 명령어 · Bot UI 9.2"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3457,7 +3498,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 9.1"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 9.2"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3468,24 +3509,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 9.1"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 9.2"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 9.1", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 9.1", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 9.1", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 9.1", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 9.1", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 9.1", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 9.1", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 9.1", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 9.1", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 9.1", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 9.1", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 9.2", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 9.2", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 9.2", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 9.2", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 9.2", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 9.2", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 9.2", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 9.2", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 9.2", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 9.2", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 9.2", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -10729,12 +10770,51 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_9_1():
+def test_on_ready_warns_once_when_js_runtime_missing(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    monkeypatch.setattr(bot_module, "detect_ytdlp_js_runtime", lambda: None)
+    bot = _make_greeting_bot(tmp_path)
+    _patch_on_ready_deps(monkeypatch, bot, {})
+
+    with caplog.at_level(logging.WARNING, logger="music-bot"):
+        asyncio.run(bot.on_ready())
+        asyncio.run(bot.on_ready())  # 재연결 때는 같은 경고를 또 찍지 않는다
+
+    expected = (
+        "JS 런타임(deno/node)이 없어요. 유튜브 403/포맷 오류 방지를 위해 실행 권장: "
+        'pip install -U "yt-dlp[default]" && pkg install -y nodejs'
+    )
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages.count(expected) == 1
+
+
+def test_on_ready_does_not_warn_when_js_runtime_present(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    monkeypatch.setattr(bot_module, "detect_ytdlp_js_runtime", lambda: "node")
+    bot = _make_greeting_bot(tmp_path)
+    _patch_on_ready_deps(monkeypatch, bot, {})
+
+    with caplog.at_level(logging.WARNING, logger="music-bot"):
+        asyncio.run(bot.on_ready())
+
+    assert not any("JS 런타임" in record.getMessage() for record in caplog.records)
+
+
+def test_setup_termux_installs_nodejs_and_ytdlp_default():
+    script = (PROJECT_ROOT / "setup_termux.sh").read_text(encoding="utf-8")
+    assert "nodejs" in script
+    assert 'pkg install -y' in script and "nodejs" in script
+    assert 'yt-dlp[default]' in script
+
+
+def test_version_file_exists_with_9_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "9.1\n"
-    assert bot_module.load_bot_ui_version() == "9.1"
-    assert bot_module.format_bot_ui_version() == "Bot UI 9.1"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.1"
+    assert version_path.read_text(encoding="utf-8") == "9.2\n"
+    assert bot_module.load_bot_ui_version() == "9.2"
+    assert bot_module.format_bot_ui_version() == "Bot UI 9.2"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.2"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -10742,17 +10822,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  9.1  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "9.1"
+    version_file.write_text("  9.2  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "9.2"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "9.1"
+    assert bot_module.load_bot_ui_version() == "9.2"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "9.1"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "9.2"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "9.1"
+    assert bot_module.load_bot_ui_version(str(missing)) == "9.2"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -10764,13 +10844,13 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(9.1)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*"
+    # version 생략 시 VERSION 파일(9.2)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -10823,20 +10903,20 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
 
 def test_version_command_reflects_changed_version_file(tmp_path, monkeypatch):
     changed = tmp_path / "VERSION"
-    changed.write_text("9.2\n", encoding="utf-8")
+    changed.write_text("9.3\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
     ctx = FakeContext(FakeGuild(96, FakeVoiceClient()), channel=FakeChannel())
 
     asyncio.run(bot_module.version_command.callback(ctx))
 
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟑*",), {})
 
 
 def test_help_embed_lists_version_command_without_description_or_footer():
@@ -10862,7 +10942,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -10908,8 +10988,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*"
     assert bot._startup_greeting_sent is True
 
 
@@ -10960,7 +11040,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -11031,18 +11111,18 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 9.1"
+    assert _embed_fields(embed)["버전"] == "Bot UI 9.2"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
-    changed.write_text("9.2\n", encoding="utf-8")
+    changed.write_text("9.3\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
-    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 9.2"
+    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 9.3"
 
     ctx = FakeContext(FakeGuild(99, FakeVoiceClient()))
     asyncio.run(bot_module.help_command.callback(ctx))
     help_embed = ctx.sent[-1][1]["embed"]
-    assert help_embed.title == "음악 명령어 · Bot UI 9.2"
+    assert help_embed.title == "음악 명령어 · Bot UI 9.3"
     assert getattr(help_embed.footer, "text", None) in (None, "")
 
 
@@ -11050,7 +11130,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "9.1" in readme
+    assert "9.2" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -11064,7 +11144,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟗.𝟏*" in env_example
+    assert "*𝟗.𝟐*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -12295,14 +12375,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 9.1)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 9.2)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 9.1)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 9.2)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -12348,7 +12428,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 9.1)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 9.2)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -12394,7 +12474,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 9.1)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 9.2)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -12428,7 +12508,7 @@ def test_recent_update_names_are_reserved_for_shortcuts():
 
 
 # ---------------------------------------------------------------------------
-# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 9.1)
+# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 9.2)
 # ---------------------------------------------------------------------------
 class FakeWordChainUser:
     def __init__(self, user_id: int, display_name: str = "tester", bot: bool = False):
@@ -12693,8 +12773,98 @@ def test_wordchain_wiki_disambiguation_is_accepted_and_missing_is_false(monkeypa
 
     word = "가나다라"
     url = bot_module.build_wordchain_wiki_url(word)
-    _patch_fake_session(monkeypatch, {url: (404, "{}")})
+    search_url = bot_module.build_wordchain_wiki_search_url(word)
+    _patch_fake_session(
+        monkeypatch,
+        {
+            url: (404, "{}"),
+            search_url: (200, json.dumps({"query": {"search": []}})),
+        },
+    )
     assert asyncio.run(bot_module.is_valid_wordchain_word(word)) is False
+
+
+def test_wordchain_wiki_search_url_uses_search_api_with_limit_5():
+    word = "사과주스"
+    url = bot_module.build_wordchain_wiki_search_url(word)
+    assert url.startswith(
+        "https://ko.wikipedia.org/w/api.php?action=query&list=search"
+    )
+    assert f"srsearch={urllib.parse.quote(word)}" in url
+    assert url.endswith("&srlimit=5&format=json")
+    assert bot_module.WORDCHAIN_WIKI_SEARCH_LIMIT == 5
+    assert bot_module.WORDCHAIN_WIKI_SEARCH_TIMEOUT_SECONDS == 4.0
+
+
+def test_parse_wordchain_wiki_search_accepts_spaced_and_whole_word_matches():
+    def payload(*items):
+        return {"query": {"search": list(items)}}
+
+    # 사과주스 → 사과 주스 (공백만 다른 제목)
+    assert bot_module.parse_wordchain_wiki_search(
+        payload({"title": "사과 주스", "snippet": ""}), "사과주스"
+    ) is True
+    # 불닭볶음면 → 불닭 볶음면
+    assert bot_module.parse_wordchain_wiki_search(
+        payload({"title": "불닭 볶음면", "snippet": ""}), "불닭볶음면"
+    ) is True
+    # 텐코시부키 → 텐코 시부키
+    assert bot_module.parse_wordchain_wiki_search(
+        payload({"title": "텐코 시부키", "snippet": ""}), "텐코시부키"
+    ) is True
+    # 괄호 설명을 뺀 제목 안에 한 낱말로 들어 있는 경우
+    assert bot_module.parse_wordchain_wiki_search(
+        payload({"title": "사과 주스 (음료)", "snippet": ""}), "사과"
+    ) is True
+    # HTML 태그를 지운 요약 안에서 정확히 확인되는 경우
+    assert bot_module.parse_wordchain_wiki_search(
+        payload(
+            {
+                "title": "음료 목록",
+                "snippet": '<span class="searchmatch">사과 주스</span>는 음료이다.',
+            }
+        ),
+        "사과주스",
+    ) is True
+    # 상위 5개 밖의 결과는 보지 않는다
+    six = [{"title": f"문서{i}", "snippet": ""} for i in range(5)] + [
+        {"title": "사과 주스", "snippet": ""}
+    ]
+    assert bot_module.parse_wordchain_wiki_search(payload(*six), "사과주스") is False
+    # 상관없는 결과·빈 결과는 거절한다
+    assert bot_module.parse_wordchain_wiki_search(payload(), "사과주스") is False
+    assert bot_module.parse_wordchain_wiki_search(
+        payload({"title": "바나나", "snippet": "노란 과일이다."}), "사과주스"
+    ) is False
+    assert bot_module.parse_wordchain_wiki_search(None, "사과주스") is False
+
+
+def test_wordchain_wiki_search_fallback_accepts_spaced_title(monkeypatch):
+    word = "사과주스"
+    assert word not in bot_module.WORDCHAIN_WORD_SET
+    summary_url = bot_module.build_wordchain_wiki_url(word)
+    search_url = bot_module.build_wordchain_wiki_search_url(word)
+    search_payload = {
+        "query": {
+            "search": [
+                {"title": "사과 주스", "snippet": "사과를 짜서 만든 음료이다."}
+            ]
+        }
+    }
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {
+            summary_url: (404, "{}"),
+            search_url: (200, json.dumps(search_payload, ensure_ascii=False)),
+        },
+    )
+
+    assert asyncio.run(bot_module.is_valid_wordchain_word(word)) is True
+    assert len(sessions) == 2
+    assert sessions[0].requested_urls == [summary_url]
+    assert sessions[1].requested_urls == [search_url]
+    assert sessions[1].timeout.total == 4.0
+    assert sessions[1].headers == bot_module.WIKI_HEADERS
 
 
 def test_wordchain_wiki_timeout_raises_lookup_error(monkeypatch):
@@ -12955,41 +13125,39 @@ def test_wordchain_multi_turns_ignore_non_participants_and_validate(monkeypatch)
         ) == before
         assert len(channel.sent) == 1
 
-        # 잘못된 시작 글자 → ❌ + 한 줄 안내, 상태 유지
-        wrong_msg = FakeWordChainMessage("친구", starter, channel)
-        await bot.on_message(wrong_msg)
-        assert wrong_msg.reactions == ["❌"]
-        assert "'교'" in channel.sent[-1]["content"]
-        assert game.chain_count == 0
-
         # 유효한 단어 → ✅, 상태 갱신, 다음 글자 안내
-        ok_msg = FakeWordChainMessage("교실", starter, channel)
+        ok_msg = FakeWordChainMessage("교과서", starter, channel)
         await bot.on_message(ok_msg)
         assert ok_msg.reactions == ["✅"]
-        assert game.current_word == "교실"
+        assert game.current_word == "교과서"
         assert game.chain_count == 1
         assert game.last_player_id == 10
         assert "다음 시작 글자" in channel.sent[-1]["content"]
-        assert "실" in channel.sent[-1]["content"]
+        assert "서" in channel.sent[-1]["content"]
 
-        # 같은 사람이 연속으로 두 번 → ❌
-        same_msg = FakeWordChainMessage("실수", starter, channel)
+        # 같은 사람이 연속으로 두 번 → ❌ 안내만 하고 탈락시키지 않는다
+        same_msg = FakeWordChainMessage("서점", starter, channel)
         await bot.on_message(same_msg)
         assert same_msg.reactions == ["❌"]
         assert "연속" in channel.sent[-1]["content"]
+        assert bot.wordchain_games.get(channel.id) is game
+        assert 10 in game.participants
+        assert game.chain_count == 1
 
-        # 다른 참가자가 이어 가고, 이미 쓴 단어는 중복으로 막힌다
-        friend_msg = FakeWordChainMessage("실패", friend, channel)
+        # 다른 참가자가 이어 간다
+        friend_msg = FakeWordChainMessage("서점", friend, channel)
         await bot.on_message(friend_msg)
         assert friend_msg.reactions == ["✅"]
         assert game.last_player_id == 20
         assert game.chain_count == 2
+        assert game.current_word == "서점"
 
-        dup_msg = FakeWordChainMessage("실패", starter, channel)
-        await bot.on_message(dup_msg)
-        assert dup_msg.reactions == ["❌"]
-        assert "이미 사용한 단어" in channel.sent[-1]["content"]
-        assert game.used_words == {"학교", "교실", "실패"}
+        # 다시 첫 참가자가 이어 간다
+        ok_msg2 = FakeWordChainMessage("점수", starter, channel)
+        await bot.on_message(ok_msg2)
+        assert ok_msg2.reactions == ["✅"]
+        assert game.chain_count == 3
+        assert game.current_word == "점수"
 
         # 종료 요약 임베드
         end_ctx = FakeWordChainContext(channel, starter)
@@ -12999,9 +13167,9 @@ def test_wordchain_multi_turns_ignore_non_participants_and_validate(monkeypatch)
         assert summary.title == "끝말잇기 종료"
         fields = _embed_fields(summary)
         assert fields["모드"] == "멀티플레이"
-        assert fields["이어간 횟수"] == "2번"
-        assert fields["마지막 단어"] == "실패"
-        assert fields["사용 단어 수"] == "3개"
+        assert fields["이어간 횟수"] == "3번"
+        assert fields["마지막 단어"] == "점수"
+        assert fields["사용 단어 수"] == "4개"
         assert not any(
             _contains_emoji(name) or _contains_emoji(value)
             for name, value in fields.items()
@@ -13048,7 +13216,7 @@ def test_on_message_ignores_command_and_spaced_chat_while_wordchain_active(monke
     asyncio.run(scenario())
 
 
-def test_wordchain_on_message_rejects_unknown_word_404_without_advancing_turn(monkeypatch):
+def test_wordchain_on_message_unknown_word_404_eliminates_player_in_bot_mode(monkeypatch):
     bot = bot_module.MusicBot()
     calls = _patch_wordchain_process_commands(monkeypatch, bot)
     channel = FakeChannel(2040)
@@ -13056,30 +13224,51 @@ def test_wordchain_on_message_rejects_unknown_word_404_without_advancing_turn(mo
     word = "가나다라"
     assert word not in bot_module.WORDCHAIN_WORD_SET
     url = bot_module.build_wordchain_wiki_url(word)
-    sessions = _patch_fake_session(monkeypatch, {url: (404, "{}")})
+    search_url = bot_module.build_wordchain_wiki_search_url(word)
+    sessions = _patch_fake_session(
+        monkeypatch,
+        {
+            url: (404, "{}"),
+            search_url: (
+                200,
+                json.dumps(
+                    {
+                        "query": {
+                            "search": [
+                                {"title": "가나 문화", "snippet": "다른 문서이다."}
+                            ]
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+            ),
+        },
+    )
 
     async def scenario():
         ctx = FakeWordChainContext(channel, starter)
         await bot.handle_wordchain(ctx, "봇")
         game = bot.wordchain_games[channel.id]
+        turn_task = game.turn_task
 
         msg = FakeWordChainMessage(word, starter, channel)
         await bot.on_message(msg)
+        await asyncio.sleep(0)
         assert msg.reactions == ["❌"]
-        assert f"사전에 없는 단어 같아요: {word}" in channel.sent[-1]["content"]
-        assert sessions[-1].requested_urls == [url]
-        assert bot.wordchain_games.get(channel.id) is game
-        assert game.current_word == ""
+        assert channel.sent[0]["content"] == f"사전에 없는 단어 같아요: {word}"
+        # 검색 결과까지 되었을 때 한 번 틀리면 탈락 → 봇 승리로 게임 종료
+        assert channel.sent[-1]["content"] == "성빈 님 탈락! 봇 승리!"
+        summary = channel.sent[-1]["embed"]
+        assert summary.title == "끝말잇기 종료"
+        assert _embed_fields(summary)["이어간 횟수"] == "0번"
+        assert bot.wordchain_games.get(channel.id) is None
         assert game.used_words == set()
         assert game.chain_count == 0
+        assert turn_task is not None and turn_task.done()
         assert calls == []
-
-        # 턴을 잃지 않았으므로 바로 다음 단어를 칠 수 있다
-        ok = FakeWordChainMessage("사과", starter, channel)
-        await bot.on_message(ok)
-        assert ok.reactions == ["✅"]
-        assert "사과" in game.used_words
-        assert game.chain_count == 2
+        # summary 404 후 검색 API까지 확인했다
+        assert sessions[0].requested_urls == [url]
+        assert sessions[1].requested_urls == [search_url]
 
     asyncio.run(scenario())
 
@@ -13102,10 +13291,23 @@ def test_wordchain_on_message_lookup_timeout_fails_gracefully(monkeypatch):
         await bot.on_message(msg)
         assert msg.reactions == []
         assert channel.sent[-1]["content"] == bot_module.WORDCHAIN_LOOKUP_FAILED_MESSAGE
+        # 네트워크·API 타임아웃은 참가자 잘못이 아니므로 탈락하지 않는다
+        assert not any("탈락" in str(m.get("content")) for m in channel.sent)
         assert bot.wordchain_games.get(channel.id) is game
+        assert 10 in game.participants
         assert game.current_word == ""
         assert game.used_words == set()
         assert game.chain_count == 0
+
+        # 그러자 게임을 계속할 수 있다
+        ok = FakeWordChainMessage("사과", starter, channel)
+        await bot.on_message(ok)
+        assert ok.reactions == ["✅"]
+        assert "사과" in game.used_words
+        assert bot.wordchain_games.get(channel.id) is game
+
+        end_ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(end_ctx, "종료")
 
     asyncio.run(scenario())
 
@@ -13245,6 +13447,465 @@ def test_wordchain_leave_removes_participant_and_ends_when_empty(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_wordchain_turn_timer_constant_and_started_in_bot_and_multi(monkeypatch):
+    assert bot_module.WORDCHAIN_TURN_SECONDS == 8
+    bot = bot_module.MusicBot()
+    starter = FakeWordChainUser(10, "성빈")
+    friend = FakeWordChainUser(20, "윤재")
+
+    async def scenario():
+        # 봇 모드: 시작하자마자 8초 타이머가 돌고 시작 안내에 8초 제한이 있다
+        bot_channel = FakeChannel(2101)
+        bot_ctx = FakeWordChainContext(bot_channel, starter)
+        await bot.handle_wordchain(bot_ctx, "봇")
+        bot_game = bot.wordchain_games[bot_channel.id]
+        assert bot_game.phase == bot_module.WORDCHAIN_PHASE_PLAYING
+        assert bot_game.turn_task is not None
+        assert not bot_game.turn_task.done()
+        start_embed = bot_ctx.sent[-1][1]["embed"]
+        assert "8초 제한" in start_embed.description
+        assert "한 번 틀리면" in start_embed.description
+        end_bot_ctx = FakeWordChainContext(bot_channel, starter)
+        await bot.handle_wordchain(end_bot_ctx, "종료")
+
+        # 멀티 모드: 5초 모집이 끝나 playing 이 되면 타이머가 돈다
+        monkeypatch.setattr(bot_module, "WORDCHAIN_LOBBY_SECONDS", 0.02)
+        monkeypatch.setattr(
+            bot_module, "pick_wordchain_opening_word", lambda *a, **k: "학교"
+        )
+        channel = FakeChannel(2102)
+        ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(ctx, "시작")
+        game = bot.wordchain_games[channel.id]
+        assert game.phase == bot_module.WORDCHAIN_PHASE_LOBBY
+        assert game.turn_task is None
+        assert "8초 제한" in ctx.sent[-1][0][0]
+        join_ctx = FakeWordChainContext(channel, friend)
+        await bot.handle_wordchain_join(join_ctx)
+        await asyncio.sleep(0.05)
+        assert game.phase == bot_module.WORDCHAIN_PHASE_PLAYING
+        assert game.turn_task is not None
+        assert not game.turn_task.done()
+        assert "8초 제한" in channel.sent[-1]["content"]
+
+        end_ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(end_ctx, "종료")
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_bot_turn_timer_resets_after_valid_word(monkeypatch):
+    monkeypatch.setattr(bot_module, "WORDCHAIN_TURN_SECONDS", 0.2)
+    monkeypatch.setattr(bot_module, "pick_wordchain_bot_word", lambda *a, **k: "교실")
+    bot = bot_module.MusicBot()
+    _patch_wordchain_process_commands(monkeypatch, bot)
+    channel = FakeChannel(2110)
+    starter = FakeWordChainUser(10, "성빈")
+
+    async def scenario():
+        ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(ctx, "봇")
+        game = bot.wordchain_games[channel.id]
+        first_task = game.turn_task
+        assert first_task is not None and not first_task.done()
+
+        await asyncio.sleep(0.12)
+        assert bot.wordchain_games.get(channel.id) is game
+
+        msg = FakeWordChainMessage("학교", starter, channel)
+        await bot.on_message(msg)
+        assert msg.reactions == ["✅"]
+        assert game.current_word == "교실"
+        assert game.chain_count == 2
+        second_task = game.turn_task
+        assert second_task is not None
+        assert second_task is not first_task
+        await asyncio.sleep(0)
+        assert first_task.done()  # 이전 타이머는 취소됐다
+
+        # 원래 타이머가 터졌을 시각이 지나도 리셋된 타이머 덕에 아직 살아 있다
+        await asyncio.sleep(0.12)
+        assert bot.wordchain_games.get(channel.id) is game
+        assert not second_task.done()
+
+        end_ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(end_ctx, "종료")
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_multi_turn_timer_resets_after_valid_word(monkeypatch):
+    monkeypatch.setattr(bot_module, "WORDCHAIN_LOBBY_SECONDS", 0.01)
+    monkeypatch.setattr(bot_module, "WORDCHAIN_TURN_SECONDS", 0.2)
+    monkeypatch.setattr(
+        bot_module, "pick_wordchain_opening_word", lambda *a, **k: "학교"
+    )
+    bot = bot_module.MusicBot()
+    _patch_wordchain_process_commands(monkeypatch, bot)
+    channel = FakeChannel(2111)
+    starter = FakeWordChainUser(10, "성빈")
+
+    async def scenario():
+        await bot.handle_wordchain(FakeWordChainContext(channel, starter), "시작")
+        await asyncio.sleep(0.04)
+        game = bot.wordchain_games[channel.id]
+        assert game.phase == bot_module.WORDCHAIN_PHASE_PLAYING
+        first_task = game.turn_task
+        assert first_task is not None and not first_task.done()
+
+        await asyncio.sleep(0.12)
+        assert bot.wordchain_games.get(channel.id) is game
+
+        msg = FakeWordChainMessage("교과서", starter, channel)
+        await bot.on_message(msg)
+        assert msg.reactions == ["✅"]
+        assert game.current_word == "교과서"
+        second_task = game.turn_task
+        assert second_task is not None and second_task is not first_task
+        await asyncio.sleep(0)
+        assert first_task.done()
+
+        await asyncio.sleep(0.12)
+        assert bot.wordchain_games.get(channel.id) is game
+        assert not second_task.done()
+
+        end_ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(end_ctx, "종료")
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_turn_timer_timeout_ends_bot_game(monkeypatch):
+    monkeypatch.setattr(bot_module, "WORDCHAIN_TURN_SECONDS", 0.03)
+    bot = bot_module.MusicBot()
+    _patch_wordchain_process_commands(monkeypatch, bot)
+    channel = FakeChannel(2120)
+    starter = FakeWordChainUser(10, "성빈")
+
+    async def scenario():
+        ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(ctx, "봇")
+        game = bot.wordchain_games[channel.id]
+        assert game.turn_task is not None
+        await asyncio.sleep(0.08)
+        assert channel.id not in bot.wordchain_games
+        assert game.turn_task is None
+        assert (
+            channel.sent[-1]["content"]
+            == "시간 초과! 8초 안에 입력하지 못했어요. 봇 승리!"
+        )
+        assert channel.sent[-1]["embed"].title == "끝말잇기 종료"
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_turn_timer_timeout_ends_multi_game(monkeypatch):
+    monkeypatch.setattr(bot_module, "WORDCHAIN_LOBBY_SECONDS", 0.01)
+    monkeypatch.setattr(bot_module, "WORDCHAIN_TURN_SECONDS", 0.1)
+    monkeypatch.setattr(
+        bot_module, "pick_wordchain_opening_word", lambda *a, **k: "학교"
+    )
+    bot = bot_module.MusicBot()
+    channel = FakeChannel(2121)
+    starter = FakeWordChainUser(10, "성빈")
+    friend = FakeWordChainUser(20, "윤재")
+
+    async def scenario():
+        await bot.handle_wordchain(FakeWordChainContext(channel, starter), "시작")
+        await bot.handle_wordchain_join(FakeWordChainContext(channel, friend))
+        await asyncio.sleep(0.04)
+        game = bot.wordchain_games[channel.id]
+        assert game.phase == bot_module.WORDCHAIN_PHASE_PLAYING
+        assert channel.id in bot.wordchain_games
+        await asyncio.sleep(0.1)
+        assert channel.id not in bot.wordchain_games
+        assert (
+            channel.sent[-1]["content"]
+            == "시간 초과! 8초 안에 이어가지 못해 게임이 끝났어요."
+        )
+        embed = channel.sent[-1]["embed"]
+        assert embed.title == "끝말잇기 종료"
+        fields = _embed_fields(embed)
+        assert fields["이어간 횟수"] == "0번"
+        assert fields["마지막 단어"] == "학교"
+        assert fields["사용 단어 수"] == "1개"
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_end_command_cancels_turn_timer(monkeypatch):
+    bot = bot_module.MusicBot()
+    channel = FakeChannel(2130)
+    starter = FakeWordChainUser(10, "성빈")
+
+    async def scenario():
+        ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(ctx, "봇")
+        game = bot.wordchain_games[channel.id]
+        task = game.turn_task
+        assert task is not None
+
+        end_ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(end_ctx, "종료")
+        await asyncio.sleep(0)
+        assert channel.id not in bot.wordchain_games
+        assert game.turn_task is None
+        assert task.done()
+        assert end_ctx.sent[-1][1]["embed"].title == "끝말잇기 종료"
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_close_cancels_all_turn_timers(monkeypatch):
+    bot = bot_module.MusicBot()
+    starter = FakeWordChainUser(10, "성빈")
+
+    async def scenario():
+        ch1 = FakeChannel(2131)
+        ch2 = FakeChannel(2132)
+        await bot.handle_wordchain(FakeWordChainContext(ch1, starter), "봇")
+        await bot.handle_wordchain(FakeWordChainContext(ch2, starter), "봇")
+        tasks = [
+            bot.wordchain_games[ch1.id].turn_task,
+            bot.wordchain_games[ch2.id].turn_task,
+        ]
+        assert all(t is not None and not t.done() for t in tasks)
+        await bot.close()
+        await asyncio.sleep(0)
+        assert all(t.done() for t in tasks)
+        assert all(g.turn_task is None for g in bot.wordchain_games.values())
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_sudden_death_bot_mode_wrong_start_eliminates_and_bot_wins(
+    monkeypatch,
+):
+    monkeypatch.setattr(bot_module, "pick_wordchain_bot_word", lambda *a, **k: "교실")
+    bot = bot_module.MusicBot()
+    _patch_wordchain_process_commands(monkeypatch, bot)
+    channel = FakeChannel(2140)
+    starter = FakeWordChainUser(10, "성빈")
+
+    async def scenario():
+        ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(ctx, "봇")
+        game = bot.wordchain_games[channel.id]
+        task = game.turn_task
+
+        ok = FakeWordChainMessage("학교", starter, channel)
+        await bot.on_message(ok)
+        assert ok.reactions == ["✅"]
+        assert game.current_word == "교실"
+        assert game.chain_count == 2
+
+        wrong = FakeWordChainMessage("친구", starter, channel)
+        await bot.on_message(wrong)
+        await asyncio.sleep(0)
+        assert wrong.reactions == ["❌"]
+        reason = channel.sent[-2]["content"]
+        assert "'실'" in reason and "시작하는 단어" in reason
+        assert channel.sent[-1]["content"] == "성빈 님 탈락! 봇 승리!"
+        assert channel.sent[-1]["embed"].title == "끝말잇기 종료"
+        assert bot.wordchain_games.get(channel.id) is None
+        assert task is not None and task.done()
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_sudden_death_bot_mode_duplicate_eliminates(monkeypatch):
+    bot = bot_module.MusicBot()
+    _patch_wordchain_process_commands(monkeypatch, bot)
+    channel = FakeChannel(2141)
+    starter = FakeWordChainUser(10, "성빈")
+
+    async def scenario():
+        ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(ctx, "봇")
+        game = bot.wordchain_games[channel.id]
+        game.current_word = "학교"
+        game.used_words.add("학교")
+        game.chain_count = 1
+
+        dup = FakeWordChainMessage("학교", starter, channel)
+        await bot.on_message(dup)
+        await asyncio.sleep(0)
+        assert dup.reactions == ["❌"]
+        assert "이미 사용한 단어" in channel.sent[-2]["content"]
+        assert channel.sent[-1]["content"] == "성빈 님 탈락! 봇 승리!"
+        assert bot.wordchain_games.get(channel.id) is None
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_sudden_death_multi_mode_last_player_standing_wins(monkeypatch):
+    bot = bot_module.MusicBot()
+    _patch_wordchain_process_commands(monkeypatch, bot)
+    monkeypatch.setattr(bot_module, "WORDCHAIN_LOBBY_SECONDS", 0.01)
+    monkeypatch.setattr(
+        bot_module, "pick_wordchain_opening_word", lambda *a, **k: "학교"
+    )
+    channel = FakeChannel(2150)
+    starter = FakeWordChainUser(10, "성빈")
+    friend = FakeWordChainUser(20, "윤재")
+
+    async def scenario():
+        await bot.handle_wordchain(FakeWordChainContext(channel, starter), "시작")
+        await bot.handle_wordchain_join(FakeWordChainContext(channel, friend))
+        await asyncio.sleep(0.04)
+        game = bot.wordchain_games[channel.id]
+        assert game.participants == {10, 20}
+        task = game.turn_task
+        assert task is not None
+
+        wrong = FakeWordChainMessage("친구", starter, channel)
+        await bot.on_message(wrong)
+        await asyncio.sleep(0)
+        assert wrong.reactions == ["❌"]
+        assert "'교'" in channel.sent[-2]["content"]
+        assert channel.sent[-1]["content"] == "성빈 님 탈락! 윤재 님 승리!"
+        assert channel.sent[-1]["embed"].title == "끝말잇기 종료"
+        assert bot.wordchain_games.get(channel.id) is None
+        assert game.participants == {20}
+        assert task.done()
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_sudden_death_multi_mode_continues_with_three_players(
+    monkeypatch,
+):
+    bot = bot_module.MusicBot()
+    _patch_wordchain_process_commands(monkeypatch, bot)
+    monkeypatch.setattr(bot_module, "WORDCHAIN_LOBBY_SECONDS", 0.01)
+    monkeypatch.setattr(
+        bot_module, "pick_wordchain_opening_word", lambda *a, **k: "학교"
+    )
+    channel = FakeChannel(2151)
+    starter = FakeWordChainUser(10, "성빈")
+    friend = FakeWordChainUser(20, "윤재")
+    third = FakeWordChainUser(30, "민수")
+
+    async def scenario():
+        await bot.handle_wordchain(FakeWordChainContext(channel, starter), "시작")
+        await bot.handle_wordchain_join(FakeWordChainContext(channel, friend))
+        await bot.handle_wordchain_join(FakeWordChainContext(channel, third))
+        await asyncio.sleep(0.04)
+        game = bot.wordchain_games[channel.id]
+        assert game.participants == {10, 20, 30}
+        old_task = game.turn_task
+
+        wrong = FakeWordChainMessage("친구", starter, channel)
+        await bot.on_message(wrong)
+        await asyncio.sleep(0)
+        assert wrong.reactions == ["❌"]
+        assert 10 not in game.participants
+        assert game.participants == {20, 30}
+        assert bot.wordchain_games.get(channel.id) is game
+        assert channel.sent[-1]["content"] == "성빈 님 탈락! (남은 참가자 2명)"
+        new_task = game.turn_task
+        assert new_task is not None and new_task is not old_task
+        assert old_task.done()
+
+        # 탈락한 사람의 단어는 이제 무시된다
+        eliminated_msg = FakeWordChainMessage("교실", starter, channel)
+        await bot.on_message(eliminated_msg)
+        assert eliminated_msg.reactions == []
+        assert game.current_word == "학교"
+
+        # 남은 참가자가 이어 가면 ✅
+        friend_msg = FakeWordChainMessage("교실", friend, channel)
+        await bot.on_message(friend_msg)
+        assert friend_msg.reactions == ["✅"]
+        assert game.current_word == "교실"
+
+        # 민수 님이 또 틀리면 남은 참가자는 윤재 님 1명 → 윤재 님 승리로 종료
+        third_wrong = FakeWordChainMessage("학교", third, channel)
+        await bot.on_message(third_wrong)
+        await asyncio.sleep(0)
+        assert third_wrong.reactions == ["❌"]
+        assert channel.sent[-1]["content"] == "민수 님 탈락! 윤재 님 승리!"
+        assert channel.sent[-1]["embed"].title == "끝말잇기 종료"
+        assert bot.wordchain_games.get(channel.id) is None
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_sudden_death_solo_multi_mode_ends_game(monkeypatch):
+    bot = bot_module.MusicBot()
+    _patch_wordchain_process_commands(monkeypatch, bot)
+    monkeypatch.setattr(bot_module, "WORDCHAIN_LOBBY_SECONDS", 0.01)
+    monkeypatch.setattr(
+        bot_module, "pick_wordchain_opening_word", lambda *a, **k: "학교"
+    )
+    channel = FakeChannel(2152)
+    starter = FakeWordChainUser(10, "성빈")
+
+    async def scenario():
+        await bot.handle_wordchain(FakeWordChainContext(channel, starter), "시작")
+        await asyncio.sleep(0.04)
+        game = bot.wordchain_games[channel.id]
+        assert game.participants == {10}
+        task = game.turn_task
+
+        wrong = FakeWordChainMessage("친구", starter, channel)
+        await bot.on_message(wrong)
+        await asyncio.sleep(0)
+        assert wrong.reactions == ["❌"]
+        assert channel.sent[-1]["content"] == "성빈 님 탈락! 게임 종료!"
+        assert channel.sent[-1]["embed"].title == "끝말잇기 종료"
+        assert bot.wordchain_games.get(channel.id) is None
+        assert game.participants == set()
+        assert task.done()
+
+    asyncio.run(scenario())
+
+
+def test_wordchain_on_message_accepts_spaced_wiki_search_title_in_game(monkeypatch):
+    bot = bot_module.MusicBot()
+    _patch_wordchain_process_commands(monkeypatch, bot)
+    word = "사과주스"
+    assert word not in bot_module.WORDCHAIN_WORD_SET
+    summary_url = bot_module.build_wordchain_wiki_url(word)
+    search_url = bot_module.build_wordchain_wiki_search_url(word)
+    search_payload = {
+        "query": {
+            "search": [
+                {
+                    "title": "사과 주스",
+                    "snippet": "<span class=\"searchmatch\">사과 주스</span>는 음료이다.",
+                }
+            ]
+        }
+    }
+    _patch_fake_session(
+        monkeypatch,
+        {
+            summary_url: (404, "{}"),
+            search_url: (200, json.dumps(search_payload, ensure_ascii=False)),
+        },
+    )
+    channel = FakeChannel(2153)
+    starter = FakeWordChainUser(10, "성빈")
+
+    async def scenario():
+        ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(ctx, "봇")
+        game = bot.wordchain_games[channel.id]
+
+        msg = FakeWordChainMessage(word, starter, channel)
+        await bot.on_message(msg)
+        assert msg.reactions == ["✅"]
+        assert word in game.used_words
+        assert game.chain_count == 2  # 사용자 단어 + 봇 대답
+        assert channel.sent[-1]["content"].startswith("봇: **")
+
+        end_ctx = FakeWordChainContext(channel, starter)
+        await bot.handle_wordchain(end_ctx, "종료")
+
+    asyncio.run(scenario())
+
+
 def test_wordchain_commands_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
     command = registered_bot.get_command("끝말잇기")
     assert command is not None and command.name == "끝말잇기"
@@ -13326,10 +13987,16 @@ def test_help_and_readme_document_wordchain_command():
     assert not _contains_emoji(field_name)
     assert not _contains_emoji(fields[field_name])
 
+    assert "8초 제한" in fields[field_name]
+    assert "탈락" in fields[field_name]
+
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "?끝말잇기" in readme
     assert "/끝말잇기" in readme
     assert "?참가" in readme
     assert "두음법칙" in readme
+    assert "8초 제한" in readme
+    assert "한 번 틀리면" in readme
+    assert "사과주스" in readme
     assert "X.0 → X.1 → X.2 → X.3 → X.4 → X.5 → (X+1).0" in readme
     assert ".5" in readme

@@ -26,8 +26,8 @@ if [ "$IS_TERMUX" -eq 1 ]; then
 
   echo ""
   echo "📦 [2/4] 필수 패키지 설치 중..."
-  echo "   python · ffmpeg · git · clang · make · rust · binutils · libsodium · libffi · openssl"
-  pkg install -y python ffmpeg git clang make rust binutils libsodium libffi openssl
+  echo "   python · ffmpeg · git · clang · make · rust · binutils · libsodium · libffi · openssl · nodejs"
+  pkg install -y python ffmpeg git clang make rust binutils libsodium libffi openssl nodejs
 
   echo ""
   echo "🔐 PyNaCl 빌드 오류 방지: Termux 저장소의 python-pynacl 설치 시도..."
@@ -74,6 +74,13 @@ if ! python -m pip install --no-cache-dir -r requirements.txt; then
     exit 1
   fi
 fi
+
+# 유튜브 403/포맷 오류 방지를 위해 JS 런타임이 포함된 yt-dlp[default] 를 설치한다
+# (nodejs 는 위 패키지 설치 단계에서 함께 설치된다)
+echo ""
+echo "🎬 유튜브 JS 런타임용 yt-dlp[default] 설치 중..."
+python -m pip install --no-cache-dir --upgrade "yt-dlp[default]" || \
+  echo "ℹ️  yt-dlp[default] 설치를 건너뒀습니다. 필요하면 나중에 'pip install -U \"yt-dlp[default]\" && pkg install -y nodejs' 를 실행해 주세요."
 
 if [ ! -f ".env" ]; then
   cp .env.example .env
