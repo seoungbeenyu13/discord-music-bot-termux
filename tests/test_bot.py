@@ -2130,7 +2130,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 6.3"
+    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 7.0"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2224,7 +2224,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.3"
+    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 7.0"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     field_names = [field.name for field in embed.fields]
@@ -8602,6 +8602,10 @@ def test_is_bot_owner_uses_env_override_then_bot_owner(monkeypatch):
 def test_handle_update_rejects_non_owner_without_git_or_restart(monkeypatch, tmp_path):
     bot = _make_owner_update_bot(monkeypatch, tmp_path, owner_id=777)
     ctx = FakeEditableContext(FakeGuild(301, FakeVoiceClient()))  # author id=1 (주인이 아님)
+    # 서버 administrator·manage_guild 권한이 있어도 ?업데이트 는 봇 주인 전용이다
+    ctx.author.guild_permissions = types.SimpleNamespace(
+        administrator=True, manage_guild=True
+    )
 
     async def fail_git(*args, **kwargs):
         raise AssertionError("비주인에게 git fetch 를 실행하면 안 됨")
@@ -9385,12 +9389,12 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_6_3():
+def test_version_file_exists_with_7_0():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "6.3\n"
-    assert bot_module.load_bot_ui_version() == "6.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 6.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "6.3"
+    assert version_path.read_text(encoding="utf-8") == "7.0\n"
+    assert bot_module.load_bot_ui_version() == "7.0"
+    assert bot_module.format_bot_ui_version() == "Bot UI 7.0"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.0"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -9398,17 +9402,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  6.3  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "6.3"
+    version_file.write_text("  8.0  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "8.0"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "6.3"
+    assert bot_module.load_bot_ui_version() == "8.0"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "6.3"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "7.0"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "6.3"
+    assert bot_module.load_bot_ui_version(str(missing)) == "7.0"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -9420,12 +9424,12 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(6.3)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*"
+    # version 생략 시 VERSION 파일(7.0)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
 
@@ -9477,20 +9481,20 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
 
 def test_version_command_reflects_changed_version_file(tmp_path, monkeypatch):
     changed = tmp_path / "VERSION"
-    changed.write_text("7.0\n", encoding="utf-8")
+    changed.write_text("8.0\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
     ctx = FakeContext(FakeGuild(96, FakeVoiceClient()), channel=FakeChannel())
 
     asyncio.run(bot_module.version_command.callback(ctx))
 
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟎*",), {})
 
 
 def test_help_embed_lists_version_command_without_description_or_footer():
@@ -9516,7 +9520,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -9562,7 +9566,7 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
     assert bot._startup_greeting_sent is True
 
 
@@ -9613,7 +9617,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -9684,18 +9688,18 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 6.3"
+    assert _embed_fields(embed)["버전"] == "Bot UI 7.0"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
-    changed.write_text("7.0\n", encoding="utf-8")
+    changed.write_text("8.0\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
-    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 7.0"
+    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 8.0"
 
     ctx = FakeContext(FakeGuild(99, FakeVoiceClient()))
     asyncio.run(bot_module.help_command.callback(ctx))
     help_embed = ctx.sent[-1][1]["embed"]
-    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 7.0"
+    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 8.0"
     assert getattr(help_embed.footer, "text", None) in (None, "")
 
 
@@ -9703,7 +9707,8 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "6.3" in readme
+    assert "7.0" in readme
+    assert "6.3" not in readme
     assert "6.2" not in readme
     assert "5.3" not in readme
     assert "X.0 → X.1 → X.2 → X.3 → (X+1).0" in readme
@@ -9715,7 +9720,8 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟔.𝟑*" in env_example
+    assert "*𝟕.𝟎*" in env_example
+    assert "*𝟔.𝟑*" not in env_example
 
 
 # ---------------------------------------------------------------------------
@@ -10256,6 +10262,9 @@ def test_help_embed_lists_shortcut_command_without_emoji():
     assert key == "?단축어 설정 <이름> <검색어|URL>"
     assert "?단축어" in fields[key]
     assert "?단축어 삭제" in fields[key]
+    assert "?단축어 전체" in fields[key]
+    assert "@유저" in fields[key]
+    assert "관리자" in fields[key]
     assert not _contains_emoji(key)
     assert not _contains_emoji(fields[key])
     assert embed.description is None
@@ -10272,6 +10281,313 @@ def test_readme_and_gitignore_document_shortcuts():
     assert "`?shortcut`" in readme
     assert "`.shortcuts.json`" in readme
     assert "사람마다 개인 전용" in readme
+    assert "`?단축어 전체`" in readme
+    assert "<@유저|ID>" in readme
+    assert "관리자만 사용할 수 있어요." in readme
+    assert "관리자만 다른 사람의 단축어를 관리할 수 있어요." in readme
 
     gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert ".shortcuts.json" in gitignore
+
+
+# ---------------------------------------------------------------------------
+# 13) 관리자·봇 주인 단축어 제어 (Bot UI 7.0)
+# ---------------------------------------------------------------------------
+def _make_admin_shortcut_context(
+    user_id: int,
+    display_name: str = "관리자",
+    *,
+    guild_id: int = 95,
+    administrator: bool = False,
+    manage_guild: bool = False,
+    members: dict | None = None,
+):
+    guild = FakeGuild(guild_id, FakeVoiceClient())
+    if members is not None:
+        guild.get_member = lambda uid: members.get(uid)
+    ctx = FakeContext(guild, channel=FakeChannel())
+    ctx.author = FakeUser(display_name)
+    ctx.author.id = user_id
+    ctx.author.guild_permissions = types.SimpleNamespace(
+        administrator=administrator, manage_guild=manage_guild
+    )
+    return ctx
+
+
+def test_can_manage_all_shortcuts_owner_admin_manage_guild_and_regular(monkeypatch):
+    def make_ctx(uid, **perms):
+        return types.SimpleNamespace(
+            author=types.SimpleNamespace(
+                id=uid,
+                guild_permissions=types.SimpleNamespace(**perms),
+            )
+        )
+
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 500)
+    assert bot_module.can_manage_all_shortcuts(make_ctx(500)) is True
+    assert (
+        bot_module.can_manage_all_shortcuts(
+            make_ctx(500, administrator=False, manage_guild=False)
+        )
+        is True
+    )
+    # BOT_OWNER_ID 가 설정돼 있으면 봇 owner_id 보다 우선한다 (기존 is_bot_owner 와 같다)
+    ctx_with_bot_owner = types.SimpleNamespace(
+        author=types.SimpleNamespace(
+            id=600,
+            guild_permissions=types.SimpleNamespace(
+                administrator=False, manage_guild=False
+            ),
+        ),
+        bot=types.SimpleNamespace(owner_id=600),
+    )
+    assert bot_module.can_manage_all_shortcuts(ctx_with_bot_owner) is False
+
+    # BOT_OWNER_ID 가 없으면 봇의 owner_id · owner_ids 로 봇 주인을 확인한다
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    assert bot_module.can_manage_all_shortcuts(ctx_with_bot_owner) is True
+    ctx_team = types.SimpleNamespace(
+        author=types.SimpleNamespace(id=601),
+        bot=types.SimpleNamespace(owner_ids={601, 602}),
+    )
+    assert bot_module.can_manage_all_shortcuts(ctx_team) is True
+
+    # 서버 administrator · manage_guild 권한
+    assert (
+        bot_module.can_manage_all_shortcuts(
+            make_ctx(701, administrator=True, manage_guild=False)
+        )
+        is True
+    )
+    assert (
+        bot_module.can_manage_all_shortcuts(
+            make_ctx(702, administrator=False, manage_guild=True)
+        )
+        is True
+    )
+    assert (
+        bot_module.can_manage_all_shortcuts(
+            make_ctx(703, administrator=False, manage_guild=False)
+        )
+        is False
+    )
+    # guild_permissions 가 없는 DM·모 의 객체는 봇 주인이 아니면 False
+    assert (
+        bot_module.can_manage_all_shortcuts(
+            types.SimpleNamespace(author=types.SimpleNamespace(id=704))
+        )
+        is False
+    )
+    assert bot_module.can_manage_all_shortcuts(types.SimpleNamespace(author=None)) is False
+
+
+def test_caller_can_manage_all_shortcuts_falls_back_to_discord_is_owner(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_shortcut_bot(tmp_path)
+    owner_ctx = _make_shortcut_context(404, "성빈")
+    owner_ctx.bot = bot
+    other_ctx = _make_shortcut_context(405, "다른사람")
+    other_ctx.bot = bot
+
+    async def fake_is_owner(user):
+        return getattr(user, "id", None) == 404
+
+    bot.is_owner = fake_is_owner
+    assert asyncio.run(bot._caller_can_manage_all_shortcuts(owner_ctx)) is True
+    assert asyncio.run(bot._caller_can_manage_all_shortcuts(other_ctx)) is False
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("<@123> N 엔믹스", ("123", "N 엔믹스")),
+        ("<@!123> N", ("123", "N")),
+        ("<@123>N", ("123", "N")),
+        ("<@123>", ("123", "")),
+        ("123456789012345678 N 엔믹스", ("123456789012345678", "N 엔믹스")),
+        ("1234567890123456789012 N", ("1234567890123456789012", "N")),
+        ("12345678901234567890123 N", (None, "12345678901234567890123 N")),
+        ("1234 N 엔믹스", (None, "1234 N 엔믹스")),
+        ("12345678901234 N", (None, "12345678901234 N")),
+        ("123456789012345678N", (None, "123456789012345678N")),
+        ("N 엔믹스", (None, "N 엔믹스")),
+        ("", (None, "")),
+    ],
+)
+def test_extract_shortcut_target_only_treats_mentions_or_long_snowflakes_as_users(
+    text, expected
+):
+    assert bot_module.extract_shortcut_target(text) == expected
+
+
+def test_handle_shortcut_admin_all_lists_all_users_with_name_or_mention(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_shortcut_bot(tmp_path)
+    seongbin = _make_shortcut_context(101, "성빈")
+    yoonjae = _make_shortcut_context(202, "윤재")
+    asyncio.run(bot.handle_shortcut(seongbin, "설정 N 엔믹스 노래"))
+    asyncio.run(bot.handle_shortcut(yoonjae, "설정 N 아이유 좋은날"))
+
+    # 101 은 멤버 표시 이름이 있고, 202 는 이름을 찾지 못해 <@202> 로 표시된다
+    members = {101: types.SimpleNamespace(display_name="성빈"), 202: None}
+    admin = _make_admin_shortcut_context(
+        900, "관리자", administrator=True, members=members
+    )
+
+    asyncio.run(bot.handle_shortcut(admin, "전체"))
+    embed = admin.sent[-1][1]["embed"]
+    assert embed.title == "전체 단축어"
+    description = embed.description
+    assert "**성빈**" in description
+    assert "**<@202>**" in description
+    assert "`?N` -> 엔믹스 노래" in description
+    assert "`?N` -> 아이유 좋은날" in description
+    assert not _contains_emoji(description)
+    assert getattr(embed.footer, "text", None) in (None, "")
+
+    # 별칭 all 도 같다
+    asyncio.run(bot.handle_shortcut(admin, "all"))
+    assert admin.sent[-1][1]["embed"].title == "전체 단축어"
+
+    # 일반 사용자는 관리자 전용 안내
+    asyncio.run(bot.handle_shortcut(seongbin, "전체"))
+    assert seongbin.sent[-1] == (("관리자만 사용할 수 있어요.",), {})
+
+
+def test_handle_shortcut_admin_all_when_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_shortcut_bot(tmp_path)
+    admin = _make_admin_shortcut_context(900, "관리자", administrator=True)
+    asyncio.run(bot.handle_shortcut(admin, "전체"))
+    assert admin.sent[-1] == (("저장된 단축어가 없어요.",), {})
+
+
+def test_handle_shortcut_admin_can_view_set_and_delete_other_user_shortcuts(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_shortcut_bot(tmp_path)
+    members = {202: types.SimpleNamespace(display_name="윤재")}
+    admin = _make_admin_shortcut_context(
+        900, "관리자", administrator=True, members=members
+    )
+
+    # 멘션으로 다른 사용자 단축어 설정 (설정 · 추가 · <@!ID>)
+    asyncio.run(bot.handle_shortcut(admin, "설정 <@202> N 엔믹스 노래"))
+    args, kwargs = admin.sent[-1]
+    assert args == ("윤재님의 단축어 ?N -> 엔믹스 노래 저장했어요.",)
+    assert "allowed_mentions" in kwargs
+    data = bot_module.read_shortcuts(bot.shortcuts_path)
+    assert data == {
+        "users": {"202": {"n": {"name": "N", "query": "엔믹스 노래"}}}
+    }
+    assert bot_module.get_user_shortcuts(data, "900") == {}
+
+    asyncio.run(bot.handle_shortcut(admin, "추가 <@!202> K 아이유 좋은날"))
+    assert admin.sent[-1][0][0] == "윤재님의 단축어 ?K -> 아이유 좋은날 저장했어요."
+
+    # 관리자가 다른 사용자의 목록 보기
+    asyncio.run(bot.handle_shortcut(admin, "목록 <@202>"))
+    embed = admin.sent[-1][1]["embed"]
+    assert embed.title == "윤재님의 단축어"
+    assert "`?N` -> 엔믹스 노래" in embed.description
+    assert "`?K` -> 아이유 좋은날" in embed.description
+
+    # 대상만 지정한 설정 → 그 사용자 목록 + 사용법
+    asyncio.run(bot.handle_shortcut(admin, "설정 <@202>"))
+    embed = admin.sent[-1][1]["embed"]
+    assert embed.title == "윤재님의 단축어"
+    assert "사용법" in _embed_fields(embed)
+
+    # 관리자가 다른 사용자의 단축어 삭제 (삭제 · 설정 삭제)
+    asyncio.run(bot.handle_shortcut(admin, "삭제 <@202> N"))
+    assert admin.sent[-1][0][0] == "윤재님의 단축어 ?N 삭제했어요."
+    asyncio.run(bot.handle_shortcut(admin, "설정 삭제 <@202> K"))
+    assert admin.sent[-1][0][0] == "윤재님의 단축어 ?K 삭제했어요."
+    assert bot_module.read_shortcuts(bot.shortcuts_path) == {"users": {}}
+
+
+def test_handle_shortcut_numeric_snowflake_target_and_short_numbers_are_names(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_shortcut_bot(tmp_path)
+    admin = _make_admin_shortcut_context(900, "관리자", manage_guild=True)
+    target_id = "123456789012345678"
+
+    asyncio.run(bot.handle_shortcut(admin, f"설정 {target_id} N 엔믹스 노래"))
+    assert (
+        admin.sent[-1][0][0]
+        == f"<@{target_id}>님의 단축어 ?N -> 엔믹스 노래 저장했어요."
+    )
+    data = bot_module.read_shortcuts(bot.shortcuts_path)
+    assert data["users"][target_id]["n"] == {"name": "N", "query": "엔믹스 노래"}
+
+    asyncio.run(bot.handle_shortcut(admin, f"목록 {target_id}"))
+    embed = admin.sent[-1][1]["embed"]
+    assert embed.title == f"<@{target_id}>님의 단축어"
+    assert "`?N` -> 엔믹스 노래" in embed.description
+
+    asyncio.run(bot.handle_shortcut(admin, f"삭제 {target_id} N"))
+    assert (
+        admin.sent[-1][0][0]
+        == f"<@{target_id}>님의 단축어 ?N 삭제했어요."
+    )
+    assert bot_module.read_shortcuts(bot.shortcuts_path) == {"users": {}}
+
+    # 14자리 이하 숫자는 사용자 ID 가 아니라 단축어 이름으로 저장된다
+    personal = _make_shortcut_context(301, "성빈")
+    asyncio.run(bot.handle_shortcut(personal, "설정 12345678901234 엔믹스 노래"))
+    assert personal.sent[-1] == (
+        ("단축어 ?12345678901234 -> 엔믹스 노래 저장했어요.",),
+        {},
+    )
+    data = bot_module.read_shortcuts(bot.shortcuts_path)
+    assert data["users"]["301"]["12345678901234"] == {
+        "name": "12345678901234",
+        "query": "엔믹스 노래",
+    }
+
+
+def test_handle_shortcut_regular_user_denied_admin_all_and_targeting_others(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_shortcut_bot(tmp_path)
+    regular = _make_shortcut_context(301, "성빈")
+    other = _make_shortcut_context(202, "윤재")
+    asyncio.run(bot.handle_shortcut(other, "설정 N 아이유 좋은날"))
+
+    cases = [
+        ("전체", "관리자만 사용할 수 있어요."),
+        ("all", "관리자만 사용할 수 있어요."),
+        ("목록 <@202>", "관리자만 다른 사람의 단축어를 관리할 수 있어요."),
+        ("목록 123456789012345678", "관리자만 다른 사람의 단축어를 관리할 수 있어요."),
+        ("설정 <@202> N 엔믹스 노래", "관리자만 다른 사람의 단축어를 관리할 수 있어요."),
+        ("추가 <@202> K 아이유", "관리자만 다른 사람의 단축어를 관리할 수 있어요."),
+        ("삭제 <@202> N", "관리자만 다른 사람의 단축어를 관리할 수 있어요."),
+        ("설정 삭제 <@202> N", "관리자만 다른 사람의 단축어를 관리할 수 있어요."),
+    ]
+    for option, expected in cases:
+        asyncio.run(bot.handle_shortcut(regular, option))
+        assert regular.sent[-1] == ((expected,), {}), option
+
+    # 저장소는 그대로
+    assert bot_module.read_shortcuts(bot.shortcuts_path) == {
+        "users": {"202": {"n": {"name": "N", "query": "아이유 좋은날"}}}
+    }
+
+    # 자기 자신을 멘션/ID 로 지정하는 것은 다른 사람이 아니므로 허용된다
+    asyncio.run(bot.handle_shortcut(regular, "설정 <@301> M 뉴진스 하입보이"))
+    assert regular.sent[-1] == (
+        ("단축어 ?M -> 뉴진스 하입보이 저장했어요.",),
+        {},
+    )
+    asyncio.run(bot.handle_shortcut(regular, "목록 <@301>"))
+    embed = regular.sent[-1][1]["embed"]
+    assert embed.title == "성빈님의 단축어"
+    assert "`?M` -> 뉴진스 하입보이" in embed.description

@@ -64,7 +64,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "6.3"
+DEFAULT_BOT_UI_VERSION = "7.0"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -97,7 +97,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(6.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(7.0)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -108,19 +108,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 6.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 7.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -4579,6 +4579,12 @@ SHORTCUT_USAGE_LINES = (
 SHORTCUT_LIST_ACTIONS = {"목록", "list", "보기"}
 SHORTCUT_ADD_ACTIONS = {"추가", "설정", "add", "set"}
 SHORTCUT_DELETE_ACTIONS = {"삭제", "제거", "del", "rm"}
+SHORTCUT_ALL_ACTIONS = {"전체", "all"}
+# `<@123...>` · `<@!123...>` 멘션 또는 15~22자리 숫자 사용자 ID (짧은 숫자·일반 이름은 대상으로 보지 않는다)
+SHORTCUT_TARGET_MENTION_RE = re.compile(r"^<@!?(\d+)>")
+SHORTCUT_TARGET_ID_RE = re.compile(r"^(\d{15,22})(?:\s+|$)")
+SHORTCUT_ADMIN_ONLY_MESSAGE = "관리자만 사용할 수 있어요."
+SHORTCUT_ADMIN_TARGET_MESSAGE = "관리자만 다른 사람의 단축어를 관리할 수 있어요."
 # 봇에 명령어가 아직 등록되기 전이거나 별도 인스턴스로 검사할 때도 막아 두는 기본 예약 이름
 SHORTCUT_RESERVED_DEFAULT_NAMES = {
     "p",
@@ -4757,6 +4763,65 @@ def lookup_shortcut(
         return None
     display = str(entry.get("name") or "").strip() or key
     return {"name": display, "query": query}
+
+
+def extract_shortcut_target(text: str) -> Tuple[Optional[str], str]:
+    """단축어 관리 대상 앞부분에서 사용자 ID 를 떼어 낸다.
+
+    `<@123...>`·`<@!123...>` 멘션 또는 공백/끝으로 구분된 15~22자리 숫자만
+    사용자 ID 로 본다. ("N" 같은 이름이나 짧은 숫자는 그대로 남긴다)
+    결과는 (사용자 ID 또는 None, 나머지 문자열).
+    """
+    raw = (text or "").strip()
+    mention = SHORTCUT_TARGET_MENTION_RE.match(raw)
+    if mention:
+        return mention.group(1), raw[mention.end():].strip()
+    numeric = SHORTCUT_TARGET_ID_RE.match(raw)
+    if numeric:
+        return numeric.group(1), raw[numeric.end():].strip()
+    return None, raw
+
+
+def is_bot_owner_candidate(user, bot=None) -> bool:
+    """BOT_OWNER_ID 또는 봇의 owner_id/owner_ids 와 비교해 봇 주인인지 동기로 확인한다.
+
+    BOT_OWNER_ID 가 설정돼 있으면 그 ID 만 봇 주인으로 본다 (기존 is_bot_owner 와 같은 우선순위).
+    """
+    user_id = getattr(user, "id", None)
+    if user_id is None:
+        return False
+    if BOT_OWNER_ID:
+        return user_id == BOT_OWNER_ID
+    if bot is None:
+        return False
+    owner_id = getattr(bot, "owner_id", None)
+    if owner_id is not None:
+        return user_id == owner_id
+    owner_ids = getattr(bot, "owner_ids", None)
+    if owner_ids:
+        return user_id in owner_ids
+    return False
+
+
+def can_manage_all_shortcuts(ctx) -> bool:
+    """단축어 전체 관리 권한이 있는지 확인한다.
+
+    봇 주인(BOT_OWNER_ID · 봇 owner_id/owner_ids)이거나 서버에서
+    administrator · manage_guild 권한이 있으면 True.
+    guild_permissions 가 없는 DM·모의 객체에서는 권한 없음(False)으로 본다.
+    """
+    author = getattr(ctx, "author", None)
+    if author is None:
+        author = getattr(getattr(ctx, "message", None), "author", None)
+    if is_bot_owner_candidate(author, getattr(ctx, "bot", None)):
+        return True
+    permissions = getattr(author, "guild_permissions", None)
+    if permissions is None:
+        return False
+    return bool(
+        getattr(permissions, "administrator", False)
+        or getattr(permissions, "manage_guild", False)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -6525,7 +6590,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     # ----- 봇 주인 전용 업데이트 (?업데이트) -----
@@ -6939,14 +7004,72 @@ class MusicBot(commands.Bot):
         await self.handle_play(ctx, shortcut["query"])
         return True
 
+    def _shortcut_member_name(self, ctx: commands.Context, user_id: object) -> Optional[str]:
+        """같은 서버 멤버면 표시 이름을 찾는다. (없으면 None)"""
+        guild = getattr(ctx, "guild", None)
+        get_member = getattr(guild, "get_member", None) if guild is not None else None
+        if not callable(get_member):
+            return None
+        try:
+            member = get_member(int(str(user_id)))
+        except (TypeError, ValueError):
+            return None
+        if member is None:
+            return None
+        name = getattr(member, "display_name", None) or getattr(member, "name", None)
+        return str(name) if name else None
+
+    def _shortcut_target_label(self, ctx: commands.Context, user_id: object) -> str:
+        """목록·제목용 대상 표기 — 멤버 표시 이름이 있으면 이름, 없으면 `<@user_id>`."""
+        name = self._shortcut_member_name(ctx, user_id)
+        if name:
+            return safe_plain_text(name, 40)
+        return f"<@{user_id}>"
+
+    async def _caller_can_manage_all_shortcuts(self, ctx: commands.Context) -> bool:
+        """단축어 전체 관리 권한 확인 — can_manage_all_shortcuts + discord.py is_owner 폴백."""
+        if can_manage_all_shortcuts(ctx):
+            return True
+        author = self._shortcut_author(ctx)
+        if author is None or BOT_OWNER_ID:
+            return False
+        # 실제 명령 컨텍스트(ctx.bot is self)에서 owner_id 가 비어 있을 때만 is_owner 로 확인한다.
+        if getattr(ctx, "bot", None) is not self:
+            return False
+        try:
+            return bool(await self.is_owner(author))
+        except Exception:
+            logger.exception("봇 주인 확인 중 오류")
+            return False
+
+    async def _resolve_shortcut_target(
+        self, ctx: commands.Context, own_user_id: str, text: str
+    ) -> Tuple[Optional[str], str, Optional[str]]:
+        """앞쪽의 `<@유저>`/사용자 ID 를 관리 대상으로 해석한다.
+
+        (대상 user_id, 남은 문자열, 권한 오류 메시지 또는 None) 을 돌려준다.
+        대상을 적지 않았거나 자기 자신이면 기존처럼 내 단축어를 다룬다.
+        다른 사람을 지정했는데 관리 권한이 없으면 오류 메시지를 함께 돌려준다.
+        """
+        target_id, remainder = extract_shortcut_target(text)
+        if not target_id or str(target_id) == str(own_user_id):
+            return str(own_user_id), remainder, None
+        if not await self._caller_can_manage_all_shortcuts(ctx):
+            return None, remainder, SHORTCUT_ADMIN_TARGET_MESSAGE
+        return str(target_id), remainder, None
+
     def build_shortcut_list_embed(
         self,
         ctx: commands.Context,
         entries: Dict[str, Dict[str, str]],
         *,
         with_usage: bool = False,
+        target_user_id: Optional[str] = None,
     ) -> discord.Embed:
-        owner = safe_plain_text(self._shortcut_display_name(ctx), 40)
+        if target_user_id is None:
+            owner = safe_plain_text(self._shortcut_display_name(ctx), 40)
+        else:
+            owner = self._shortcut_target_label(ctx, target_user_id)
         embed = discord.Embed(title=f"{owner}님의 단축어", color=COLOR_PLAYING)
         lines: List[str] = []
         ordered = sorted(
@@ -6968,12 +7091,40 @@ class MusicBot(commands.Bot):
             )
         return embed
 
+    def build_all_shortcuts_embed(
+        self, ctx: commands.Context, data: Dict[str, object]
+    ) -> discord.Embed:
+        """저장된 모든 사용자의 단축어를 모아 보여 주는 임베드."""
+        embed = discord.Embed(title="전체 단축어", color=COLOR_PLAYING)
+        users = data.get("users") if isinstance(data, dict) else None
+        blocks: List[str] = []
+        if isinstance(users, dict):
+            for raw_id in sorted(users.keys(), key=lambda value: str(value)):
+                entries = get_user_shortcuts(data, raw_id)
+                if not entries:
+                    continue
+                label = self._shortcut_target_label(ctx, raw_id)
+                lines = [f"**{label}**"]
+                for entry in sorted(
+                    entries.values(),
+                    key=lambda item: str(item.get("name") or "").lower(),
+                ):
+                    display = safe_plain_text(entry.get("name") or "", 40)
+                    query = safe_plain_text(entry.get("query") or "", 100)
+                    lines.append(f"`{BOT_PREFIX}{display}` -> {query}")
+                blocks.append("\n".join(lines))
+        embed.description = _clip_embed_value(
+            "\n\n".join(blocks) or SHORTCUT_EMPTY_MESSAGE, 4000
+        )
+        return embed
+
     async def _send_shortcut_list(
         self,
         ctx: commands.Context,
         entries: Dict[str, Dict[str, str]],
         *,
         with_usage: bool = False,
+        target_user_id: Optional[str] = None,
     ) -> None:
         if not entries:
             if with_usage:
@@ -6983,7 +7134,24 @@ class MusicBot(commands.Bot):
             return
         await safe_send(
             ctx,
-            embed=self.build_shortcut_list_embed(ctx, entries, with_usage=with_usage),
+            embed=self.build_shortcut_list_embed(
+                ctx, entries, with_usage=with_usage, target_user_id=target_user_id
+            ),
+        )
+
+    async def _send_shortcut_action_reply(
+        self, ctx: commands.Context, target_user_id: Optional[str], content: str
+    ) -> None:
+        """단축어 저장·삭제 응답. 다른 사람 대상이면 누구의 단축어인지 앞에 붙인다."""
+        if target_user_id is None:
+            await safe_send(ctx, content)
+            return
+        label = self._shortcut_target_label(ctx, target_user_id)
+        # 다른 사람을 지정한 응답이 멘션 알림을 보내지 않도록 멘션을 끈다.
+        await safe_send(
+            ctx,
+            f"{label}님의 {content}",
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
     async def _save_shortcut(
@@ -6993,6 +7161,8 @@ class MusicBot(commands.Bot):
         user_id: str,
         entries: Dict[str, Dict[str, str]],
         rest: str,
+        *,
+        target_user_id: Optional[str] = None,
     ) -> None:
         parts = (rest or "").strip().split(None, 1)
         raw_name = parts[0] if parts else ""
@@ -7019,7 +7189,11 @@ class MusicBot(commands.Bot):
         if not write_shortcuts(data, self.shortcuts_path):
             await safe_send(ctx, "단축어를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.")
             return
-        await safe_send(ctx, f"단축어 {BOT_PREFIX}{display} -> {query} 저장했어요.")
+        await self._send_shortcut_action_reply(
+            ctx,
+            target_user_id,
+            f"단축어 {BOT_PREFIX}{display} -> {query} 저장했어요.",
+        )
 
     async def _delete_shortcut(
         self,
@@ -7028,6 +7202,8 @@ class MusicBot(commands.Bot):
         user_id: str,
         entries: Dict[str, Dict[str, str]],
         target: str,
+        *,
+        target_user_id: Optional[str] = None,
     ) -> None:
         key = normalize_shortcut_name(target)
         if not key:
@@ -7058,10 +7234,18 @@ class MusicBot(commands.Bot):
         if not write_shortcuts(data, self.shortcuts_path):
             await safe_send(ctx, "단축어를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.")
             return
-        await safe_send(ctx, f"단축어 {BOT_PREFIX}{display} 삭제했어요.")
+        await self._send_shortcut_action_reply(
+            ctx,
+            target_user_id,
+            f"단축어 {BOT_PREFIX}{display} 삭제했어요.",
+        )
 
     async def handle_shortcut(self, ctx: commands.Context, option: str = "") -> None:
-        """`?단축어` — 사용자별 개인 노래 단축어 목록·설정·삭제."""
+        """`?단축어` — 사용자별 개인 노래 단축어 목록·설정·삭제.
+
+        관리자(administrator · manage_guild)와 봇 주인은 `전체` 로 모든 사용자의
+        단축어를 보고, `<@유저|사용자 ID>` 를 지정해 다른 사람의 단축어를 관리한다.
+        """
         guild = getattr(ctx, "guild", None)
         if guild is None or getattr(guild, "id", None) is None:
             await safe_send(ctx, "이 명령어는 서버 채널에서만 사용할 수 있어요.")
@@ -7083,8 +7267,42 @@ class MusicBot(commands.Bot):
         data = read_shortcuts(self.shortcuts_path)
         entries = get_user_shortcuts(data, user_id)
 
-        if not text or action_key in SHORTCUT_LIST_ACTIONS:
+        # 관리자·봇 주인 전용: 저장된 모든 사용자의 단축어 보기
+        if action_key in SHORTCUT_ALL_ACTIONS:
+            if not await self._caller_can_manage_all_shortcuts(ctx):
+                await safe_send(ctx, SHORTCUT_ADMIN_ONLY_MESSAGE)
+                return
+            users = data.get("users")
+            has_any = isinstance(users, dict) and any(
+                get_user_shortcuts(data, raw_id) for raw_id in users
+            )
+            if not has_any:
+                await safe_send(ctx, SHORTCUT_EMPTY_MESSAGE)
+                return
+            await safe_send(ctx, embed=self.build_all_shortcuts_embed(ctx, data))
+            return
+
+        if not text:
             await self._send_shortcut_list(ctx, entries, with_usage=False)
+            return
+
+        # `?단축어 목록 [<@유저|ID>]` — 관리자는 다른 사람의 단축어도 볼 수 있다
+        if action_key in SHORTCUT_LIST_ACTIONS:
+            target_id, _, permission_error = await self._resolve_shortcut_target(
+                ctx, user_id, rest
+            )
+            if permission_error:
+                await safe_send(ctx, permission_error)
+                return
+            if target_id == user_id:
+                await self._send_shortcut_list(ctx, entries, with_usage=False)
+                return
+            await self._send_shortcut_list(
+                ctx,
+                get_user_shortcuts(data, target_id),
+                with_usage=False,
+                target_user_id=target_id,
+            )
             return
 
         if action_key == "설정" and not rest:
@@ -7095,21 +7313,82 @@ class MusicBot(commands.Bot):
             if action_key == "설정":
                 sub_parts = rest.split(None, 1)
                 if sub_parts and sub_parts[0].lower() in SHORTCUT_DELETE_ACTIONS:
-                    target = sub_parts[1].strip() if len(sub_parts) > 1 else ""
-                    await self._delete_shortcut(ctx, data, user_id, entries, target)
+                    after_delete = sub_parts[1].strip() if len(sub_parts) > 1 else ""
+                    target_id, remainder, permission_error = (
+                        await self._resolve_shortcut_target(ctx, user_id, after_delete)
+                    )
+                    if permission_error:
+                        await safe_send(ctx, permission_error)
+                        return
+                    target_entries = (
+                        entries
+                        if target_id == user_id
+                        else get_user_shortcuts(data, target_id)
+                    )
+                    shortcut_name = remainder.split(None, 1)[0] if remainder else ""
+                    await self._delete_shortcut(
+                        ctx,
+                        data,
+                        target_id,
+                        target_entries,
+                        shortcut_name,
+                        target_user_id=None if target_id == user_id else target_id,
+                    )
                     return
-            await self._save_shortcut(ctx, data, user_id, entries, rest)
+
+            target_id, remainder, permission_error = await self._resolve_shortcut_target(
+                ctx, user_id, rest
+            )
+            if permission_error:
+                await safe_send(ctx, permission_error)
+                return
+            target_entries = (
+                entries if target_id == user_id else get_user_shortcuts(data, target_id)
+            )
+            if action_key == "설정" and not remainder:
+                await self._send_shortcut_list(
+                    ctx,
+                    target_entries,
+                    with_usage=True,
+                    target_user_id=None if target_id == user_id else target_id,
+                )
+                return
+            await self._save_shortcut(
+                ctx,
+                data,
+                target_id,
+                target_entries,
+                remainder,
+                target_user_id=None if target_id == user_id else target_id,
+            )
             return
 
         if action_key in SHORTCUT_DELETE_ACTIONS:
-            target = rest.split(None, 1)[0] if rest else ""
-            await self._delete_shortcut(ctx, data, user_id, entries, target)
+            target_id, remainder, permission_error = await self._resolve_shortcut_target(
+                ctx, user_id, rest
+            )
+            if permission_error:
+                await safe_send(ctx, permission_error)
+                return
+            target_entries = (
+                entries if target_id == user_id else get_user_shortcuts(data, target_id)
+            )
+            shortcut_name = remainder.split(None, 1)[0] if remainder else ""
+            await self._delete_shortcut(
+                ctx,
+                data,
+                target_id,
+                target_entries,
+                shortcut_name,
+                target_user_id=None if target_id == user_id else target_id,
+            )
             return
 
         await safe_send(
             ctx,
             f"알 수 없는 단축어 명령이에요. 예: `{BOT_PREFIX}단축어 설정 N 엔믹스 노래` · "
-            f"`{BOT_PREFIX}단축어 목록` · `{BOT_PREFIX}단축어 삭제 N`",
+            f"`{BOT_PREFIX}단축어 목록` · `{BOT_PREFIX}단축어 삭제 N` · "
+            f"`{BOT_PREFIX}단축어 전체` (관리자)",
         )
 
     async def handle_command_not_found(self, ctx: commands.Context) -> None:
@@ -7426,7 +7705,10 @@ async def leave_command(ctx: commands.Context) -> None:
     description="노래·플레이리스트를 짧은 명령어로 바로 재생하는 사용자별 개인 단축어를 설정합니다.",
 )
 @app_commands.describe(
-    option="비우면 내 단축어 목록 · `설정 N 엔믹스 노래` 처럼 저장 · `삭제 N` 으로 삭제"
+    option=(
+        "비우면 내 단축어 목록 · `설정 N 엔믹스 노래` 처럼 저장 · `삭제 N` 으로 삭제 · "
+        "관리자는 `전체` 와 `<@유저|ID>` 지정 가능"
+    )
 )
 async def shortcut_command(ctx: commands.Context, *, option: str = "") -> None:
     await bot.handle_shortcut(ctx, option)
@@ -7556,7 +7838,8 @@ async def help_command(ctx: commands.Context) -> None:
         name=f"{BOT_PREFIX}단축어 설정 <이름> <검색어|URL>",
         value=(
             f"내 단축어 저장 후 {BOT_PREFIX}이름으로 바로 재생 "
-            f"(목록 {BOT_PREFIX}단축어 · 삭제 {BOT_PREFIX}단축어 삭제 <이름> · 별칭: shortcut, 단축)"
+            f"(목록 {BOT_PREFIX}단축어 · 삭제 {BOT_PREFIX}단축어 삭제 <이름> · 별칭: shortcut, 단축) · "
+            f"관리자는 {BOT_PREFIX}단축어 전체 · @유저 지정"
         ),
         inline=False,
     )
