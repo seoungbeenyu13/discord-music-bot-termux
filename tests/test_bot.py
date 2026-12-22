@@ -2130,7 +2130,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 5.2"
+    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 5.3"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2224,7 +2224,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 5.2"
+    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 5.3"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     field_names = [field.name for field in embed.fields]
@@ -4000,29 +4000,130 @@ def test_command_not_found_shorthand_triggers_lookup_and_sends_embed(monkeypatch
     assert "웹 검색 결과" not in _embed_fields(embed)
 
 
-def test_command_not_found_shorthand_stays_silent_when_not_found(monkeypatch):
+def test_command_not_found_shorthand_falls_back_to_web_search_when_wiki_misses(
+    monkeypatch,
+):
+    bot = bot_module.MusicBot()
+    ctx = _wiki_message_context("?텐코시부키")
+    wiki_calls = []
+    web_calls = []
+
+    async def fake_fetch(query, **kwargs):
+        wiki_calls.append(query)
+        raise bot_module.WikiError(bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True)
+
+    async def fake_web_fetch(query, **kwargs):
+        web_calls.append((query, kwargs))
+        return _web_results_sample()[:3]
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
+
+    asyncio.run(
+        bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?텐코시부키"))
+    )
+
+    assert wiki_calls == ["텐코시부키"]
+    assert web_calls == [("텐코시부키", {"limit": 3})]
+    assert ctx.defer_calls == 0
+    assert len(ctx.sent) == 1
+    _, kwargs = ctx.sent[-1]
+    embed = kwargs["embed"]
+    assert embed.title == "검색 결과: 텐코시부키"
+    assert "[리센느 - 위키백과]" in embed.description
+    assert "example.com/3" in embed.description
+    assert "example.com/4" not in embed.description
+    fields = _embed_fields(embed)
+    assert list(fields) == ["더 보기"]
+    links = fields["더 보기"]
+    assert (
+        "[나무위키에서 검색](https://namu.wiki/Search?q=%ED%85%90%EC%BD%94%EC%8B%9C%EB%B6%80%ED%82%A4)"
+        in links
+    )
+    assert (
+        f"[구글에서 검색]({bot_module.build_google_search_url('텐코시부키')})"
+        in links
+    )
+    assert "찾지 못했어요" not in embed.description
+
+
+def test_command_not_found_shorthand_stays_silent_when_wiki_and_web_both_miss(
+    monkeypatch,
+):
     bot = bot_module.MusicBot()
     ctx = _wiki_message_context("?뭐야")
     calls = []
+    web_calls = []
 
     async def fake_fetch(query, **kwargs):
         calls.append(query)
         raise bot_module.WikiError(bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True)
 
-    async def forbidden_web_fetch(*args, **kwargs):
-        raise AssertionError("단축 입력이 빗나가도 웹 검색을 호출하지 않는다")
+    async def fake_web_fetch(query, **kwargs):
+        web_calls.append((query, kwargs))
+        return []
 
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
-    monkeypatch.setattr(bot_module, "fetch_web_search_results", forbidden_web_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
 
     asyncio.run(
         bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?뭐야"))
     )
 
     assert calls == ["뭐야"]
+    assert web_calls == [("뭐야", {"limit": 3})]
     assert ctx.sent == []
     assert ctx.channel.sent == []
     assert ctx.defer_calls == 0
+
+
+def test_command_not_found_shorthand_stays_silent_when_web_search_raises(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = _wiki_message_context("?텐코시부키")
+
+    async def fake_fetch(query, **kwargs):
+        raise bot_module.WikiError(bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True)
+
+    async def broken_web_fetch(query, **kwargs):
+        raise RuntimeError("web exploded")
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", broken_web_fetch)
+
+    asyncio.run(
+        bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?텐코시부키"))
+    )
+
+    assert ctx.sent == []
+    assert ctx.channel.sent == []
+
+
+@pytest.mark.parametrize(
+    "term,expected",
+    [
+        ("리센느", True),
+        ("NewJeans", True),
+        ("강원중학교", True),
+        ("ㅋㅋ", False),
+        ("ㅎㅎ", False),
+        ("ㅇㅇ", False),
+        ("ㄴㄴ", False),
+        ("ㄷㄷ", False),
+        ("ㄱㄱ", False),
+        ("ㅠㅠ", False),
+        ("ㅜㅜ", False),
+        ("ㅇㅋ", False),
+        ("ㅋ", False),
+        ("a", False),
+        ("123", False),
+        ("123abc", False),
+        ("!리센느", False),
+        ("example.com", False),
+        ("", False),
+    ],
+)
+def test_is_valid_wiki_shorthand_filters_noise_and_jamo_filler(term, expected):
+    assert bot_module.is_valid_wiki_shorthand(term) is expected
 
 
 @pytest.mark.parametrize(
@@ -4033,11 +4134,23 @@ def test_command_not_found_shorthand_stays_silent_when_not_found(monkeypatch):
         "?!!",
         "?..",
         "?123",
+        "?123abc",
+        "?a",
         "?",
         "?   ",
         "?https://example.com",
         "?www.example.com",
         "?example.com",
+        "?!리센느",
+        "?ㅋㅋ",
+        "?ㅇㅇ",
+        "?ㅎㅎ",
+        "?ㄴㄴ",
+        "?ㄷㄷ",
+        "?ㄱㄱ",
+        "?ㅠㅠ",
+        "?ㅜㅜ",
+        "?ㅇㅋ",
         "!리센느",
         "리센느",
     ],
@@ -4047,13 +4160,19 @@ def test_command_not_found_shorthand_ignores_noise_without_network_calls(
 ):
     bot = bot_module.MusicBot()
     ctx = _wiki_message_context(content)
-    calls = []
+    wiki_calls = []
+    web_calls = []
 
     async def fake_fetch(query, **kwargs):
-        calls.append(query)
-        raise AssertionError("noise 입력에서는 네트워크 호출이 없어야 한다")
+        wiki_calls.append(query)
+        raise AssertionError("noise 입력에서는 위키백과 호출이 없어야 한다")
+
+    async def fake_web_fetch(query, **kwargs):
+        web_calls.append(query)
+        raise AssertionError("noise 입력에서는 웹 검색 호출이 없어야 한다")
 
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
 
     asyncio.run(
         bot.on_command_error(
@@ -4061,7 +4180,8 @@ def test_command_not_found_shorthand_ignores_noise_without_network_calls(
         )
     )
 
-    assert calls == []
+    assert wiki_calls == []
+    assert web_calls == []
     assert ctx.sent == []
     assert ctx.channel.sent == []
     assert ctx.defer_calls == 0
@@ -8793,18 +8913,18 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_5_2():
+def test_version_file_exists_with_5_3():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "5.2\n"
-    assert bot_module.load_bot_ui_version() == "5.2"
-    assert bot_module.format_bot_ui_version() == "Bot UI 5.2"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "5.2"
+    assert version_path.read_text(encoding="utf-8") == "5.3\n"
+    assert bot_module.load_bot_ui_version() == "5.3"
+    assert bot_module.format_bot_ui_version() == "Bot UI 5.3"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "5.3"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file = tmp_path / "VERSION"
-    version_file.write_text("5.2\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "5.2"
+    version_file.write_text("5.3\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "5.3"
 
     version_file.write_text("  6.2  \n\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.2"
@@ -8813,22 +8933,22 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "6.2"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "5.2"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "5.3"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "5.2"
+    assert bot_module.load_bot_ui_version(str(missing)) == "5.3"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
-    assert bot_module._to_bold_digits("5.2") == "𝟓.𝟐"
+    assert bot_module._to_bold_digits("5.3") == "𝟓.𝟑"
     assert bot_module._to_bold_digits("12.34") == "𝟏𝟐.𝟑𝟒"
-    assert bot_module._to_bold_digits("5.2-beta") == "𝟓.𝟐-beta"
+    assert bot_module._to_bold_digits("5.3-beta") == "𝟓.𝟑-beta"
     assert bot_module._to_script_text("Bot UI") == "𝓑𝓸𝓽 𝓤𝓘"
     assert bot_module.BOT_UI_DISPLAY_NAME == "𝓑𝓸𝓽 𝓤𝓘"
-    assert bot_module.format_startup_greeting("5.2") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*"
+    assert bot_module.format_startup_greeting("5.3") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*"
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
-    # version 생략 시 VERSION 파일(5.2)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*"
+    # version 생략 시 VERSION 파일(5.3)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*"
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -8874,7 +8994,7 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*"
     assert bot._startup_greeting_sent is True
 
 
@@ -8925,7 +9045,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -8996,7 +9116,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 5.2"
+    assert _embed_fields(embed)["버전"] == "Bot UI 5.3"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -9015,7 +9135,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "5.2" in readme
+    assert "5.3" in readme
     assert "WELCOME_CHANNEL_ID" in readme
     assert "+0.1" in readme
     assert "+1.0" in readme

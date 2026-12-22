@@ -63,7 +63,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "5.2"
+DEFAULT_BOT_UI_VERSION = "5.3"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -96,7 +96,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(5.2)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(5.3)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -107,13 +107,13 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 5.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 5.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
@@ -1574,6 +1574,8 @@ _WIKI_URL_LIKE_RE = re.compile(
     r"^(?:https?://|www\.)|://|\.(?:com|net|org|kr|io|co|me|tv|app|dev|gg|wiki)(?:[/?#]|$)",
     re.IGNORECASE,
 )
+# ㅋㅋ·ㅎㅎ·ㅇㅇ·ㅠㅠ·ㅇㅋ 처럼 자음/모음(자모)만 이은 웃음·추임새 입력
+_WIKI_JAMO_ONLY_RE = re.compile(r"^[ㄱ-ㅎㅏ-ㅣ]+$")
 
 
 class WikiError(Exception):
@@ -1600,13 +1602,21 @@ class WebSearchResult:
 
 
 def is_valid_wiki_shorthand(term: str) -> bool:
-    """`?검색어` 단축 입력으로 위키백과를 찾아도 되는지 판단한다."""
+    """`?검색어` 단축 입력으로 위키백과·웹 검색을 찾아도 되는지 판단한다."""
     text = (term or "").strip()
     if not text:
+        return False
+    # 한 글자 입력이나 기호·숫자로 시작하는 입력은 오타/장난으로 본다
+    if len(text) < 2:
+        return False
+    if not text[0].isalnum() or text[0].isdigit():
         return False
     if not any(ch.isalpha() for ch in text):
         return False
     if _WIKI_URL_LIKE_RE.search(text):
+        return False
+    # ㅋㅋ, ㅎㅎ, ㅇㅇ, ㄴㄴ, ㄷㄷ, ㄱㄱ, ㅠㅠ, ㅜㅜ, ㅇㅋ 같은 자모만 이은 추임새는 검색하지 않는다
+    if _WIKI_JAMO_ONLY_RE.fullmatch(text):
         return False
     return True
 
@@ -5791,9 +5801,10 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, build_wiki_not_found_message(query))
 
     async def handle_wiki_shorthand(self, ctx: commands.Context, term: str) -> bool:
-        """`?리센느`처럼 명령어가 아닌 단축 입력을 위키백과에서 찾는다. 없으면 조용히 넘어간다.
+        """`?리센느`처럼 명령어가 아닌 단축 입력을 위키백과에서 찾는다.
 
-        단축 입력은 가볍게 위키백과만 조회하고(구글·나무위키 링크 포함) 웹 검색은 생략한다.
+        위키백과에 있으면 가볍게 위키 임베드만 보내고(구글·나무위키 링크 포함) 웹 검색은 생략한다.
+        위키백과에 없으면 DuckDuckGo 웹 검색 상위 3개로 이어서 찾고, 둘 다 없으면 조용히 넘어간다.
         """
         cleaned = (term or "").strip()
         if not is_valid_wiki_shorthand(cleaned):
@@ -5801,8 +5812,19 @@ class MusicBot(commands.Bot):
         try:
             summary = await fetch_wikipedia_summary(cleaned)
         except WikiError as exc:
-            logger.debug("위키백과 단축 검색 결과 없음(무시): %s — %s", cleaned, exc)
-            return False
+            if not exc.not_found:
+                logger.debug("위키백과 단축 검색 실패(무시): %s — %s", cleaned, exc)
+                return False
+            try:
+                web_results = await fetch_web_search_results(cleaned, limit=3)
+            except Exception:
+                logger.exception("단축 검색 웹 검색 중 예외(무시): %s", cleaned)
+                return False
+            if not web_results:
+                logger.debug("위키백과·웹 검색 결과 없음(무시): %s", cleaned)
+                return False
+            await safe_send(ctx, embed=build_web_search_embed(cleaned, web_results))
+            return True
         except Exception:
             logger.exception("위키백과 단축 검색 중 예외(무시): %s", cleaned)
             return False
