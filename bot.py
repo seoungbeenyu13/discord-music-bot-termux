@@ -73,7 +73,7 @@ def resolve_bot_owner_id(environ=None) -> int:
 
 
 BOT_OWNER_ID = resolve_bot_owner_id()
-UPDATE_TIMEOUT_SECONDS = 30.0          # git pull --ff-only 최대 대기 시간(초)
+UPDATE_TIMEOUT_SECONDS = 30.0          # git fetch/merge 최대 대기 시간(초)
 UPDATE_COMMIT_TIMEOUT_SECONDS = 10.0   # git log -1 --oneline 최대 대기 시간(초)
 
 COLOR_PLAYING = 0x5865F2
@@ -3351,10 +3351,303 @@ class GuildState:
 
 
 # ---------------------------------------------------------------------------
-# 봇 주인 전용 업데이트 (?업데이트) — git pull + 프로세스 재시작
+# 봇 주인 전용 업데이트 (?업데이트) — fetch 진행률 바 + fast-forward 적용 + 재시작
 # ---------------------------------------------------------------------------
 UPDATE_OWNER_ONLY_MESSAGE = "봇 주인만 사용할 수 있는 명령어예요."
 UPDATE_ALREADY_LATEST_MESSAGE = "이미 최신 버전이에요."
+
+# 진행률 구간: 확인 10% → 내려받기 20~70% → 변경 적용 준비 70~85% → 적용 90% → 완료 100%
+UPDATE_PROGRESS_START = 10
+UPDATE_PROGRESS_PREPARING = 15
+UPDATE_PROGRESS_RECEIVING_FROM = 20
+UPDATE_PROGRESS_RECEIVING_TO = 70
+UPDATE_PROGRESS_RESOLVING_TO = 85
+UPDATE_PROGRESS_APPLYING = 90
+UPDATE_PROGRESS_DONE = 100
+# 디스코드 rate limit(429)을 피하려고 진행률 메시지 수정은 이 간격·증가폭 이상일 때만 한다.
+UPDATE_PROGRESS_MIN_INTERVAL_SECONDS = 0.8
+UPDATE_PROGRESS_MIN_DELTA = 10
+
+GIT_PROGRESS_PHASE_LABELS = {
+    "preparing": "변경 사항 확인 중",
+    "receiving": "코드 내려받는 중",
+    "resolving": "변경 사항 적용 준비 중",
+}
+
+_GIT_RECEIVING_OBJECTS_RE = re.compile(r"Receiving objects:\s*(\d+)%")
+_GIT_RESOLVING_DELTAS_RE = re.compile(r"Resolving deltas:\s*(\d+)%")
+_GIT_PREPARING_PROGRESS_RE = re.compile(
+    r"(?:Counting objects|Compressing objects|Enumerating objects):"
+)
+
+
+def format_progress_bar(percent: int, width: int = 10) -> str:
+    """0~100 진행률을 `[████░░░░░░] 40%` 같은 이모지 없는 텍스트 바로 만든다."""
+    try:
+        value = int(percent)
+    except (TypeError, ValueError):
+        value = 0
+    value = max(0, min(100, value))
+    try:
+        bar_width = max(1, int(width))
+    except (TypeError, ValueError):
+        bar_width = 10
+    filled = value * bar_width // 100
+    return f"[{'█' * filled}{'░' * (bar_width - filled)}] {value}%"
+
+
+def parse_git_progress_line(line: str) -> Optional[Tuple[str, int]]:
+    """git --progress 출력 한 줄에서 (단계, 0~100 진행률)을 뽑는다. 진행률 줄이 아니면 None."""
+    if not line:
+        return None
+    text = line.strip()
+    if not text:
+        return None
+    match = _GIT_RECEIVING_OBJECTS_RE.search(text)
+    if match:
+        return ("receiving", max(0, min(100, int(match.group(1)))))
+    match = _GIT_RESOLVING_DELTAS_RE.search(text)
+    if match:
+        return ("resolving", max(0, min(100, int(match.group(1)))))
+    if _GIT_PREPARING_PROGRESS_RE.search(text):
+        return ("preparing", 0)
+    return None
+
+
+def map_git_progress_percent(phase: str, raw_percent: int) -> int:
+    """git 단계별 진행률을 전체 업데이트 진행률(15~85%)로 옮긴다."""
+    raw = max(0, min(100, int(raw_percent)))
+    if phase == "preparing":
+        return UPDATE_PROGRESS_PREPARING
+    if phase == "resolving":
+        span = UPDATE_PROGRESS_RESOLVING_TO - UPDATE_PROGRESS_RECEIVING_TO
+        return UPDATE_PROGRESS_RECEIVING_TO + raw * span // 100
+    if phase == "receiving":
+        span = UPDATE_PROGRESS_RECEIVING_TO - UPDATE_PROGRESS_RECEIVING_FROM
+        return UPDATE_PROGRESS_RECEIVING_FROM + raw * span // 100
+    return UPDATE_PROGRESS_PREPARING
+
+
+def format_update_progress_message(percent: int, label: str = "") -> str:
+    """`업데이트를 진행합니다.` 멘트와 진행률 바가 들어간 상태 메시지를 만든다."""
+    suffix = f" ({label})" if label else ""
+    return f"업데이트를 진행합니다.\n{format_progress_bar(percent)}{suffix}"
+
+
+def format_update_error_message(detail: str = "") -> str:
+    if detail:
+        return f"❌ 업데이트에 실패했어요: {detail}"
+    return "❌ 업데이트에 실패했어요. 잠시 후 다시 시도해 주세요."
+
+
+def _update_progress_clock() -> float:
+    """진행률 메시지 스로틀에 쓰는 시계 (테스트에서 바꿔 끼울 수 있게 함수로 둠)."""
+    return time.monotonic()
+
+
+class UpdateProgressReporter:
+    """`?업데이트` 진행 상황을 상태 메시지에 스로틀해서 반영한다."""
+
+    def __init__(
+        self,
+        ctx: commands.Context,
+        status_msg,
+        *,
+        clock=None,
+        min_interval: float = UPDATE_PROGRESS_MIN_INTERVAL_SECONDS,
+        min_delta: int = UPDATE_PROGRESS_MIN_DELTA,
+    ) -> None:
+        self.ctx = ctx
+        self.status_msg = status_msg
+        self.clock = clock or _update_progress_clock
+        self.min_interval = min_interval
+        self.min_delta = min_delta
+        self.percent = UPDATE_PROGRESS_START
+        self.phase = "start"
+        self.last_shown_percent = UPDATE_PROGRESS_START
+        self.last_shown_phase = "start"
+        self.last_edit_at = self.clock()
+        self.edit_count = 0
+
+    async def _apply_edit(self, text: str) -> None:
+        """상태 메시지를 수정한다. 수정 실패는 업데이트를 막지 않는다."""
+        self.edit_count += 1
+        editor = getattr(self.status_msg, "edit", None)
+        if callable(editor):
+            try:
+                await editor(content=text)
+            except Exception as exc:
+                logger.warning("업데이트 진행 메시지 수정 실패 — 무시하고 계속: %s", exc)
+            return
+        # 상태 메시지를 못 받은 경우(특이한 목 등)에는 새 메시지로 폴백한다.
+        try:
+            await safe_send(self.ctx, text)
+        except Exception as exc:
+            logger.warning("업데이트 진행 메시지 전송 실패 — 무시하고 계속: %s", exc)
+
+    async def show_stage(self, percent: int, label: str) -> None:
+        """중요 단계(적용 중 등)는 스로틀을 건너뛰고 바로 보여 준다."""
+        self.percent = max(self.percent, int(percent))
+        self.last_edit_at = self.clock()
+        self.last_shown_percent = self.percent
+        self.last_shown_phase = label
+        await self._apply_edit(format_update_progress_message(self.percent, label))
+
+    async def show_message(self, text: str) -> None:
+        self.last_edit_at = self.clock()
+        await self._apply_edit(text)
+
+    async def show_complete(self, commit: str = "") -> None:
+        lines = [
+            "업데이트를 진행합니다.",
+            f"{format_progress_bar(UPDATE_PROGRESS_DONE)} (업데이트 완료)",
+            "봇을 재시작할게요.",
+        ]
+        if commit:
+            # 커밋 메시지에 @everyone 같은 멘션이 있어도 알림이 가지 않게 @를 끊는다.
+            lines.append(safe_plain_text(commit, 120).replace("@", "@\u200b"))
+        self.percent = UPDATE_PROGRESS_DONE
+        self.phase = "done"
+        self.last_shown_percent = UPDATE_PROGRESS_DONE
+        self.last_shown_phase = "done"
+        self.last_edit_at = self.clock()
+        await self._apply_edit("\n".join(lines))
+
+    async def show_error(self, text: str) -> None:
+        self.phase = "error"
+        await self.show_message(text)
+
+    async def on_git_progress_line(self, line: str) -> None:
+        """git --progress stderr 한 줄을 받아 필요할 때만 상태 메시지를 고친다."""
+        parsed = parse_git_progress_line(line)
+        if parsed is None:
+            return
+        phase, raw = parsed
+        percent = map_git_progress_percent(phase, raw)
+        if percent < self.percent:
+            percent = self.percent
+        if phase == self.phase and percent <= self.percent:
+            return
+        self.phase = phase
+        self.percent = percent
+        phase_changed = phase != self.last_shown_phase
+        delta = percent - self.last_shown_percent
+        if not phase_changed and delta < self.min_delta:
+            return
+        if (self.clock() - self.last_edit_at) < self.min_interval:
+            return
+        label = GIT_PROGRESS_PHASE_LABELS.get(phase, "")
+        self.last_edit_at = self.clock()
+        self.last_shown_percent = percent
+        self.last_shown_phase = phase
+        await self._apply_edit(format_update_progress_message(percent, label))
+
+
+async def _run_git_streaming(
+    args: List[str],
+    *,
+    directory: str = BASE_DIR,
+    timeout: float = UPDATE_TIMEOUT_SECONDS,
+    on_stderr_line=None,
+) -> Tuple[int, str, str]:
+    """shell 없이 git 명령을 실행하며 stderr 를 실시간으로 줄 단위 전달한다."""
+    env = os.environ.copy()
+    # 비밀번호·인증 프롬프트로 멈춰 30초를 기다리다 끊기는 일을 막는다.
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    proc = await asyncio.create_subprocess_exec(
+        "git",
+        *args,
+        cwd=directory,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+    async def _read_stdout() -> str:
+        data = await proc.stdout.read()
+        return (data or b"").decode("utf-8", errors="replace")
+
+    async def _read_stderr() -> str:
+        chunks: List[bytes] = []
+        buffer = bytearray()
+        while True:
+            chunk = await proc.stderr.read(1)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if chunk in (b"\r", b"\n"):
+                if buffer:
+                    line = buffer.decode("utf-8", errors="replace")
+                    buffer.clear()
+                    if line.strip() and on_stderr_line is not None:
+                        await on_stderr_line(line)
+            else:
+                buffer.extend(chunk)
+        if buffer:
+            line = buffer.decode("utf-8", errors="replace")
+            if line.strip() and on_stderr_line is not None:
+                await on_stderr_line(line)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+
+    async def _pump() -> Tuple[str, str]:
+        stdout_text, stderr_text = await asyncio.gather(
+            _read_stdout(), _read_stderr()
+        )
+        await proc.wait()
+        return stdout_text, stderr_text
+
+    try:
+        stdout_text, stderr_text = await asyncio.wait_for(_pump(), timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            await proc.wait()
+        except Exception:
+            pass
+        raise
+    return (
+        proc.returncode if proc.returncode is not None else 1,
+        stdout_text,
+        stderr_text,
+    )
+
+
+async def run_git_fetch_with_progress(
+    on_stderr_line=None,
+    directory: str = BASE_DIR,
+    timeout: float = UPDATE_TIMEOUT_SECONDS,
+) -> Tuple[int, str, str]:
+    """`git fetch --progress origin` 을 실행하며 진행률 줄을 실시간으로 넘긴다."""
+    return await _run_git_streaming(
+        ["fetch", "--progress", "origin"],
+        directory=directory,
+        timeout=timeout,
+        on_stderr_line=on_stderr_line,
+    )
+
+
+async def is_head_equal_to_fetch_head(
+    directory: str = BASE_DIR,
+    timeout: float = UPDATE_COMMIT_TIMEOUT_SECONDS,
+) -> bool:
+    """`HEAD` 와 `FETCH_HEAD` 가 같은 커밋인지 확인한다 (이미 최신 판별용)."""
+    try:
+        head_code, head_out, _ = await _run_git(
+            ["rev-parse", "HEAD"], directory=directory, timeout=timeout
+        )
+        fetch_code, fetch_out, _ = await _run_git(
+            ["rev-parse", "FETCH_HEAD"], directory=directory, timeout=timeout
+        )
+    except Exception:
+        return False
+    if head_code != 0 or fetch_code != 0:
+        return False
+    head_sha = (head_out or "").strip()
+    fetch_sha = (fetch_out or "").strip()
+    return bool(head_sha) and head_sha == fetch_sha
 
 
 async def _run_git(
@@ -3391,16 +3684,6 @@ async def _run_git(
         proc.returncode if proc.returncode is not None else 1,
         (stdout or b"").decode("utf-8", errors="replace"),
         (stderr or b"").decode("utf-8", errors="replace"),
-    )
-
-
-async def run_git_pull(
-    directory: str = BASE_DIR,
-    timeout: float = UPDATE_TIMEOUT_SECONDS,
-) -> Tuple[int, str, str]:
-    """`git pull --ff-only` 를 실행한다 (되돌리기 어려운 merge 커밋은 만들지 않음)."""
-    return await _run_git(
-        ["pull", "--ff-only"], directory=directory, timeout=timeout
     )
 
 
@@ -5167,58 +5450,86 @@ class MusicBot(commands.Bot):
             return
 
         await safe_defer(ctx)
+        status_msg = await safe_send(
+            ctx,
+            format_update_progress_message(UPDATE_PROGRESS_START, "원격 저장소 확인 중"),
+        )
+        reporter = UpdateProgressReporter(ctx, status_msg)
+
         try:
-            returncode, stdout, stderr = await run_git_pull()
+            fetch_code, fetch_stdout, fetch_stderr = await run_git_fetch_with_progress(
+                reporter.on_git_progress_line
+            )
         except asyncio.TimeoutError:
-            await safe_send(
-                ctx,
+            await reporter.show_error(
                 f"❌ 업데이트가 {int(UPDATE_TIMEOUT_SECONDS)}초 안에 끝나지 않아 중단했어요. "
-                "인터넷 연결을 확인하고 다시 시도해 주세요.",
+                "인터넷 연결을 확인하고 다시 시도해 주세요."
             )
             return
         except FileNotFoundError:
-            await safe_send(
-                ctx,
-                "❌ git을 찾을 수 없어요. Termux에서 `pkg install git` 후 다시 시도해 주세요.",
+            await reporter.show_error(
+                "❌ git을 찾을 수 없어요. Termux에서 `pkg install git` 후 다시 시도해 주세요."
             )
             return
         except OSError as exc:
-            logger.warning("git pull 실행 오류: %s", exc)
-            await safe_send(
-                ctx,
-                f"❌ 업데이트 명령을 실행하지 못했어요: {safe_plain_text(str(exc), 120)}",
+            logger.warning("git fetch 실행 오류: %s", exc)
+            await reporter.show_error(
+                f"❌ 업데이트 명령을 실행하지 못했어요: {safe_plain_text(str(exc), 120)}"
             )
             return
 
-        combined = f"{stdout}\n{stderr}"
-        if returncode != 0:
-            detail = summarize_git_error(stdout, stderr)
-            if detail:
-                await safe_send(ctx, f"❌ 업데이트에 실패했어요: {detail}")
-            else:
-                await safe_send(ctx, "❌ 업데이트에 실패했어요. 잠시 후 다시 시도해 주세요.")
+        if fetch_code != 0:
+            detail = summarize_git_error(fetch_stdout, fetch_stderr)
+            await reporter.show_error(format_update_error_message(detail))
             return
 
+        if await is_head_equal_to_fetch_head():
+            await reporter.show_message(UPDATE_ALREADY_LATEST_MESSAGE)
+            return
+
+        await reporter.show_stage(UPDATE_PROGRESS_APPLYING, "코드 적용 중")
+
+        try:
+            merge_code, merge_stdout, merge_stderr = await _run_git(
+                ["merge", "--ff-only", "FETCH_HEAD"]
+            )
+        except asyncio.TimeoutError:
+            await reporter.show_error(
+                f"❌ 업데이트가 {int(UPDATE_TIMEOUT_SECONDS)}초 안에 끝나지 않아 중단했어요. "
+                "인터넷 연결을 확인하고 다시 시도해 주세요."
+            )
+            return
+        except FileNotFoundError:
+            await reporter.show_error(
+                "❌ git을 찾을 수 없어요. Termux에서 `pkg install git` 후 다시 시도해 주세요."
+            )
+            return
+        except OSError as exc:
+            logger.warning("git merge 실행 오류: %s", exc)
+            await reporter.show_error(
+                f"❌ 업데이트 명령을 실행하지 못했어요: {safe_plain_text(str(exc), 120)}"
+            )
+            return
+
+        combined = f"{merge_stdout}\n{merge_stderr}"
+        if merge_code != 0:
+            detail = summarize_git_error(merge_stdout, merge_stderr)
+            await reporter.show_error(format_update_error_message(detail))
+            return
         if is_git_up_to_date_output(combined):
-            await safe_send(ctx, UPDATE_ALREADY_LATEST_MESSAGE)
+            await reporter.show_message(UPDATE_ALREADY_LATEST_MESSAGE)
             return
 
         commit = await fetch_git_latest_commit()
-        message = "업데이트 완료. 봇을 재시작할게요."
-        if commit:
-            # 커밋 메시지에 @everyone 같은 멘션이 있어도 알림이 가지 않게 @를 끊는다.
-            commit_line = safe_plain_text(commit, 120).replace("@", "@\u200b")
-            message = f"{message}\n{commit_line}"
-        await safe_send(ctx, message)
+        await reporter.show_complete(commit)
 
         try:
             await self.restart_after_update()
         except Exception as exc:
             logger.exception("봇 재시작 실패")
-            await safe_send(
-                ctx,
+            await reporter.show_error(
                 "❌ 업데이트는 됐지만 자동 재시작에 실패했어요. "
-                f"터미널에서 봇을 다시 켜 주세요. ({safe_plain_text(str(exc), 80)})",
+                f"터미널에서 봇을 다시 켜 주세요. ({safe_plain_text(str(exc), 80)})"
             )
 
     # ----- 아침 브리핑 (?브리핑 / ?브리핑설정) -----

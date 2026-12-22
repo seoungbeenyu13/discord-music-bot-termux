@@ -7386,12 +7386,107 @@ class _FakeGitProcess:
         return self.returncode
 
 
+class _FakeStreamReader:
+    """asyncio StreamReader 처럼 read(n) 으로 한 바이트/한 청크씩 돌려주는 가짜 읽기 스트림."""
+
+    def __init__(self, data: bytes = b"", delay: float = 0.0) -> None:
+        self._data = data
+        self._pos = 0
+        self._delay = delay
+
+    async def read(self, n: int = -1) -> bytes:
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        if self._pos >= len(self._data):
+            return b""
+        if n is None or n < 0:
+            chunk = self._data[self._pos:]
+            self._pos = len(self._data)
+            return chunk
+        chunk = self._data[self._pos:self._pos + n]
+        self._pos += len(chunk)
+        return chunk
+
+
+class _FakeStreamingGitProcess:
+    def __init__(self, stdout: bytes = b"", stderr: bytes = b"", returncode: int = 0, delay: float = 0.0) -> None:
+        self.stdout = _FakeStreamReader(stdout)
+        self.stderr = _FakeStreamReader(stderr)
+        self.returncode = returncode
+        self._delay = delay
+        self.killed = False
+        self.waited = False
+
+    def kill(self) -> None:
+        self.killed = True
+
+    async def wait(self) -> int:
+        self.waited = True
+        if not self.killed and self._delay:
+            await asyncio.sleep(self._delay)
+        return self.returncode
+
+
+class FakeEditableMessage:
+    def __init__(self) -> None:
+        self.edits = []
+
+    async def edit(self, content=None, **kwargs):
+        self.edits.append(content)
+        return self
+
+
+class FakeEditableContext(FakeContext):
+    def __init__(self, guild: FakeGuild, channel=None, interaction=None) -> None:
+        super().__init__(guild, channel, interaction)
+        self.message = FakeEditableMessage()
+
+    async def send(self, *args, **kwargs) -> FakeEditableMessage:
+        if self.send_error is not None:
+            raise self.send_error
+        self.sent.append((args, kwargs))
+        return self.message
+
+
+def _last_update_text(ctx) -> str:
+    message = getattr(ctx, "message", None)
+    if message is not None and getattr(message, "edits", None):
+        return message.edits[-1]
+    return ctx.sent[-1][0][0]
+
+
 def _make_owner_update_bot(monkeypatch, tmp_path, owner_id: int = 1):
     monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
     bot = _make_bot_with_fake_user()
     bot.owner_id = owner_id
     bot.status_file_path = str(tmp_path / ".bot_status.json")
     return bot
+
+
+def _patch_update_success(monkeypatch, fetch_result=None, commit="2222222 업데이트 명령 추가"):
+    """fetch 성공 + fast-forward merge + 최신 커밋 조회를 기본 성공으로 바꿔 끼운다."""
+
+    async def fake_fetch(on_stderr_line=None, *args, **kwargs):
+        if on_stderr_line is not None:
+            await on_stderr_line("Receiving objects: 100% (20/20)")
+        if fetch_result is not None:
+            return fetch_result
+        return 0, "", "From github.com:seoungbeenyu13/discord-music-bot-termux\n"
+
+    async def fake_head_equal(*args, **kwargs):
+        return False
+
+    async def fake_run_git(args, **kwargs):
+        assert args == ["merge", "--ff-only", "FETCH_HEAD"]
+        return 0, "Fast-forward\n", ""
+
+    async def fake_commit(*args, **kwargs):
+        return commit
+
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
+    monkeypatch.setattr(bot_module, "is_head_equal_to_fetch_head", fake_head_equal)
+    monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
+    monkeypatch.setattr(bot_module, "fetch_git_latest_commit", fake_commit)
 
 
 def test_update_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
@@ -7444,48 +7539,100 @@ def test_is_bot_owner_uses_env_override_then_bot_owner(monkeypatch):
 
 def test_handle_update_rejects_non_owner_without_git_or_restart(monkeypatch, tmp_path):
     bot = _make_owner_update_bot(monkeypatch, tmp_path, owner_id=777)
-    ctx = FakeContext(FakeGuild(301, FakeVoiceClient()))  # author id=1 (주인이 아님)
+    ctx = FakeEditableContext(FakeGuild(301, FakeVoiceClient()))  # author id=1 (주인이 아님)
 
     async def fail_git(*args, **kwargs):
-        raise AssertionError("비주인에게 git pull 을 실행하면 안 됨")
+        raise AssertionError("비주인에게 git fetch 를 실행하면 안 됨")
 
     def fail_restart(*args, **kwargs):
         raise AssertionError("비주인에게 재시작을 호출하면 안 됨")
 
-    monkeypatch.setattr(bot_module, "run_git_pull", fail_git)
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fail_git)
     monkeypatch.setattr(bot_module, "restart_process", fail_restart)
 
     asyncio.run(bot.handle_update(ctx))
 
     assert ctx.sent[-1][0][0] == "봇 주인만 사용할 수 있는 명령어예요."
+    assert len(ctx.sent) == 1
     assert ctx.defer_calls == 0
     assert not (tmp_path / ".bot_status.json").exists()
 
 
 @pytest.mark.parametrize(
-    "output",
+    "percent,expected",
     [
-        "Already up to date.\n",
-        "Already up-to-date.\n",
-        "이미 최신 상태입니다.\n",
+        (0, "[░░░░░░░░░░] 0%"),
+        (45, "[████░░░░░░] 45%"),
+        (100, "[██████████] 100%"),
+        (-5, "[░░░░░░░░░░] 0%"),
+        (150, "[██████████] 100%"),
     ],
 )
-def test_handle_update_already_up_to_date_does_not_restart(monkeypatch, tmp_path, output):
+def test_format_progress_bar_clamps_and_renders(percent, expected):
+    assert bot_module.format_progress_bar(percent) == expected
+
+
+def test_format_progress_bar_supports_custom_width():
+    assert bot_module.format_progress_bar(50, width=4) == "[██░░] 50%"
+    assert bot_module.format_progress_bar(10, width=10) == "[█░░░░░░░░░] 10%"
+
+
+def test_parse_git_progress_line_extracts_phase_and_percent():
+    parse = bot_module.parse_git_progress_line
+
+    assert parse("Receiving objects:  50% (5/10)") == ("receiving", 50)
+    assert parse("Receiving objects: 100% (20/20), done.") == ("receiving", 100)
+    assert parse("Resolving deltas: 100% (2/2), done.") == ("resolving", 100)
+    assert parse("Resolving deltas:  40% (4/10)") == ("resolving", 40)
+    assert parse("Counting objects: 100% (10/10), done.") == ("preparing", 0)
+    assert parse("remote: Compressing objects: 100% (5/5)") == ("preparing", 0)
+    assert parse("fatal: unable to access 'https://github.com/': Could not resolve host") is None
+    assert parse("From github.com:seoungbeenyu13/discord-music-bot-termux") is None
+    assert parse("") is None
+    assert parse("   ") is None
+
+
+def test_map_git_progress_percent_fits_overall_ranges():
+    assert bot_module.map_git_progress_percent("preparing", 0) == 15
+    assert bot_module.map_git_progress_percent("receiving", 0) == 20
+    assert bot_module.map_git_progress_percent("receiving", 50) == 45
+    assert bot_module.map_git_progress_percent("receiving", 100) == 70
+    assert bot_module.map_git_progress_percent("resolving", 0) == 70
+    assert bot_module.map_git_progress_percent("resolving", 100) == 85
+
+
+@pytest.mark.parametrize("already_latest_via", ["head_equal", "merge_output"])
+def test_handle_update_already_up_to_date_edits_message_without_restart(
+    monkeypatch, tmp_path, already_latest_via
+):
     bot = _make_owner_update_bot(monkeypatch, tmp_path)
-    ctx = FakeContext(FakeGuild(302, FakeVoiceClient()))
+    ctx = FakeEditableContext(FakeGuild(302, FakeVoiceClient()))
     restarts = []
 
-    async def fake_pull(*args, **kwargs):
-        return 0, output, ""
+    async def fake_fetch(on_stderr_line=None, *args, **kwargs):
+        if on_stderr_line is not None:
+            await on_stderr_line("Receiving objects: 100% (3/3)")
+        return 0, "", "From github.com:seoungbeenyu13/discord-music-bot-termux\n"
 
-    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    async def fake_head_equal(*args, **kwargs):
+        return already_latest_via == "head_equal"
+
+    async def fake_run_git(args, **kwargs):
+        assert args == ["merge", "--ff-only", "FETCH_HEAD"]
+        return 0, "Already up to date.\n", ""
+
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
+    monkeypatch.setattr(bot_module, "is_head_equal_to_fetch_head", fake_head_equal)
+    monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
     monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
 
     asyncio.run(bot.handle_update(ctx))
 
-    assert ctx.sent[-1][0][0] == "이미 최신 버전이에요."
+    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[█░░░░░░░░░] 10% (원격 저장소 확인 중)"
+    assert _last_update_text(ctx) == "이미 최신 버전이에요."
     assert restarts == []
     assert ctx.defer_calls == 1
+    assert not (tmp_path / ".bot_status.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -7504,23 +7651,58 @@ def test_handle_update_already_up_to_date_does_not_restart(monkeypatch, tmp_path
         ("", "", "업데이트에 실패했어요"),
     ],
 )
-def test_handle_update_git_pull_failure_reports_error_without_restart(
+def test_handle_update_fetch_failure_reports_error_without_restart(
     monkeypatch, tmp_path, stdout, stderr, expected_fragment
 ):
     bot = _make_owner_update_bot(monkeypatch, tmp_path)
-    ctx = FakeContext(FakeGuild(303, FakeVoiceClient()))
+    ctx = FakeEditableContext(FakeGuild(303, FakeVoiceClient()))
     restarts = []
 
-    async def fake_pull(*args, **kwargs):
+    async def fake_fetch(on_stderr_line=None, *args, **kwargs):
         return 1, stdout, stderr
 
-    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    def fail_merge(*args, **kwargs):
+        raise AssertionError("fetch 실패 시 merge 를 실행하면 안 됨")
+
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
+    monkeypatch.setattr(bot_module, "_run_git", fail_merge)
     monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
 
     asyncio.run(bot.handle_update(ctx))
 
-    message = ctx.sent[-1][0][0]
+    message = _last_update_text(ctx)
     assert expected_fragment in message
+    assert "Traceback" not in message
+    assert restarts == []
+    assert not (tmp_path / ".bot_status.json").exists()
+
+
+def test_handle_update_merge_failure_reports_error_without_restart(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeEditableContext(FakeGuild(308, FakeVoiceClient()))
+    restarts = []
+
+    async def fake_fetch(on_stderr_line=None, *args, **kwargs):
+        if on_stderr_line is not None:
+            await on_stderr_line("Receiving objects: 100% (5/5)")
+        return 0, "", "From github.com:seoungbeenyu13/discord-music-bot-termux\n"
+
+    async def fake_head_equal(*args, **kwargs):
+        return False
+
+    async def fake_run_git(args, **kwargs):
+        assert args == ["merge", "--ff-only", "FETCH_HEAD"]
+        return 1, "", "fatal: Not possible to fast-forward, aborting.\n"
+
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
+    monkeypatch.setattr(bot_module, "is_head_equal_to_fetch_head", fake_head_equal)
+    monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    message = _last_update_text(ctx)
+    assert message == "❌ 업데이트에 실패했어요: fatal: Not possible to fast-forward, aborting."
     assert "Traceback" not in message
     assert restarts == []
     assert not (tmp_path / ".bot_status.json").exists()
@@ -7528,18 +7710,18 @@ def test_handle_update_git_pull_failure_reports_error_without_restart(
 
 def test_handle_update_timeout_reports_clean_error_without_restart(monkeypatch, tmp_path):
     bot = _make_owner_update_bot(monkeypatch, tmp_path)
-    ctx = FakeContext(FakeGuild(304, FakeVoiceClient()))
+    ctx = FakeEditableContext(FakeGuild(304, FakeVoiceClient()))
     restarts = []
 
-    async def fake_pull(*args, **kwargs):
+    async def fake_fetch(on_stderr_line=None, *args, **kwargs):
         raise asyncio.TimeoutError()
 
-    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
     monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
 
     asyncio.run(bot.handle_update(ctx))
 
-    message = ctx.sent[-1][0][0]
+    message = _last_update_text(ctx)
     assert "30초" in message
     assert "업데이트가" in message
     assert restarts == []
@@ -7547,45 +7729,38 @@ def test_handle_update_timeout_reports_clean_error_without_restart(monkeypatch, 
 
 def test_handle_update_missing_git_reports_clean_error_without_restart(monkeypatch, tmp_path):
     bot = _make_owner_update_bot(monkeypatch, tmp_path)
-    ctx = FakeContext(FakeGuild(305, FakeVoiceClient()))
+    ctx = FakeEditableContext(FakeGuild(305, FakeVoiceClient()))
     restarts = []
 
-    async def fake_pull(*args, **kwargs):
+    async def fake_fetch(on_stderr_line=None, *args, **kwargs):
         raise FileNotFoundError("git")
 
-    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
     monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
 
     asyncio.run(bot.handle_update(ctx))
 
-    assert "git을 찾을 수 없어요" in ctx.sent[-1][0][0]
+    assert "git을 찾을 수 없어요" in _last_update_text(ctx)
     assert restarts == []
 
 
-def test_handle_update_success_replies_commit_and_restarts(monkeypatch, tmp_path):
+def test_handle_update_success_shows_100_percent_commit_and_restarts(monkeypatch, tmp_path):
     bot = _make_owner_update_bot(monkeypatch, tmp_path)
-    ctx = FakeContext(FakeGuild(306, FakeVoiceClient()))
+    ctx = FakeEditableContext(FakeGuild(306, FakeVoiceClient()))
     restarts = []
 
-    async def fake_pull(*args, **kwargs):
-        return (
-            0,
-            "Updating 1111111..2222222\nFast-forward\n bot.py | 10 +++++-----\n",
-            "",
-        )
-
-    async def fake_commit(*args, **kwargs):
-        return "2222222 업데이트 명령 추가"
-
-    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
-    monkeypatch.setattr(bot_module, "fetch_git_latest_commit", fake_commit)
+    _patch_update_success(monkeypatch)
     monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
 
     asyncio.run(bot.handle_update(ctx))
 
-    message = ctx.sent[-1][0][0]
-    assert message.startswith("업데이트 완료. 봇을 재시작할게요.")
-    assert "2222222 업데이트 명령 추가" in message
+    message = _last_update_text(ctx)
+    assert message == (
+        "업데이트를 진행합니다.\n"
+        "[██████████] 100% (업데이트 완료)\n"
+        "봇을 재시작할게요.\n"
+        "2222222 업데이트 명령 추가"
+    )
     assert restarts == ["restart"]
     assert ctx.defer_calls == 1
     # ?상태 가 크래시로 보지 않도록 정상 종료 표시가 남는다
@@ -7596,23 +7771,170 @@ def test_handle_update_success_replies_commit_and_restarts(monkeypatch, tmp_path
 
 def test_handle_update_success_without_commit_summary_still_restarts(monkeypatch, tmp_path):
     bot = _make_owner_update_bot(monkeypatch, tmp_path)
-    ctx = FakeContext(FakeGuild(307, FakeVoiceClient()))
+    ctx = FakeEditableContext(FakeGuild(307, FakeVoiceClient()))
     restarts = []
 
-    async def fake_pull(*args, **kwargs):
+    _patch_update_success(monkeypatch, commit="")
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    assert _last_update_text(ctx) == (
+        "업데이트를 진행합니다.\n"
+        "[██████████] 100% (업데이트 완료)\n"
+        "봇을 재시작할게요."
+    )
+    assert restarts == ["restart"]
+
+
+def test_handle_update_progress_edits_are_throttled_and_ordered(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeEditableContext(FakeGuild(310, FakeVoiceClient()))
+    restarts = []
+    now = {"t": 100.0}
+    edit_log = []
+    fetch_lines = []
+
+    monkeypatch.setattr(bot_module, "_update_progress_clock", lambda: now["t"])
+
+    original_edit = ctx.message.edit
+
+    async def spy_edit(content=None, **kwargs):
+        edit_log.append((now["t"], content))
+        return await original_edit(content=content, **kwargs)
+
+    ctx.message.edit = spy_edit
+
+    async def fake_fetch(on_stderr_line=None, *args, **kwargs):
+        steps = [
+            (0.4, "Counting objects: 100% (10/10), done."),
+            (0.5, "Receiving objects:   5% (1/20)"),   # 100.9초 · 22% → 수정
+            (0.2, "Receiving objects:  20% (4/20)"),   # 101.1초 · 30% → 증가폭 8%라 생략
+            (0.3, "Receiving objects:  40% (8/20)"),   # 101.4초 · 40% → 0.8초 안 지나 생략
+            (0.6, "Receiving objects:  60% (12/20)"),  # 102.0초 · 50% → 수정
+            (0.2, "Receiving objects: 100% (20/20)"),  # 102.2초 · 70% → 0.8초 안 지나 생략
+            (0.2, "Resolving deltas:  50% (5/10)"),    # 102.4초 · 77% → 0.8초 안 지나 생략
+            (0.8, "Resolving deltas: 100% (10/10)"),   # 103.2초 · 85% → 수정
+            (0.1, "unrelated stderr line"),
+        ]
+        for delta, line in steps:
+            now["t"] += delta
+            fetch_lines.append(line)
+            await on_stderr_line(line)
+        return 0, "", "From github.com:seoungbeenyu13/discord-music-bot-termux\n"
+
+    async def fake_head_equal(*args, **kwargs):
+        return False
+
+    async def fake_run_git(args, **kwargs):
+        assert args == ["merge", "--ff-only", "FETCH_HEAD"]
         return 0, "Fast-forward\n", ""
 
     async def fake_commit(*args, **kwargs):
-        return ""
+        return "2222222 업데이트 명령 추가"
 
-    monkeypatch.setattr(bot_module, "run_git_pull", fake_pull)
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
+    monkeypatch.setattr(bot_module, "is_head_equal_to_fetch_head", fake_head_equal)
+    monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
     monkeypatch.setattr(bot_module, "fetch_git_latest_commit", fake_commit)
     monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
 
     asyncio.run(bot.handle_update(ctx))
 
-    assert ctx.sent[-1][0][0] == "업데이트 완료. 봇을 재시작할게요."
+    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[█░░░░░░░░░] 10% (원격 저장소 확인 중)"
+    assert len(fetch_lines) == 9
+
+    progress_edits = [
+        (t, content)
+        for t, content in edit_log
+        if content and "코드 적용 중" not in content and "업데이트 완료" not in content
+    ]
+    # 7개의 진행률 줄이 왔지만 스로틀 때문에 3번만 수정된다
+    assert len(progress_edits) == 3
+    percents = [
+        int(content.rsplit("] ", 1)[1].split("%")[0]) for _, content in progress_edits
+    ]
+    assert percents == [22, 50, 85]
+    assert "코드 내려받는 중" in progress_edits[0][1]
+    assert "변경 사항 적용 준비 중" in progress_edits[2][1]
+    assert "업데이트를 진행합니다." in progress_edits[0][1]
+    # 진행률은 뒤로 가지 않고, 수정 간격은 0.8초 이상 유지된다
+    assert percents == sorted(percents)
+    previous_t = 100.0  # 최초 상태 메시지를 보낸 시각
+    for t, _ in progress_edits:
+        assert t - previous_t >= 0.8
+        previous_t = t
+
+    # 코드 적용 중(90%) 단계 뒤 100% 완료 메시지로 끝나고 재시작한다
+    assert any("코드 적용 중" in content and "90%" in content for _, content in edit_log)
+    final = ctx.message.edits[-1]
+    assert final == (
+        "업데이트를 진행합니다.\n"
+        "[██████████] 100% (업데이트 완료)\n"
+        "봇을 재시작할게요.\n"
+        "2222222 업데이트 명령 추가"
+    )
     assert restarts == ["restart"]
+
+
+def test_handle_update_falls_back_to_safe_send_when_status_message_missing(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeContext(FakeGuild(311, FakeVoiceClient()))  # ctx.send 가 None 을 돌려주는 경우
+    restarts = []
+
+    _patch_update_success(monkeypatch)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    messages = [entry[0][0] for entry in ctx.sent]
+    assert messages[0] == "업데이트를 진행합니다.\n[█░░░░░░░░░] 10% (원격 저장소 확인 중)"
+    assert "[██████████] 100% (업데이트 완료)" in messages[-1]
+    assert "2222222 업데이트 명령 추가" in messages[-1]
+    assert restarts == ["restart"]
+
+
+def test_handle_update_ignores_status_message_edit_failures(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeEditableContext(FakeGuild(312, FakeVoiceClient()))
+    restarts = []
+    attempts = []
+
+    class FailingEditMessage:
+        async def edit(self, content=None, **kwargs):
+            attempts.append(content)
+            raise RuntimeError("429 Too Many Requests")
+
+    ctx.message = FailingEditMessage()
+
+    _patch_update_success(monkeypatch)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    assert attempts  # 메시지 수정은 시도했고
+    assert any("업데이트 완료" in content for content in attempts)
+    assert restarts == ["restart"]  # 수정 실패와 무관하게 업데이트·재시작은 끝난다
+
+
+def test_is_head_equal_to_fetch_head_compares_rev_parse_outputs(monkeypatch):
+    responses = {
+        ("rev-parse", "HEAD"): (0, "abc123\n", ""),
+        ("rev-parse", "FETCH_HEAD"): (0, "abc123\n", ""),
+    }
+
+    async def fake_run_git(args, **kwargs):
+        return responses[tuple(args)]
+
+    monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
+
+    assert asyncio.run(bot_module.is_head_equal_to_fetch_head()) is True
+
+    responses[("rev-parse", "FETCH_HEAD")] = (0, "def456\n", "")
+    assert asyncio.run(bot_module.is_head_equal_to_fetch_head()) is False
+
+    responses[("rev-parse", "HEAD")] = (128, "", "fatal: bad revision")
+    assert asyncio.run(bot_module.is_head_equal_to_fetch_head()) is False
 
 
 def test_restart_after_update_marks_clean_shutdown_then_execv(monkeypatch, tmp_path):
@@ -7673,22 +7995,32 @@ def test_restart_process_flushes_streams_and_calls_execv_with_same_args(monkeypa
     assert flushed == ["stdout", "stderr"]
 
 
-def test_run_git_pull_uses_subprocess_exec_without_shell_in_base_dir(monkeypatch):
+def test_run_git_fetch_with_progress_uses_subprocess_exec_without_shell_in_base_dir(monkeypatch):
     recorded = {}
+    lines = []
 
     async def fake_exec(*args, **kwargs):
         recorded["args"] = args
         recorded["kwargs"] = kwargs
-        return _FakeGitProcess(stdout=b"Already up to date.\n")
+        return _FakeStreamingGitProcess(
+            stdout=b"",
+            stderr=b"Receiving objects:  50% (5/10)\rResolving deltas: 100% (2/2)\n",
+        )
+
+    async def collect(line):
+        lines.append(line)
 
     monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
 
-    returncode, stdout, stderr = asyncio.run(bot_module.run_git_pull())
+    returncode, stdout, stderr = asyncio.run(
+        bot_module.run_git_fetch_with_progress(collect)
+    )
 
     assert returncode == 0
-    assert stdout == "Already up to date.\n"
-    assert stderr == ""
-    assert recorded["args"] == ("git", "pull", "--ff-only")
+    assert stdout == ""
+    assert "Receiving objects:  50%" in stderr
+    assert lines == ["Receiving objects:  50% (5/10)", "Resolving deltas: 100% (2/2)"]
+    assert recorded["args"] == ("git", "fetch", "--progress", "origin")
     assert recorded["kwargs"]["cwd"] == bot_module.BASE_DIR
     assert "shell" not in recorded["kwargs"]
     assert recorded["kwargs"]["stdout"] == bot_module.asyncio.subprocess.PIPE
@@ -7696,8 +8028,8 @@ def test_run_git_pull_uses_subprocess_exec_without_shell_in_base_dir(monkeypatch
     assert recorded["kwargs"]["env"]["GIT_TERMINAL_PROMPT"] == "0"
 
 
-def test_run_git_pull_kills_process_and_raises_on_timeout(monkeypatch):
-    proc = _FakeGitProcess(delay=0.5)
+def test_run_git_fetch_with_progress_kills_process_and_raises_on_timeout(monkeypatch):
+    proc = _FakeStreamingGitProcess(stderr=b"", delay=0.5)
 
     async def fake_exec(*args, **kwargs):
         return proc
@@ -7705,7 +8037,7 @@ def test_run_git_pull_kills_process_and_raises_on_timeout(monkeypatch):
     monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
 
     with pytest.raises(asyncio.TimeoutError):
-        asyncio.run(bot_module.run_git_pull(timeout=0.05))
+        asyncio.run(bot_module.run_git_fetch_with_progress(timeout=0.05))
 
     assert proc.killed is True
     assert proc.waited is True
@@ -7759,7 +8091,9 @@ def test_readme_and_env_example_document_update_command_and_owner_env():
     assert "봇 주인 전용" in update_row
     assert "`?업데이트`" in readme
     assert "BOT_OWNER_ID" in readme
-    assert "git pull --ff-only" in readme
+    assert "git fetch --progress" in readme
+    assert "git merge --ff-only" in readme
+    assert "진행률" in readme
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "BOT_OWNER_ID=" in env_example
