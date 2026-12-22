@@ -64,9 +64,9 @@ COOKIES_FILE = (os.getenv("YTDL_COOKIES_FILE") or "").strip()
 # 봇 코드가 있는 폴더 (?업데이트 의 git 작업 디렉토리)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
+# Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "9.0"
+DEFAULT_BOT_UI_VERSION = "9.1"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.0)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.1)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 9.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 9.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -5500,6 +5500,491 @@ def can_manage_all_shortcuts(ctx) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# 한글 끝말잇기 미니 게임 (?끝말잇기 · ?참가)
+# ---------------------------------------------------------------------------
+WORDCHAIN_MODE_MULTI = "multi"
+WORDCHAIN_MODE_BOT = "bot"
+WORDCHAIN_MODE_LABELS = {
+    WORDCHAIN_MODE_MULTI: "멀티플레이",
+    WORDCHAIN_MODE_BOT: "봇 대전 (1:1)",
+}
+WORDCHAIN_PHASE_LOBBY = "lobby"
+WORDCHAIN_PHASE_PLAYING = "playing"
+WORDCHAIN_LOBBY_SECONDS = 5
+WORDCHAIN_BOT_NAME = "봇"
+WORDCHAIN_WORD_RE = re.compile(r"^[가-힣]{2,}$")
+WORDCHAIN_START_ALIASES = {"시작", "start", "멀티", "multi", "함께", "여럿"}
+WORDCHAIN_BOT_MODE_ALIASES = {"봇", "솔로", "bot", "solo", "1:1"}
+WORDCHAIN_END_ALIASES = {"종료", "중지", "끝", "포기", "stop", "end"}
+WORDCHAIN_STATUS_ALIASES = {"상태", "status"}
+WORDCHAIN_JOIN_ALIASES = {"참여", "참가", "join"}
+WORDCHAIN_LEAVE_ALIASES = {"나가기", "퇴장", "leave"}
+WORDCHAIN_NO_GAME_MESSAGE = "진행 중인 끝말잇기가 없어요."
+WORDCHAIN_LOOKUP_FAILED_MESSAGE = "단어를 확인하지 못했어요. 잠시 후 다시 시도해 주세요."
+WORDCHAIN_WIKI_TIMEOUT_SECONDS = 5.0
+
+HANGUL_BASE = 0xAC00
+HANGUL_CHOSEONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+HANGUL_JUNGSEONG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
+# 두음법칙에서 'ㄹ·ㄴ'이 'ㅇ'으로 바뀌는 모음: ㅑ ㅒ ㅕ ㅖ ㅛ ㅠ ㅣ
+HANGUL_Y_I_JUNGSEONG_INDEXES = frozenset({2, 3, 6, 7, 12, 17, 20})
+_HANGUL_CHOSEONG_IEUNG = HANGUL_CHOSEONG.index("ㅇ")
+_HANGUL_CHOSEONG_NIEUN = HANGUL_CHOSEONG.index("ㄴ")
+_HANGUL_CHOSEONG_RIEUL = HANGUL_CHOSEONG.index("ㄹ")
+
+
+def decompose_hangul_syllable(char: str) -> Optional[Tuple[str, str, str]]:
+    """한글 음절 한 글자를 (초성, 중성, 종성) 으로 나눈다. 한글 음절이 아니면 None."""
+    if not isinstance(char, str) or len(char) != 1 or not ("가" <= char <= "힣"):
+        return None
+    code = ord(char) - HANGUL_BASE
+    cho = code // 588
+    jung = (code % 588) // 28
+    jong = code % 28
+    return HANGUL_CHOSEONG[cho], HANGUL_JUNGSEONG[jung], (str(jong) if jong else "")
+
+
+def _hangul_syllable_index(char: str) -> Optional[Tuple[int, int, int]]:
+    if not isinstance(char, str) or len(char) != 1 or not ("가" <= char <= "힣"):
+        return None
+    code = ord(char) - HANGUL_BASE
+    return code // 588, (code % 588) // 28, code % 28
+
+
+def _compose_hangul_syllable(cho: int, jung: int, jong: int) -> str:
+    return chr(HANGUL_BASE + cho * 588 + jung * 28 + jong)
+
+
+def recompose_hangul_syllable(cho: str, jung: str, jong: str) -> Optional[str]:
+    """(초성, 중성, 종성)으로 한글 음절을 다시 만든다. 잘못된 값이면 None."""
+    if cho not in HANGUL_CHOSEONG or jung not in HANGUL_JUNGSEONG:
+        return None
+    jong_index = 0 if not jong else (int(jong) if str(jong).isdigit() else -1)
+    if jong_index < 0 or jong_index > 27:
+        return None
+    return _compose_hangul_syllable(
+        HANGUL_CHOSEONG.index(cho), HANGUL_JUNGSEONG.index(jung), jong_index
+    )
+
+
+def allowed_start_chars(prev_word: str) -> Set[str]:
+    """앞 단어의 마지막 글자로 시작할 수 있는 첫 글자 집합 (두음법칙 포함).
+
+    - 마지막 글자 그대로는 항상 허용한다.
+    - 초성 'ㄹ'은 'ㅑ·ㅒ·ㅕ·ㅖ·ㅛ·ㅠ·ㅣ' 앞에서 'ㅇ'으로, 그 밖의 모음 앞에서는
+      'ㄴ'으로 바뀐다. (리→이, 량→양, 력→역, 류→유, 률→율 / 라→나, 래→내,
+      로→노, 뢰→뇌, 루→누, 르→느)
+    - 초성 'ㄴ'은 'ㅑ·ㅒ·ㅕ·ㅖ·ㅛ·ㅠ·ㅣ' 앞에서 'ㅇ'으로 바뀐다.
+      (녀→여, 뇨→요, 뉴→유, 니→이)
+    """
+    word = (prev_word or "").strip()
+    if not word:
+        return set()
+    parts = _hangul_syllable_index(word[-1])
+    if parts is None:
+        return set()
+    cho, jung, jong = parts
+    allowed: Set[str] = {word[-1]}
+    if cho == _HANGUL_CHOSEONG_RIEUL:
+        alt = (
+            _HANGUL_CHOSEONG_IEUNG
+            if jung in HANGUL_Y_I_JUNGSEONG_INDEXES
+            else _HANGUL_CHOSEONG_NIEUN
+        )
+        allowed.add(_compose_hangul_syllable(alt, jung, jong))
+    elif cho == _HANGUL_CHOSEONG_NIEUN and jung in HANGUL_Y_I_JUNGSEONG_INDEXES:
+        allowed.add(_compose_hangul_syllable(_HANGUL_CHOSEONG_IEUNG, jung, jong))
+    return allowed
+
+
+def is_valid_wordchain_format(word: str) -> bool:
+    """끝말잇기 단어 형식: 공백·숫자·자모 없이 한글 음절 2글자 이상."""
+    return bool(WORDCHAIN_WORD_RE.fullmatch(word or ""))
+
+
+# 일상에서 자주 쓰는 깔끔한 한글 명사 사전 (API 키 없이 바로 검증).
+# 봇 대답 풀(WORDCHAIN_BOT_POOL)은 이 목록에서 이어 갈 단어가 없는 단어와
+# 막힌 끝글자(늄·륨·듐·녘 등)를 뺀다.
+WORDCHAIN_WORDS: Tuple[str, ...] = (
+    "가방", "가사", "가수", "가위", "가족", "가지", "각도기", "간장", "간호사", "갈매기",
+    "갈비", "감독", "감자", "감정", "강물", "강아지", "개구리", "개미", "개학", "거리",
+    "거미", "거북이", "거실", "거울", "건전지", "검도", "검사", "검은색", "게임", "결혼식",
+    "경찰관", "경찰서", "경험", "계곡", "계단", "계란", "계산기", "계절", "계획", "고구마",
+    "고등어", "고등학생", "고래", "고모", "고민", "고슴도치", "고양이", "고추", "고추장", "고향",
+    "골목", "골프", "공기", "공연", "공원", "공책", "과일", "과학", "과학자", "광고",
+    "광장", "교과서", "교문", "교사", "교수", "교실", "구름", "국수", "국어", "군인",
+    "궁궐", "귀뚜라미", "그네", "그림", "극장", "근육", "금붕어", "급식", "급식실", "기관사",
+    "기념일", "기린", "기분", "기쁨", "기술", "기술자", "기억", "기자", "기적", "기차",
+    "기차역", "김밥", "김치", "까마귀", "까치", "꿀벌", "꿈나라", "나라", "나무", "나비",
+    "나침반", "낚시", "남극", "남매", "남자", "낮잠", "내과", "내용", "내일", "냉장고",
+    "노란색", "노래", "노래방", "노력", "노트북", "녹차", "놀이공원", "놀이터", "농구", "농부",
+    "누나", "눈동자", "눈사람", "눈송이", "눈썹", "뉴스", "늑대", "다람쥐", "다리", "단풍",
+    "달걀", "달나라", "달력", "달리기", "달빛", "달팽이", "당구", "당근", "대학생", "도넛",
+    "도마뱀", "도서관", "도시", "도전", "독서", "독수리", "돌고래", "동네", "동물원", "동생",
+    "동전", "동화", "돼지", "된장", "두꺼비", "두더지", "두려움", "두루미", "두부", "드라마",
+    "등산", "디자이너", "딸기", "떡국", "라디오", "라면", "램프", "레고", "레몬", "로봇",
+    "리듬", "마늘", "마우스", "마을", "마음", "마카롱", "만두", "만화", "망고", "매실차",
+    "매트리스", "머리", "메뚜기", "메모", "메시지", "멜로디", "멜론", "명절", "모기", "모니터",
+    "모래", "모자", "모험", "목걸이", "목수", "목욕탕", "목표", "무릎", "무지개", "무화과",
+    "문구점", "문어", "문학", "문화재", "물개", "물고기", "미꾸라지", "미끄럼틀", "미술", "미술관",
+    "미용사", "미용실", "민들레", "바나나", "바다", "바닥", "바둑", "바람", "박물관", "박쥐",
+    "반장", "반지", "발가락", "발명가", "발목", "방문", "방송", "방울", "방학", "방향",
+    "배구", "배달원", "배드민턴", "배우", "배추", "백조", "백화점", "버섯", "버스", "버스터미널",
+    "버터", "번개", "벚꽃", "베개", "베란다", "변호사", "별빛", "별자리", "병아리", "병원",
+    "보라색", "보물", "복숭아", "복싱", "볶음밥", "볼링", "부모님", "부엉이", "분노", "분필",
+    "분홍색", "불가사리", "불고기", "불꽃놀이", "브로콜리", "블록", "블루베리", "비둘기", "비밀", "비빔밥",
+    "비행기", "빌라", "빛깔", "빛살", "빨간색", "뿌리", "사과", "사랑", "사마귀", "사물함",
+    "사슴", "사이다", "사자", "사진", "사진가", "사촌", "사탕", "산소", "삼겹살", "삼촌",
+    "상어", "상자", "상점", "상추", "새벽", "새우", "색깔", "샌드위치", "생각", "생강",
+    "생일", "샤프", "서랍", "서리", "서점", "석류", "선물", "선반", "선생님", "선장",
+    "선풍기", "설탕", "섬마을", "성게", "성공", "성문", "성적", "세계", "세탁기", "소금",
+    "소나무", "소리", "소바", "소방관", "소방서", "소설", "소원", "소파", "소풍", "소행성",
+    "손가락", "손톱", "송이버섯", "수박", "수소", "수업", "수영", "수정과", "수제비", "수족관",
+    "수첩", "수학", "숙부", "숙제", "숙주나물", "숲속", "슈퍼마켓", "스노보드", "스마트폰", "스캐너",
+    "스케이트", "스키", "스파게티", "스피커", "슬리퍼", "슬픔", "시간", "시간표", "시계", "시골",
+    "시금치", "시냇물", "시소", "시인", "시장", "시집", "시험", "식당", "식빵", "식탁",
+    "식혜", "신문", "신발", "신발장", "신생아", "실패", "심장", "씨름", "씨앗", "아기",
+    "아버지", "아보카도", "아이", "아이스크림", "아침", "아파트", "악기", "악어", "안개", "안경",
+    "알람", "애니메이션", "애호박", "액자", "앨범", "앵무새", "야구", "약국", "약사", "약속",
+    "양궁", "양말", "양배추", "양파", "어깨", "어른", "어린이", "어머니", "어부", "언니",
+    "얼룩말", "얼음", "에어컨", "엘리베이터", "여우", "여행", "역사", "연구원", "연어", "연필",
+    "열매", "열쇠", "염소", "엽서", "영상", "영어", "영화", "영화관", "오렌지", "오리",
+    "오빠", "오이", "오전", "오징어", "오토바이", "오후", "올빼미", "옷장", "와플", "요거트",
+    "요리사", "요트", "욕실", "용기", "우동", "우비", "우산", "우유", "우정", "우주",
+    "우주선", "우주인", "우체국", "운동선수", "운동장", "운동화", "운동회", "원숭이", "웹사이트", "위성",
+    "유도", "유성", "유적지", "은하수", "은행", "은행나무", "음악", "음악가", "의사", "의자",
+    "이마", "이메일", "이모", "이불", "이어폰", "이웃", "인공위성", "인내", "인터넷", "인형",
+    "일기", "일기장", "입술", "입학", "입학식", "잎사귀", "자동차", "자두", "자매", "자몽",
+    "자유", "자전거", "작가", "잠수함", "잠자리", "잡지", "장갑", "장기", "장난감", "장미",
+    "장어", "장화", "저녁", "전구", "전자레인지", "전통", "점수", "점심", "정의", "제빵사",
+    "젤리", "조각가", "조개", "조명", "조종사", "족구", "졸업", "졸업식", "종소리", "주방",
+    "주스", "주택", "줄기", "줄넘기", "중력", "중학생", "지갑", "지구", "지구본", "지도",
+    "지렁이", "지리", "지우개", "지진", "지폐", "지하철", "지혜", "진달래", "진리", "집배원",
+    "찜질방", "참기름", "참새", "참외", "참치", "창문", "채소", "책꽂이", "책상", "천둥",
+    "천장", "철교", "청소기", "청소년", "체리", "체스", "체육", "체육관", "초등학생", "초록색",
+    "초밥", "초콜릿", "축구", "축제", "춤꾼", "충전기", "치아", "치즈", "치킨", "친구",
+    "친척", "칠판", "침대", "침팬지", "카레", "카메라", "카페", "칼국수", "캠핑", "캥거루",
+    "커피", "컴퍼스", "컴퓨터", "케이크", "코끼리", "코뿔소", "코코넛", "콘서트", "콜라", "콩나물",
+    "쿠키", "크루아상", "키보드", "키위", "타조", "탁구", "탄산수", "태권도", "태블릿", "태양",
+    "태풍", "택시", "터널", "터미널", "테니스", "테이블", "테이프", "텔레비전", "토끼", "토마토",
+    "트럭", "파도", "파란색", "파리", "파스타", "파인애플", "파프리카", "판다", "판사", "팬케이크",
+    "퍼즐", "펭귄", "편의점", "편지", "평등", "평화", "포도", "폭포", "폭풍", "풀잎",
+    "프로그래머", "프린터", "피구", "피망", "피부", "피자", "필통", "하늘", "하루", "하마",
+    "하얀색", "하키", "학교", "학생", "할머니", "할아버지", "해바라기", "해변", "해파리", "핸드볼",
+    "핸드폰", "햄버거", "햇살", "행복", "행성", "허리", "헤드폰", "헬리콥터", "현관", "혈액",
+    "형제", "호랑이", "호수", "홍시", "홍차", "화가", "화분", "화산", "화장대", "회계사",
+    "후추", "휴가", "희망", "히터",
+)
+WORDCHAIN_WORD_SET = frozenset(WORDCHAIN_WORDS)
+WORDCHAIN_DEAD_END_FINALS = frozenset({"늄", "륨", "듐", "녘", "쁨", "튬", "뷁"})
+
+
+def _build_wordchain_first_index(words: Iterable[str]) -> Dict[str, Tuple[str, ...]]:
+    index: Dict[str, List[str]] = {}
+    for word in words:
+        index.setdefault(word[0], []).append(word)
+    return {char: tuple(items) for char, items in index.items()}
+
+
+WORDCHAIN_FIRST_INDEX = _build_wordchain_first_index(WORDCHAIN_WORDS)
+
+
+def wordchain_has_followup(word: str) -> bool:
+    """이 단어의 마지막 글자(두음법칙 포함)로 시작해 이을 수 있는 다른 단어가 있는지."""
+    for start in allowed_start_chars(word):
+        for candidate in WORDCHAIN_FIRST_INDEX.get(start, ()):
+            if candidate != word:
+                return True
+    return False
+
+
+WORDCHAIN_BOT_POOL: Tuple[str, ...] = tuple(
+    word
+    for word in WORDCHAIN_WORDS
+    if word[-1] not in WORDCHAIN_DEAD_END_FINALS and wordchain_has_followup(word)
+)
+
+
+@dataclass
+class WordChainGame:
+    """채널 하나에서 진행 중인 끝말잇기 상태."""
+
+    channel_id: int
+    mode: str = WORDCHAIN_MODE_MULTI
+    phase: str = WORDCHAIN_PHASE_PLAYING
+    starter_id: int = 0
+    starter_name: str = ""
+    participants: Set[int] = field(default_factory=set)
+    participant_names: Dict[int, str] = field(default_factory=dict)
+    current_word: str = ""
+    last_player_id: Optional[int] = None
+    last_player_name: str = ""
+    chain_count: int = 0
+    used_words: Set[str] = field(default_factory=set)
+    created_at: float = field(default_factory=time.time)
+
+    def required_starts(self) -> Set[str]:
+        if not self.current_word:
+            return set()
+        return allowed_start_chars(self.current_word)
+
+    def add_participant(self, user_id: int, display_name: str = "") -> bool:
+        if user_id in self.participants:
+            return False
+        self.participants.add(user_id)
+        self.participant_names[user_id] = display_name or str(user_id)
+        return True
+
+    def remove_participant(self, user_id: int) -> bool:
+        if user_id not in self.participants:
+            return False
+        self.participants.discard(user_id)
+        self.participant_names.pop(user_id, None)
+        if self.last_player_id == user_id:
+            self.last_player_id = None
+            self.last_player_name = ""
+        return True
+
+    def participant_label(self, user_id: int) -> str:
+        return self.participant_names.get(user_id) or str(user_id)
+
+
+@dataclass(frozen=True)
+class WordChainTurnCheck:
+    ok: bool
+    code: str = ""
+    message: str = ""
+
+
+def format_wordchain_starts(starts: Iterable[str]) -> str:
+    """허용 시작 글자들을 `리 · 이` 처럼 한 줄로 보여 준다."""
+    return " · ".join(sorted(set(starts)))
+
+
+def format_wordchain_start_label(starts: Iterable[str]) -> str:
+    """허용 시작 글자들을 `'리' 또는 '이'` 처럼 안내 문장용으로 만든다."""
+    ordered = sorted(set(starts))
+    if not ordered:
+        return ""
+    if len(ordered) == 1:
+        return f"'{ordered[0]}'"
+    return " 또는 ".join(f"'{char}'" for char in ordered)
+
+
+def check_wordchain_turn(game: WordChainGame, user_id: int, word: str) -> WordChainTurnCheck:
+    """단어를 받아들이기 전에 형식·차례·중복·시작 글자를 순서대로 확인한다."""
+    if not is_valid_wordchain_format(word):
+        return WordChainTurnCheck(
+            False, "format", "2글자 이상 한글 단어만 입력할 수 있어요."
+        )
+    if user_id not in game.participants:
+        return WordChainTurnCheck(False, "not_participant", "이 게임의 참가자가 아니에요.")
+    if game.phase != WORDCHAIN_PHASE_PLAYING:
+        return WordChainTurnCheck(False, "lobby", "아직 모집 중이에요. 잠시 뒤 시작해요.")
+    if game.mode == WORDCHAIN_MODE_MULTI and game.last_player_id == user_id:
+        return WordChainTurnCheck(
+            False,
+            "same_player",
+            "연속으로 두 번 칠 수 없어요. 다른 사람 차례를 기다려 주세요.",
+        )
+    if word in game.used_words:
+        return WordChainTurnCheck(False, "duplicate", f"이미 사용한 단어예요: {word}")
+    starts = game.required_starts()
+    if starts and word[0] not in starts:
+        return WordChainTurnCheck(
+            False,
+            "wrong_start",
+            f"{format_wordchain_start_label(starts)}로 시작하는 단어를 입력해 주세요. "
+            f"(앞 단어: {game.current_word})",
+        )
+    return WordChainTurnCheck(True)
+
+
+def apply_wordchain_word(
+    game: WordChainGame, user_id: int, user_name: str, word: str
+) -> None:
+    """참가자가 낸 단어를 게임 상태에 반영한다."""
+    game.used_words.add(word)
+    game.current_word = word
+    game.last_player_id = user_id
+    game.last_player_name = user_name
+    game.chain_count += 1
+
+
+def apply_wordchain_bot_word(game: WordChainGame, word: str) -> None:
+    """봇이 낸 대답 단어를 게임 상태에 반영한다."""
+    game.used_words.add(word)
+    game.current_word = word
+    game.last_player_id = None
+    game.last_player_name = WORDCHAIN_BOT_NAME
+    game.chain_count += 1
+
+
+def pick_wordchain_opening_word(
+    used_words: Optional[Iterable[str]] = None, *, rng=None
+) -> str:
+    """멀티플레이 첫 단어를 WORDCHAIN_BOT_POOL 에서 고른다."""
+    used = set(used_words or ())
+    candidates = [word for word in WORDCHAIN_BOT_POOL if word not in used]
+    if not candidates:
+        return ""
+    chooser = rng.choice if rng is not None else random.choice
+    return chooser(candidates)
+
+
+def pick_wordchain_bot_word(
+    prev_word: str,
+    used_words: Iterable[str],
+    *,
+    pool: Optional[Sequence[str]] = None,
+    rng=None,
+) -> Optional[str]:
+    """앞 단어에 이어 갈 수 있는, 아직 쓰지 않은 봇 대답 단어를 고른다. 없으면 None."""
+    used = set(used_words or ())
+    starts = allowed_start_chars(prev_word)
+    source = WORDCHAIN_BOT_POOL if pool is None else tuple(pool)
+    candidates = [word for word in source if word not in used and word and word[0] in starts]
+    if not candidates:
+        return None
+    chooser = rng.choice if rng is not None else random.choice
+    return chooser(candidates)
+
+
+class WordChainLookupError(Exception):
+    """한국어 위키백과에서 단어 존재를 확인하지 못했을 때(타임아웃·연결 오류)."""
+
+
+def build_wordchain_wiki_url(word: str) -> str:
+    return WIKI_SUMMARY_URL + urllib.parse.quote((word or "").strip())
+
+
+def parse_wordchain_wiki_summary(status: int, payload: object) -> bool:
+    """위키백과 REST summary 응답으로 실제 낱말인지 판정한다.
+
+    HTTP 200 이고 title 또는 extract 가 있으면 standard·disambiguation 모두 인정한다.
+    404 면 없는 단어(False), 그 밖의 HTTP 오류는 WordChainLookupError.
+    """
+    if status == 404:
+        return False
+    if status != 200:
+        raise WordChainLookupError(f"HTTP {status}")
+    if not isinstance(payload, dict):
+        return False
+    title = str(payload.get("title") or "").strip()
+    extract = str(payload.get("extract") or "").strip()
+    return bool(title or extract)
+
+
+async def fetch_wordchain_wiki_word(
+    word: str, *, timeout: float = WORDCHAIN_WIKI_TIMEOUT_SECONDS
+) -> bool:
+    """한국어 위키백과 REST summary 로 단어 존재를 확인한다."""
+    url = build_wordchain_wiki_url(word)
+    timeout_cfg = aiohttp.ClientTimeout(total=timeout)
+    try:
+        async with aiohttp.ClientSession(
+            headers=WIKI_HEADERS, timeout=timeout_cfg
+        ) as session:
+            status, payload = await _fetch_wiki_json(session, url)
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        raise WordChainLookupError("위키백과 응답 시간 초과") from exc
+    except aiohttp.ClientError as exc:
+        raise WordChainLookupError(str(exc)) from exc
+    return parse_wordchain_wiki_summary(status, payload)
+
+
+async def is_valid_wordchain_word(
+    word: str, *, timeout: float = WORDCHAIN_WIKI_TIMEOUT_SECONDS
+) -> bool:
+    """내장 사전(WORDCHAIN_WORDS)에 있으면 바로 True, 없으면 위키백과로 확인한다."""
+    cleaned = (word or "").strip()
+    if not is_valid_wordchain_format(cleaned):
+        return False
+    if cleaned in WORDCHAIN_WORD_SET:
+        return True
+    return await fetch_wordchain_wiki_word(cleaned, timeout=timeout)
+
+
+def normalize_wordchain_option(option: Optional[str]) -> Tuple[str, Optional[str]]:
+    """`?끝말잇기` 인자를 (동작, 값) 으로 바꾼다.
+
+    동작: "start"(값 multi/bot) · "end" · "status" · "join" · "leave" · "unknown"
+    """
+    text = (option or "").strip().lower()
+    if not text or text in WORDCHAIN_START_ALIASES:
+        return "start", WORDCHAIN_MODE_MULTI
+    if text in WORDCHAIN_BOT_MODE_ALIASES:
+        return "start", WORDCHAIN_MODE_BOT
+    if text in WORDCHAIN_END_ALIASES:
+        return "end", None
+    if text in WORDCHAIN_STATUS_ALIASES:
+        return "status", None
+    if text in WORDCHAIN_JOIN_ALIASES:
+        return "join", None
+    if text in WORDCHAIN_LEAVE_ALIASES:
+        return "leave", None
+    return "unknown", None
+
+
+def build_wordchain_start_embed(game: WordChainGame) -> discord.Embed:
+    mode_label = WORDCHAIN_MODE_LABELS.get(game.mode, game.mode)
+    embed = discord.Embed(title=f"끝말잇기 시작 · {mode_label}", color=COLOR_PLAYING)
+    if game.mode == WORDCHAIN_MODE_BOT:
+        embed.description = (
+            "2글자 이상 한글 단어를 치면 봇이 바로 답해요.\n"
+            "두음법칙도 인정돼요 (예: 력 → 역).\n"
+            f"끝내려면 `{BOT_PREFIX}끝말잇기 종료`"
+        )
+    else:
+        embed.description = (
+            "2글자 이상 한글 단어로 이어 가요. 두음법칙도 인정돼요 (예: 력 → 역).\n"
+            "같은 사람이 연달아 두 번 칠 수 없어요.\n"
+            f"참여: `{BOT_PREFIX}참가` · `{BOT_PREFIX}끝말잇기 참여` · "
+            f"나가기: `{BOT_PREFIX}끝말잇기 나가기` · "
+            f"끝내기: `{BOT_PREFIX}끝말잇기 종료`"
+        )
+    return embed
+
+
+def build_wordchain_summary_embed(game: WordChainGame) -> discord.Embed:
+    embed = discord.Embed(title="끝말잇기 종료", color=COLOR_IDLE)
+    embed.add_field(
+        name="모드", value=WORDCHAIN_MODE_LABELS.get(game.mode, game.mode), inline=True
+    )
+    embed.add_field(name="이어간 횟수", value=f"{game.chain_count}번", inline=True)
+    embed.add_field(name="마지막 단어", value=game.current_word or "없음", inline=True)
+    embed.add_field(name="사용 단어 수", value=f"{len(game.used_words)}개", inline=True)
+    return embed
+
+
+def build_wordchain_status_embed(game: WordChainGame) -> discord.Embed:
+    embed = discord.Embed(title="끝말잇기 상태", color=COLOR_PLAYING)
+    starts = game.required_starts()
+    if game.phase == WORDCHAIN_PHASE_LOBBY:
+        next_text = "모집 중 (곧 시작)"
+    elif starts:
+        next_text = format_wordchain_starts(starts)
+    else:
+        next_text = "자유롭게 첫 단어 입력"
+    embed.add_field(
+        name="모드", value=WORDCHAIN_MODE_LABELS.get(game.mode, game.mode), inline=True
+    )
+    embed.add_field(name="현재 단어", value=game.current_word or "없음", inline=True)
+    embed.add_field(name="다음 시작 글자", value=next_text, inline=True)
+    embed.add_field(name="이어간 횟수", value=f"{game.chain_count}번", inline=True)
+    embed.add_field(name="마지막 플레이어", value=game.last_player_name or "없음", inline=True)
+    embed.add_field(
+        name="참가자",
+        value=(
+            f"{len(game.participants)}명 · 참여: `{BOT_PREFIX}참가` / "
+            f"`{BOT_PREFIX}끝말잇기 참여`"
+        ),
+        inline=False,
+    )
+    return embed
+
+
+# ---------------------------------------------------------------------------
 # 봇 본체
 # ---------------------------------------------------------------------------
 class MusicBot(commands.Bot):
@@ -5531,6 +6016,10 @@ class MusicBot(commands.Bot):
         self.shortcuts_path: str = SHORTCUTS_FILE_PATH
         # 시작 환영 메시지는 프로세스당 한 번만 보낸다 (게이트웨이 재연결 스팸 방지)
         self._startup_greeting_sent: bool = False
+        # 채널별 한글 끝말잇기 게임 상태·잠금·5초 모집 카운트다운 태스크
+        self.wordchain_games: Dict[int, WordChainGame] = {}
+        self._wordchain_locks: Dict[int, asyncio.Lock] = {}
+        self._wordchain_lobby_tasks: Dict[int, asyncio.Task] = {}
 
     # ----- 시작 -----
     async def setup_hook(self) -> None:
@@ -5613,6 +6102,10 @@ class MusicBot(commands.Bot):
             state.current_source = None
         if self._briefing_task is not None and not self._briefing_task.done():
             self._briefing_task.cancel()
+        for task in list(self._wordchain_lobby_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._wordchain_lobby_tasks.clear()
         for task in list(self._background_tasks):
             if not task.done():
                 task.cancel()
@@ -7414,7 +7907,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -8262,6 +8755,336 @@ class MusicBot(commands.Bot):
             f"`{BOT_PREFIX}단축어 전체` (관리자)",
         )
 
+    # ----- 한글 끝말잇기 (?끝말잇기 · ?참가) -----
+    def _get_wordchain_lock(self, channel_id: int) -> asyncio.Lock:
+        lock = self._wordchain_locks.get(channel_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._wordchain_locks[channel_id] = lock
+        return lock
+
+    @staticmethod
+    def _display_name(user) -> str:
+        name = getattr(user, "display_name", None) or getattr(user, "name", None)
+        return str(name) if name else str(getattr(user, "id", "?"))
+
+    async def _react_wordchain(self, message, emoji: str) -> None:
+        add_reaction = getattr(message, "add_reaction", None)
+        if not callable(add_reaction):
+            return
+        try:
+            await add_reaction(emoji)
+        except (discord.Forbidden, discord.HTTPException, discord.NotFound):
+            pass
+        except Exception:
+            logger.debug("끝말잇기 반응 추가 실패(무시)", exc_info=True)
+
+    async def _send_wordchain_channel(self, channel, content=None, **kwargs) -> None:
+        send = getattr(channel, "send", None)
+        if not callable(send):
+            return
+        try:
+            await send(content, **kwargs)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            logger.warning("끝말잇기 메시지 전송 실패: %s", exc)
+
+    def _cancel_wordchain_lobby_task(self, channel_id: int) -> None:
+        task = self._wordchain_lobby_tasks.pop(channel_id, None)
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is not current:
+            task.cancel()
+
+    def _remove_wordchain_game(self, channel_id: int) -> Optional[WordChainGame]:
+        game = self.wordchain_games.pop(channel_id, None)
+        self._cancel_wordchain_lobby_task(channel_id)
+        return game
+
+    async def handle_wordchain(
+        self, ctx: commands.Context, mode: Optional[str] = None
+    ) -> None:
+        action, value = normalize_wordchain_option(mode)
+        if action == "unknown":
+            await safe_send(
+                ctx,
+                f"알 수 없는 모드예요. `{BOT_PREFIX}끝말잇기` (멀티) · "
+                f"`{BOT_PREFIX}끝말잇기 봇` (1:1) · `{BOT_PREFIX}끝말잇기 상태` · "
+                f"`{BOT_PREFIX}끝말잇기 종료`",
+            )
+            return
+        if action == "join":
+            await self.handle_wordchain_join(ctx)
+            return
+        if action == "leave":
+            await self.handle_wordchain_leave(ctx)
+            return
+        channel = getattr(ctx, "channel", None)
+        channel_id = getattr(channel, "id", None)
+        if channel_id is None:
+            await safe_send(ctx, "이 채널에서는 끝말잇기를 할 수 없어요.")
+            return
+        lock = self._get_wordchain_lock(channel_id)
+        async with lock:
+            if action == "status":
+                game = self.wordchain_games.get(channel_id)
+                if game is None:
+                    await safe_send(ctx, WORDCHAIN_NO_GAME_MESSAGE)
+                    return
+                await safe_send(ctx, embed=build_wordchain_status_embed(game))
+                return
+            if action == "end":
+                game = self._remove_wordchain_game(channel_id)
+                if game is None:
+                    await safe_send(ctx, WORDCHAIN_NO_GAME_MESSAGE)
+                    return
+                await safe_send(ctx, embed=build_wordchain_summary_embed(game))
+                return
+            existing = self.wordchain_games.get(channel_id)
+            if existing is not None:
+                mode_label = WORDCHAIN_MODE_LABELS.get(existing.mode, existing.mode)
+                await safe_send(
+                    ctx,
+                    f"이 채널에 이미 끝말잇기가 진행 중이에요 ({mode_label}).\n"
+                    f"`{BOT_PREFIX}끝말잇기 상태`로 확인하거나 "
+                    f"`{BOT_PREFIX}끝말잇기 종료`로 끝낼 수 있어요.",
+                )
+                return
+            await self._start_wordchain_game(ctx, channel, value or WORDCHAIN_MODE_MULTI)
+
+    async def _start_wordchain_game(self, ctx, channel, mode: str) -> None:
+        channel_id = channel.id
+        author = ctx.author
+        user_id = getattr(author, "id", 0)
+        user_name = self._display_name(author)
+        if mode == WORDCHAIN_MODE_BOT:
+            game = WordChainGame(
+                channel_id=channel_id,
+                mode=WORDCHAIN_MODE_BOT,
+                phase=WORDCHAIN_PHASE_PLAYING,
+                starter_id=user_id,
+                starter_name=user_name,
+            )
+            game.add_participant(user_id, user_name)
+            self.wordchain_games[channel_id] = game
+            await safe_send(ctx, embed=build_wordchain_start_embed(game))
+            return
+
+        # 멀티플레이는 5초 모집(lobby) 뒤에 시작한다.
+        game = WordChainGame(
+            channel_id=channel_id,
+            mode=WORDCHAIN_MODE_MULTI,
+            phase=WORDCHAIN_PHASE_LOBBY,
+            starter_id=user_id,
+            starter_name=user_name,
+        )
+        game.add_participant(user_id, user_name)
+        self.wordchain_games[channel_id] = game
+        await safe_send(
+            ctx,
+            f"끝말잇기 모집 중! {WORDCHAIN_LOBBY_SECONDS}초 안에 `{BOT_PREFIX}참가`를 입력해 주세요. "
+            f"(현재 {len(game.participants)}명)\n"
+            f"`{BOT_PREFIX}끝말잇기 참여`도 같은 명령이에요. · "
+            f"끝내려면 `{BOT_PREFIX}끝말잇기 종료`",
+        )
+        self._wordchain_lobby_tasks[channel_id] = asyncio.create_task(
+            self._run_wordchain_lobby_countdown(channel_id, channel, game)
+        )
+
+    async def _run_wordchain_lobby_countdown(
+        self, channel_id: int, channel, game: WordChainGame
+    ) -> None:
+        try:
+            try:
+                await asyncio.sleep(WORDCHAIN_LOBBY_SECONDS)
+            except asyncio.CancelledError:
+                return
+            async with self._get_wordchain_lock(channel_id):
+                current = self.wordchain_games.get(channel_id)
+                if current is not game or game.phase != WORDCHAIN_PHASE_LOBBY:
+                    return
+                opening = pick_wordchain_opening_word(game.used_words)
+                if opening:
+                    game.used_words.add(opening)
+                    game.current_word = opening
+                game.phase = WORDCHAIN_PHASE_PLAYING
+                names = [game.participant_label(uid) for uid in sorted(game.participants)]
+                if opening:
+                    starts_text = format_wordchain_starts(game.required_starts())
+                    await self._send_wordchain_channel(
+                        channel,
+                        f"끝말잇기 시작! 참가자: {', '.join(names)} ({len(names)}명)\n"
+                        f"첫 단어: **{opening}** → 다음 시작 글자: **{starts_text}**",
+                    )
+                else:
+                    await self._send_wordchain_channel(
+                        channel,
+                        f"끝말잇기 시작! 참가자: {', '.join(names)} ({len(names)}명)\n"
+                        "첫 단어를 자유롭게 입력해 주세요.",
+                    )
+        finally:
+            try:
+                current_task = asyncio.current_task()
+            except RuntimeError:
+                current_task = None
+            if self._wordchain_lobby_tasks.get(channel_id) is current_task:
+                self._wordchain_lobby_tasks.pop(channel_id, None)
+
+    async def handle_wordchain_join(self, ctx: commands.Context) -> None:
+        channel = getattr(ctx, "channel", None)
+        channel_id = getattr(channel, "id", None)
+        if channel_id is None:
+            await safe_send(ctx, "이 채널에서는 끝말잇기를 할 수 없어요.")
+            return
+        lock = self._get_wordchain_lock(channel_id)
+        async with lock:
+            game = self.wordchain_games.get(channel_id)
+            if game is None:
+                await safe_send(
+                    ctx,
+                    f"진행 중인 끝말잇기가 없어요. `{BOT_PREFIX}끝말잇기`로 시작해 주세요.",
+                )
+                return
+            if game.mode != WORDCHAIN_MODE_MULTI:
+                await safe_send(ctx, "봇 대전은 시작한 사람만 참가할 수 있어요.")
+                return
+            if game.phase != WORDCHAIN_PHASE_LOBBY:
+                await safe_send(
+                    ctx,
+                    f"이미 진행 중인 게임이에요. 다음 판에 {BOT_PREFIX}참가해 주세요!",
+                )
+                return
+            author = ctx.author
+            user_id = getattr(author, "id", 0)
+            user_name = self._display_name(author)
+            message = getattr(ctx, "message", None)
+            if user_id in game.participants:
+                await self._react_wordchain(message, "✅")
+                await safe_send(
+                    ctx, f"이미 참가 중이에요. (현재 {len(game.participants)}명)"
+                )
+                return
+            game.add_participant(user_id, user_name)
+            await self._react_wordchain(message, "✅")
+            await safe_send(
+                ctx, f"{user_name} 님 참가 완료! (현재 {len(game.participants)}명)"
+            )
+
+    async def handle_wordchain_leave(self, ctx: commands.Context) -> None:
+        channel = getattr(ctx, "channel", None)
+        channel_id = getattr(channel, "id", None)
+        if channel_id is None:
+            await safe_send(ctx, "이 채널에서는 끝말잇기를 할 수 없어요.")
+            return
+        lock = self._get_wordchain_lock(channel_id)
+        async with lock:
+            game = self.wordchain_games.get(channel_id)
+            if game is None:
+                await safe_send(ctx, WORDCHAIN_NO_GAME_MESSAGE)
+                return
+            author = ctx.author
+            user_id = getattr(author, "id", 0)
+            if user_id not in game.participants:
+                await safe_send(ctx, "참가 중인 끝말잇기가 없어요.")
+                return
+            user_name = game.participant_label(user_id)
+            game.remove_participant(user_id)
+            if not game.participants:
+                self._remove_wordchain_game(channel_id)
+                await safe_send(
+                    ctx,
+                    "참여자가 모두 나가서 끝말잇기를 종료했어요.",
+                    embed=build_wordchain_summary_embed(game),
+                )
+                return
+            await safe_send(
+                ctx, f"{user_name} 님 나가기 완료. (현재 {len(game.participants)}명)"
+            )
+
+    async def on_message(self, message: discord.Message) -> None:
+        """끝말잇기 참가자의 한글 단어만 턴으로 받고, 나머지는 기존 명령 처리로 넘긴다."""
+        author = getattr(message, "author", None)
+        if author is None or getattr(author, "bot", False):
+            return
+        content = getattr(message, "content", None) or ""
+        # `?`로 시작하는 명령과 공백이 있는 일반 채팅은 끝말잇기 턴으로 가로채지 않는다.
+        if (
+            not content.startswith(BOT_PREFIX)
+            and content == content.strip()
+            and WORDCHAIN_WORD_RE.fullmatch(content)
+        ):
+            if await self.handle_wordchain_message(message):
+                return
+        await self.process_commands(message)
+
+    async def handle_wordchain_message(self, message) -> bool:
+        """진행 중인 끝말잇기 채널의 참가자 단어 메시지를 처리한다.
+
+        게임이 없거나 로비(모집) 중이거나 참가자가 아니면 False 를 돌려 일반 채팅으로 흘려보낸다.
+        단어 턴으로 처리했으면(거절·사전 실패 포함) True.
+        """
+        channel = getattr(message, "channel", None)
+        channel_id = getattr(channel, "id", None)
+        if channel_id is None or channel_id not in self.wordchain_games:
+            return False
+        lock = self._get_wordchain_lock(channel_id)
+        async with lock:
+            game = self.wordchain_games.get(channel_id)
+            if game is None or game.phase != WORDCHAIN_PHASE_PLAYING:
+                return False
+            content = getattr(message, "content", None) or ""
+            word = content.strip()
+            if not is_valid_wordchain_format(word) or content != word:
+                return False
+            author = getattr(message, "author", None)
+            user_id = getattr(author, "id", 0)
+            # 참가자 명단에 없는 사람의 채팅은 조용히 일반 채팅으로 둔다.
+            if user_id not in game.participants:
+                return False
+            user_name = self._display_name(author)
+            check = check_wordchain_turn(game, user_id, word)
+            if not check.ok:
+                await self._react_wordchain(message, "❌")
+                await self._send_wordchain_channel(channel, check.message)
+                return True
+            try:
+                valid = await is_valid_wordchain_word(word)
+            except WordChainLookupError as exc:
+                logger.debug("끝말잇기 단어 확인 실패(무시): %s — %s", word, exc)
+                await self._send_wordchain_channel(channel, WORDCHAIN_LOOKUP_FAILED_MESSAGE)
+                return True
+            if not valid:
+                await self._react_wordchain(message, "❌")
+                await self._send_wordchain_channel(channel, f"사전에 없는 단어 같아요: {word}")
+                return True
+            await self._react_wordchain(message, "✅")
+            apply_wordchain_word(game, user_id, user_name, word)
+            if game.mode == WORDCHAIN_MODE_BOT:
+                reply = pick_wordchain_bot_word(word, game.used_words)
+                if reply is None:
+                    self._remove_wordchain_game(channel_id)
+                    await self._send_wordchain_channel(
+                        channel,
+                        f"봇이 이을 단어를 찾지 못했어요! {user_name} 님 승리!",
+                    )
+                    return True
+                apply_wordchain_bot_word(game, reply)
+                await self._send_wordchain_channel(
+                    channel,
+                    f"봇: **{reply}** → 다음 시작 글자: "
+                    f"**{format_wordchain_starts(allowed_start_chars(reply))}**",
+                )
+            else:
+                await self._send_wordchain_channel(
+                    channel,
+                    f"**{word}** → 다음 시작 글자: "
+                    f"**{format_wordchain_starts(allowed_start_chars(word))}**",
+                )
+            return True
+
     async def handle_command_not_found(self, ctx: commands.Context) -> None:
         message = getattr(ctx, "message", None)
         content = getattr(message, "content", None)
@@ -8498,6 +9321,14 @@ HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
     (
         "전적 <닉네임#태그>",
         "OP.GG 롤 전적 조회 (태그 생략 시 KR1 · 별칭: lol, 롤, opgg)",
+        True,
+    ),
+    (
+        "끝말잇기 [봇|상태|종료]",
+        (
+            "한글 끝말잇기 미니 게임 (빼면 멀티·5초 모집 뒤 `{p}참가`로 참여 · "
+            "봇 1:1 · 두음법칙 허용 · 별칭: 끝말, wordchain)"
+        ),
         True,
     ),
     (
@@ -8755,6 +9586,27 @@ async def shortcut_command(ctx: commands.Context, *, option: str = "") -> None:
 @app_commands.describe(query="소환사 닉네임#태그 (예: Hide on bush#KR1 · 태그 생략 시 KR1)")
 async def record_command(ctx: commands.Context, *, query: str) -> None:
     await bot.handle_record(ctx, query)
+
+
+@bot.hybrid_command(
+    name="끝말잇기",
+    aliases=["끝말", "wordchain"],
+    description="한글 끝말잇기 미니 게임을 시작하고 진행합니다. (멀티 · 봇 1:1)",
+)
+@app_commands.describe(
+    mode="비우면 멀티플레이(5초 모집) · 봇(솔로/1:1) · 상태 · 종료 · 참여 · 나가기"
+)
+async def wordchain_command(ctx: commands.Context, mode: Optional[str] = None) -> None:
+    await bot.handle_wordchain(ctx, mode)
+
+
+@bot.hybrid_command(
+    name="참가",
+    aliases=["참여", "join"],
+    description="5초 모집 중인 끝말잇기에 참가합니다.",
+)
+async def wordchain_join_command(ctx: commands.Context) -> None:
+    await bot.handle_wordchain_join(ctx)
 
 
 @bot.hybrid_command(
