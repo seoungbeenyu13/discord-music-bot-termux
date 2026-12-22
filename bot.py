@@ -4638,29 +4638,50 @@ class GuildState:
 UPDATE_OWNER_ONLY_MESSAGE = "봇 주인만 사용할 수 있는 명령어예요."
 UPDATE_ALREADY_LATEST_MESSAGE = "이미 최신 버전이에요."
 
-# 진행률 구간: 확인 10% → 내려받기 20~70% → 변경 적용 준비 70~85% → 적용 90% → 완료 100%
-UPDATE_PROGRESS_START = 10
-UPDATE_PROGRESS_PREPARING = 15
-UPDATE_PROGRESS_RECEIVING_FROM = 20
-UPDATE_PROGRESS_RECEIVING_TO = 70
+# 진행률 구간 (fetch 0~85%):
+#   Enumerating 0~5% → Counting 5~15% → Compressing 15~30%
+#   → Receiving 30~75% → Resolving 75~85%
+#   → merge --ff-only 85~95% → 재시작 준비 95~100% → 완료 100%
+UPDATE_PROGRESS_START = 0
+UPDATE_PROGRESS_ENUMERATING_FROM = 0
+UPDATE_PROGRESS_ENUMERATING_TO = 5
+UPDATE_PROGRESS_COUNTING_FROM = 5
+UPDATE_PROGRESS_COUNTING_TO = 15
+UPDATE_PROGRESS_COMPRESSING_FROM = 15
+UPDATE_PROGRESS_COMPRESSING_TO = 30
+UPDATE_PROGRESS_RECEIVING_FROM = 30
+UPDATE_PROGRESS_RECEIVING_TO = 75
+UPDATE_PROGRESS_RESOLVING_FROM = 75
 UPDATE_PROGRESS_RESOLVING_TO = 85
-UPDATE_PROGRESS_APPLYING = 90
+UPDATE_PROGRESS_MERGING = 85
+UPDATE_PROGRESS_RESTARTING = 95
 UPDATE_PROGRESS_DONE = 100
 # 디스코드 rate limit(429)을 피하려고 진행률 메시지 수정은 이 간격·증가폭 이상일 때만 한다.
-UPDATE_PROGRESS_MIN_INTERVAL_SECONDS = 0.8
-UPDATE_PROGRESS_MIN_DELTA = 10
+UPDATE_PROGRESS_MIN_INTERVAL_SECONDS = 0.5
+UPDATE_PROGRESS_MIN_DELTA = 5
 
 GIT_PROGRESS_PHASE_LABELS = {
-    "preparing": "준비 중",
+    "enumerating": "목록 확인 중",
+    "counting": "객체 확인 중",
+    "compressing": "압축 중",
     "receiving": "다운로드 중",
     "resolving": "적용 준비 중",
 }
 
+# git fetch --progress stderr 단계별 구간 (전체 업데이트 0~85% 안에서 이어 붙인다)
+GIT_PROGRESS_PHASE_RANGES = {
+    "enumerating": (UPDATE_PROGRESS_ENUMERATING_FROM, UPDATE_PROGRESS_ENUMERATING_TO),
+    "counting": (UPDATE_PROGRESS_COUNTING_FROM, UPDATE_PROGRESS_COUNTING_TO),
+    "compressing": (UPDATE_PROGRESS_COMPRESSING_FROM, UPDATE_PROGRESS_COMPRESSING_TO),
+    "receiving": (UPDATE_PROGRESS_RECEIVING_FROM, UPDATE_PROGRESS_RECEIVING_TO),
+    "resolving": (UPDATE_PROGRESS_RESOLVING_FROM, UPDATE_PROGRESS_RESOLVING_TO),
+}
+
+_GIT_ENUMERATING_OBJECTS_RE = re.compile(r"Enumerating objects:\s*(?:(\d+)%)?")
+_GIT_COUNTING_OBJECTS_RE = re.compile(r"Counting objects:\s*(\d+)%")
+_GIT_COMPRESSING_OBJECTS_RE = re.compile(r"Compressing objects:\s*(\d+)%")
 _GIT_RECEIVING_OBJECTS_RE = re.compile(r"Receiving objects:\s*(\d+)%")
 _GIT_RESOLVING_DELTAS_RE = re.compile(r"Resolving deltas:\s*(\d+)%")
-_GIT_PREPARING_PROGRESS_RE = re.compile(
-    r"(?:Counting objects|Compressing objects|Enumerating objects):"
-)
 
 
 def format_progress_bar(percent: int, width: int = 8) -> str:
@@ -4679,35 +4700,41 @@ def format_progress_bar(percent: int, width: int = 8) -> str:
 
 
 def parse_git_progress_line(line: str) -> Optional[Tuple[str, int]]:
-    """git --progress 출력 한 줄에서 (단계, 0~100 진행률)을 뽑는다. 진행률 줄이 아니면 None."""
+    """git --progress 출력 한 줄에서 (단계, 0~100 진행률)을 뽑는다. 진행률 줄이 아니면 None.
+
+    Enumerating·Counting·Compressing·Receiving·Resolving 모든 단계를 구분한다.
+    `Enumerating objects: 5, done.` 처럼 % 없이 개수만 오면 진행률은 0 으로 둔다.
+    """
     if not line:
         return None
     text = line.strip()
     if not text:
         return None
-    match = _GIT_RECEIVING_OBJECTS_RE.search(text)
-    if match:
-        return ("receiving", max(0, min(100, int(match.group(1)))))
-    match = _GIT_RESOLVING_DELTAS_RE.search(text)
-    if match:
-        return ("resolving", max(0, min(100, int(match.group(1)))))
-    if _GIT_PREPARING_PROGRESS_RE.search(text):
-        return ("preparing", 0)
+    for phase, pattern in (
+        ("receiving", _GIT_RECEIVING_OBJECTS_RE),
+        ("resolving", _GIT_RESOLVING_DELTAS_RE),
+        ("counting", _GIT_COUNTING_OBJECTS_RE),
+        ("compressing", _GIT_COMPRESSING_OBJECTS_RE),
+        ("enumerating", _GIT_ENUMERATING_OBJECTS_RE),
+    ):
+        match = pattern.search(text)
+        if not match:
+            continue
+        raw = match.group(1) if match.groups() else None
+        if raw is None:
+            return (phase, 0)
+        return (phase, max(0, min(100, int(raw))))
     return None
 
 
 def map_git_progress_percent(phase: str, raw_percent: int) -> int:
-    """git 단계별 진행률을 전체 업데이트 진행률(15~85%)로 옮긴다."""
+    """git 단계별 진행률을 전체 업데이트 진행률(0~85%)로 옮긴다."""
     raw = max(0, min(100, int(raw_percent)))
-    if phase == "preparing":
-        return UPDATE_PROGRESS_PREPARING
-    if phase == "resolving":
-        span = UPDATE_PROGRESS_RESOLVING_TO - UPDATE_PROGRESS_RECEIVING_TO
-        return UPDATE_PROGRESS_RECEIVING_TO + raw * span // 100
-    if phase == "receiving":
-        span = UPDATE_PROGRESS_RECEIVING_TO - UPDATE_PROGRESS_RECEIVING_FROM
-        return UPDATE_PROGRESS_RECEIVING_FROM + raw * span // 100
-    return UPDATE_PROGRESS_PREPARING
+    bounds = GIT_PROGRESS_PHASE_RANGES.get(phase)
+    if bounds is None:
+        return UPDATE_PROGRESS_START
+    start, end = bounds
+    return start + raw * (end - start) // 100
 
 
 def format_update_progress_message(percent: int, label: str = "") -> str:
@@ -4769,8 +4796,9 @@ class UpdateProgressReporter:
             logger.warning("업데이트 진행 메시지 전송 실패 — 무시하고 계속: %s", exc)
 
     async def show_stage(self, percent: int, label: str) -> None:
-        """중요 단계(적용 중 등)는 스로틀을 건너뛰고 바로 보여 준다."""
+        """중요 단계(병합 중·재시작 준비 중 등)는 스로틀을 건너뛰고 바로 보여 준다."""
         self.percent = max(self.percent, int(percent))
+        self.phase = label
         self.last_edit_at = self.clock()
         self.last_shown_percent = self.percent
         self.last_shown_phase = label
@@ -8182,7 +8210,8 @@ class MusicBot(commands.Bot):
             await reporter.show_message(UPDATE_ALREADY_LATEST_MESSAGE)
             return
 
-        await reporter.show_stage(UPDATE_PROGRESS_APPLYING, "적용 중")
+        # 85%: git merge --ff-only 로 새 커밋을 적용한다 (85% → 95%)
+        await reporter.show_stage(UPDATE_PROGRESS_MERGING, "병합 중")
 
         # merge 전의 HEAD 를 기억해 두었다가 새로 받은 커밋 제목만 골라낸다.
         prev_head = await fetch_git_head_sha()
@@ -8217,6 +8246,9 @@ class MusicBot(commands.Bot):
         if is_git_up_to_date_output(combined):
             await reporter.show_message(UPDATE_ALREADY_LATEST_MESSAGE)
             return
+
+        # 95%: 적용이 끝나 재시작 준비 (95% → 100%)
+        await reporter.show_stage(UPDATE_PROGRESS_RESTARTING, "재시작 준비 중")
 
         subjects = await fetch_git_update_subjects(prev_head)
         await reporter.show_complete(subjects)

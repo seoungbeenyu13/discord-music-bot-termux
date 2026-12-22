@@ -10341,8 +10341,13 @@ def test_parse_git_progress_line_extracts_phase_and_percent():
     assert parse("Receiving objects: 100% (20/20), done.") == ("receiving", 100)
     assert parse("Resolving deltas: 100% (2/2), done.") == ("resolving", 100)
     assert parse("Resolving deltas:  40% (4/10)") == ("resolving", 40)
-    assert parse("Counting objects: 100% (10/10), done.") == ("preparing", 0)
-    assert parse("remote: Compressing objects: 100% (5/5)") == ("preparing", 0)
+    assert parse("Counting objects: 100% (10/10), done.") == ("counting", 100)
+    assert parse("remote: Counting objects:  25% (2/8)") == ("counting", 25)
+    assert parse("remote: Compressing objects: 100% (5/5), done.") == ("compressing", 100)
+    assert parse("Compressing objects:  60% (3/5)") == ("compressing", 60)
+    # Enumerating objects 는 보통 % 없이 개수만 오고, 드물게 %가 붙기도 한다
+    assert parse("Enumerating objects: 5, done.") == ("enumerating", 0)
+    assert parse("remote: Enumerating objects: 100% (5/5), done.") == ("enumerating", 100)
     assert parse("fatal: unable to access 'https://github.com/': Could not resolve host") is None
     assert parse("From github.com:seoungbeenyu13/discord-music-bot-termux") is None
     assert parse("") is None
@@ -10350,12 +10355,43 @@ def test_parse_git_progress_line_extracts_phase_and_percent():
 
 
 def test_map_git_progress_percent_fits_overall_ranges():
-    assert bot_module.map_git_progress_percent("preparing", 0) == 15
-    assert bot_module.map_git_progress_percent("receiving", 0) == 20
-    assert bot_module.map_git_progress_percent("receiving", 50) == 45
-    assert bot_module.map_git_progress_percent("receiving", 100) == 70
-    assert bot_module.map_git_progress_percent("resolving", 0) == 70
-    assert bot_module.map_git_progress_percent("resolving", 100) == 85
+    map_percent = bot_module.map_git_progress_percent
+
+    # fetch 의 모든 단계가 0% → 85% 안에서 빈틈없이 이어진다
+    assert map_percent("enumerating", 0) == 0
+    assert map_percent("enumerating", 100) == 5
+    assert map_percent("counting", 0) == 5
+    assert map_percent("counting", 100) == 15
+    assert map_percent("compressing", 0) == 15
+    assert map_percent("compressing", 100) == 30
+    assert map_percent("receiving", 0) == 30
+    assert map_percent("receiving", 50) == 52
+    assert map_percent("receiving", 100) == 75
+    assert map_percent("resolving", 0) == 75
+    assert map_percent("resolving", 50) == 80
+    assert map_percent("resolving", 100) == 85
+    # 모르는 단계·범위 밖 값도 0~85 안으로 안전하게 clamp 된다
+    assert map_percent("unknown", 50) == 0
+    assert map_percent("receiving", -10) == 30
+    assert map_percent("receiving", 150) == 75
+
+
+def test_git_progress_phase_ranges_cover_fetch_up_to_merge_and_restart_stages():
+    ordered = ["enumerating", "counting", "compressing", "receiving", "resolving"]
+    previous_end = 0
+    for phase in ordered:
+        start, end = bot_module.GIT_PROGRESS_PHASE_RANGES[phase]
+        assert start == previous_end
+        assert end > start
+        previous_end = end
+    assert previous_end == 85
+    assert bot_module.UPDATE_PROGRESS_MERGING == 85
+    assert bot_module.UPDATE_PROGRESS_RESTARTING == 95
+    assert bot_module.UPDATE_PROGRESS_DONE == 100
+    assert bot_module.UPDATE_PROGRESS_MIN_INTERVAL_SECONDS == 0.5
+    assert bot_module.UPDATE_PROGRESS_MIN_DELTA == 5
+    for phase in ordered:
+        assert phase in bot_module.GIT_PROGRESS_PHASE_LABELS
 
 
 @pytest.mark.parametrize("already_latest_via", ["head_equal", "merge_output"])
@@ -10387,7 +10423,7 @@ def test_handle_update_already_up_to_date_edits_message_without_restart(
 
     asyncio.run(bot.handle_update(ctx))
 
-    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[░░░░░░░░] 10% 확인 중"
+    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[░░░░░░░░] 0% 확인 중"
     assert _last_update_text(ctx) == "이미 최신 버전이에요."
     assert restarts == []
     assert ctx.defer_calls == 1
@@ -10634,14 +10670,18 @@ def test_handle_update_progress_edits_are_throttled_and_ordered(monkeypatch, tmp
 
     async def fake_fetch(on_stderr_line=None, *args, **kwargs):
         steps = [
-            (0.4, "Counting objects: 100% (10/10), done."),
-            (0.5, "Receiving objects:   5% (1/20)"),   # 100.9초 · 22% → 수정
-            (0.2, "Receiving objects:  20% (4/20)"),   # 101.1초 · 30% → 증가폭 8%라 생략
-            (0.3, "Receiving objects:  40% (8/20)"),   # 101.4초 · 40% → 0.8초 안 지나 생략
-            (0.6, "Receiving objects:  60% (12/20)"),  # 102.0초 · 50% → 수정
-            (0.2, "Receiving objects: 100% (20/20)"),  # 102.2초 · 70% → 0.8초 안 지나 생략
-            (0.2, "Resolving deltas:  50% (5/10)"),    # 102.4초 · 77% → 0.8초 안 지나 생략
-            (0.8, "Resolving deltas: 100% (10/10)"),   # 103.2초 · 85% → 수정
+            (0.4, "Enumerating objects: 5, done."),          # 100.4초 · 0% → 0.5초 안 지나 생략
+            (0.3, "remote: Counting objects: 100% (10/10), done."),  # 100.7초 · 15% → 수정
+            (0.2, "remote: Compressing objects:  50% (5/10)"),        # 100.9초 · 22% → 0.5초 안 지나 생략
+            (0.3, "remote: Compressing objects: 100% (10/10), done."),  # 101.2초 · 30% → 수정
+            (0.2, "Receiving objects:   1% (1/100)"),        # 101.4초 · 30% → 0.5초 안 지나 생략
+            (0.4, "Receiving objects:   5% (5/100)"),        # 101.8초 · 32% → 수정
+            (0.2, "Receiving objects:  20% (20/100)"),       # 102.0초 · 39% → 0.5초 안 지나 생략
+            (0.3, "Receiving objects:  40% (40/100)"),       # 102.3초 · 48% → 수정
+            (0.5, "Receiving objects:  60% (60/100)"),       # 102.8초 · 57% → 수정
+            (0.1, "Receiving objects: 100% (100/100)"),      # 102.9초 · 75% → 0.5초 안 지나 생략
+            (0.1, "Resolving deltas:  50% (5/10)"),           # 103.0초 · 80% → 0.5초 안 지나 생략
+            (0.4, "Resolving deltas: 100% (10/10)"),          # 103.4초 · 85% → 수정
             (0.1, "unrelated stderr line"),
         ]
         for delta, line in steps:
@@ -10673,32 +10713,35 @@ def test_handle_update_progress_edits_are_throttled_and_ordered(monkeypatch, tmp
 
     asyncio.run(bot.handle_update(ctx))
 
-    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[░░░░░░░░] 10% 확인 중"
-    assert len(fetch_lines) == 9
+    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[░░░░░░░░] 0% 확인 중"
+    assert len(fetch_lines) == 13
 
     progress_edits = [
         (t, content)
         for t, content in edit_log
-        if content and "적용 중" not in content and "완료" not in content
+        if content and "병합 중" not in content and "재시작 준비 중" not in content and "완료" not in content
     ]
-    # 7개의 진행률 줄이 왔지만 스로틀 때문에 3번만 수정된다
-    assert len(progress_edits) == 3
+    # 13개의 stderr 줄이 왔지만 스로틀 때문에 6번만 수정된다
+    assert len(progress_edits) == 6
     percents = [
         int(content.rsplit("] ", 1)[1].split("%")[0]) for _, content in progress_edits
     ]
-    assert percents == [22, 50, 85]
-    assert "다운로드 중" in progress_edits[0][1]
-    assert "적용 준비 중" in progress_edits[2][1]
+    assert percents == [15, 30, 32, 48, 57, 85]
+    assert "객체 확인 중" in progress_edits[0][1]
+    assert "압축 중" in progress_edits[1][1]
+    assert "다운로드 중" in progress_edits[2][1]
+    assert "적용 준비 중" in progress_edits[-1][1]
     assert "업데이트를 진행합니다." in progress_edits[0][1]
-    # 진행률은 뒤로 가지 않고, 수정 간격은 0.8초 이상 유지된다
+    # 진행률은 뒤로 가지 않고, 수정 간격은 0.5초 이상 유지된다
     assert percents == sorted(percents)
     previous_t = 100.0  # 최초 상태 메시지를 보낸 시각
     for t, _ in progress_edits:
-        assert t - previous_t >= 0.8
+        assert t - previous_t >= 0.5
         previous_t = t
 
-    # 적용 중(90%) 단계 뒤 100% 완료 메시지로 끝나고 재시작한다
-    assert any("적용 중" in content and "90%" in content for _, content in edit_log)
+    # 병합 중(85%) → 재시작 준비 중(95%) → 100% 완료 메시지로 끝나고 재시작한다
+    assert any("병합 중" in content and "85%" in content for _, content in edit_log)
+    assert any("재시작 준비 중" in content and "95%" in content for _, content in edit_log)
     final = ctx.message.edits[-1]
     assert final == (
         "업데이트를 진행합니다.\n"
@@ -10721,7 +10764,7 @@ def test_handle_update_falls_back_to_safe_send_when_status_message_missing(monke
     asyncio.run(bot.handle_update(ctx))
 
     messages = [entry[0][0] for entry in ctx.sent]
-    assert messages[0] == "업데이트를 진행합니다.\n[░░░░░░░░] 10% 확인 중"
+    assert messages[0] == "업데이트를 진행합니다.\n[░░░░░░░░] 0% 확인 중"
     assert messages[-1] == (
         "업데이트를 진행합니다.\n"
         "[████████] 100% 완료\n"
