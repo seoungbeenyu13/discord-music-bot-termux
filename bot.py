@@ -3744,9 +3744,7 @@ class UpdateProgressReporter:
         ]
         note_lines = format_update_notes(subjects)
         if note_lines:
-            lines.append("")
             lines.extend(note_lines)
-            lines.append("")
         lines.append("봇을 재시작할게요.")
         self.percent = UPDATE_PROGRESS_DONE
         self.phase = "done"

@@ -8232,10 +8232,8 @@ def test_handle_update_success_shows_100_percent_and_clean_notes_then_restarts(m
     assert message == (
         "업데이트를 진행합니다.\n"
         "[████████] 100% 완료\n"
-        "\n"
         "업데이트 내용\n"
         "- 업데이트 명령 추가\n"
-        "\n"
         "봇을 재시작할게요."
     )
     assert seen["merge_called"] is True
@@ -8288,11 +8286,9 @@ def test_handle_update_notes_show_subjects_without_hash_colon_details_or_mention
     assert message == (
         "업데이트를 진행합니다.\n"
         "[████████] 100% 완료\n"
-        "\n"
         "업데이트 내용\n"
         "- ?검색에 구글 링크·DuckDuckGo 웹 검색 결과 추가\n"
         "- @\u200beveryone 공지 명령 추가\n"
-        "\n"
         "봇을 재시작할게요."
     )
     assert "2adb1f6" not in message  # 커밋 해시는 보여 주지 않는다
@@ -8318,7 +8314,6 @@ def test_handle_update_notes_are_capped_at_five_with_more_count(monkeypatch, tmp
     assert message == (
         "업데이트를 진행합니다.\n"
         "[████████] 100% 완료\n"
-        "\n"
         "업데이트 내용\n"
         "- 기능 1 추가\n"
         "- 기능 2 추가\n"
@@ -8326,7 +8321,6 @@ def test_handle_update_notes_are_capped_at_five_with_more_count(monkeypatch, tmp
         "- 기능 4 추가\n"
         "- 기능 5 추가\n"
         "...외 2건\n"
-        "\n"
         "봇을 재시작할게요."
     )
     assert "기능 6 추가" not in message
@@ -8422,10 +8416,8 @@ def test_handle_update_progress_edits_are_throttled_and_ordered(monkeypatch, tmp
     assert final == (
         "업데이트를 진행합니다.\n"
         "[████████] 100% 완료\n"
-        "\n"
         "업데이트 내용\n"
         "- 업데이트 명령 추가\n"
-        "\n"
         "봇을 재시작할게요."
     )
     assert restarts == ["restart"]
@@ -8446,10 +8438,8 @@ def test_handle_update_falls_back_to_safe_send_when_status_message_missing(monke
     assert messages[-1] == (
         "업데이트를 진행합니다.\n"
         "[████████] 100% 완료\n"
-        "\n"
         "업데이트 내용\n"
         "- 업데이트 명령 추가\n"
-        "\n"
         "봇을 재시작할게요."
     )
     assert restarts == ["restart"]
