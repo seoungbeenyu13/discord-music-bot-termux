@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "8.0"
+DEFAULT_BOT_UI_VERSION = "8.1"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(8.0)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(8.1)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 8.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 8.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟎*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟏*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -182,8 +182,10 @@ STREAM_FAILURE_CAP_SECONDS = 20.0        # 절반 기준의 상한(긴 곡도 20
 EXPIRED_INTERACTION_CODE = 10062
 
 # 유튜브에서 오디오 스트림 URL만 뽑아오기 위한 yt-dlp 설정
+# bestaudio 가 막혀도 worstaudio/worst 까지 내려가 재생을 시도한다.
+YTDL_DOWNLOAD_FORMAT = "bestaudio/best/worstaudio/worst"
 YTDL_OPTIONS = {
-    "format": "bestaudio/best",
+    "format": YTDL_DOWNLOAD_FORMAT,
     "noplaylist": True,       # 플레이리스트 URL은 첫 영상만 (폰 부담 최소화)
     "quiet": True,
     "no_warnings": True,
@@ -514,7 +516,7 @@ def build_ffmpeg_before_options(
 
 
 # yt-dlp 표준출력 → ffmpeg 표준입력 파이프 스트리밍 (임시 파일 없이 바로 재생)
-PIPE_YTDLP_FORMAT = "bestaudio[ext=webm]/bestaudio/best"
+PIPE_YTDLP_FORMAT = "bestaudio[ext=webm]/bestaudio/best/worstaudio/worst"
 PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS = 2.0
 # yt-dlp가 한 번에 읽고 쓰는 양을 늘려 작은 조각이 띄엄띄엄 오는 현상을 줄인다
 PIPE_YTDLP_BUFFER_SIZE = "64K"
@@ -524,8 +526,17 @@ PIPE_PROCESS_BUFSIZE = 65536
 PIPE_FFMPEG_BEFORE_OPTIONS = "-thread_queue_size 1024"
 PIPE_FFMPEG_OPTIONS = f"{FFMPEG_OPTIONS} -af aresample=async=1:first_pts=0"
 # 파이프를 시도할 유튜브 player_client 순서. None = yt-dlp 기본 자동 선택.
-# 첫 시도(기본)가 403·'봇 확인' 등으로 실패하면 android 클라이언트로 1회 폴백한다.
-PIPE_PLAYER_CLIENT_SEQUENCE: Tuple[Optional[str], ...] = (None, "android")
+# 첫 시도(기본)가 403·'봇 확인'·포맷 없음 등으로 실패하면 android → tv → web_safari 순으로 폴백한다.
+PIPE_PLAYER_CLIENT_SEQUENCE: Tuple[Optional[str], ...] = (
+    None,
+    "android",
+    "tv",
+    "web_safari",
+)
+# 파이프·임시 다운로드 폴백에서 차례로 시도할 클라이언트(기본 자동 선택 제외)
+PIPE_FALLBACK_PLAYER_CLIENTS: Tuple[str, ...] = tuple(
+    client for client in PIPE_PLAYER_CLIENT_SEQUENCE if client
+)
 # yt-dlp stderr는 계속 읽어 비우되(파이프 막힘 방지) 마지막 일부만 보관한다
 PIPE_STDERR_MAX_BYTES = 4096
 PIPE_STDERR_LOG_LIMIT = 400
@@ -547,6 +558,17 @@ def next_pipe_player_client(current: Optional[str]) -> Optional[str]:
     return None
 
 
+def detect_ytdlp_js_runtime() -> Optional[str]:
+    """yt-dlp가 JavaScript 챌린지에 쓸 수 있는 JS 런타임을 찾는다 (deno 우선, 다음 node).
+
+    둘 다 없으면 None을 돌려주고, 호출 쪽에서 `--js-runtimes` 를 생략한다.
+    """
+    for runtime in ("deno", "node"):
+        if shutil.which(runtime):
+            return runtime
+    return None
+
+
 def build_ytdlp_pipe_command(
     webpage_url: str, *, player_client: Optional[str] = None
 ) -> List[str]:
@@ -556,6 +578,8 @@ def build_ytdlp_pipe_command(
     지금 봇을 돌리는 파이썬으로 `python -m yt_dlp` 를 실행한다.
     player_client 를 주면 `--extractor-args youtube:player_client=<client>` 로
     유튜브 클라이언트를 지정한다(예: android). None 이면 yt-dlp 기본 선택에 맡긴다.
+    deno/node JS 런타임이 설치돼 있으면 `--js-runtimes <runtime>` 을 붙이고,
+    없으면 붙이지 않는다(없어도 명령이 실패하지 않는다).
     """
     command = [
         sys.executable,
@@ -572,6 +596,9 @@ def build_ytdlp_pipe_command(
         "-o",
         "-",
     ]
+    js_runtime = detect_ytdlp_js_runtime()
+    if js_runtime:
+        command.extend(["--js-runtimes", js_runtime])
     if player_client:
         command.extend(["--extractor-args", f"youtube:player_client={player_client}"])
     if COOKIES_FILE:
@@ -804,13 +831,19 @@ def is_drm_download_error(exc: Exception) -> bool:
     return "drm" in str(exc).lower()
 
 
-# yt-dlp 기본 클라이언트가 실패했을 때 android 로 다시 시도할 만한 오류 문구
+# run_with_drm_fallback 기본 폴백 클라이언트(기존 동작 유지: android 1회)
+DEFAULT_DRM_FALLBACK_PLAYER_CLIENTS: Tuple[str, ...] = ("android",)
+
+
+# yt-dlp 기본 클라이언트가 실패했을 때 다른 클라이언트로 다시 시도할 만한 오류 문구
 YOUTUBE_CLIENT_FALLBACK_ERROR_MARKERS = (
     "sign in to confirm",
     "not a bot",
     "http error 403",
     "403: forbidden",
     "unable to download api page",
+    "requested format is not available",
+    "only images are available",
 )
 
 
@@ -822,11 +855,15 @@ def is_youtube_client_fallback_error(exc: Exception) -> bool:
     return any(marker in low for marker in YOUTUBE_CLIENT_FALLBACK_ERROR_MARKERS)
 
 
-def build_drm_fallback_ytdl_options(base_options: Optional[dict] = None) -> dict:
+def build_drm_fallback_ytdl_options(
+    base_options: Optional[dict] = None, *, player_client: str = "android"
+) -> dict:
     """YTDL_OPTIONS(또는 지정한 옵션)에 DRM 폴백용 extractor_args를 얹은 복사본을 만든다."""
     source = YTDL_OPTIONS if base_options is None else base_options
     options = copy.deepcopy(source)
-    options["extractor_args"] = copy.deepcopy(YTDL_DRM_FALLBACK_EXTRACTOR_ARGS)
+    options["extractor_args"] = {
+        "youtube": {"player_client": [player_client or "android"]}
+    }
     return options
 
 
@@ -869,29 +906,48 @@ def run_with_drm_fallback(
     *,
     before_retry=None,
     should_retry=None,
+    fallback_clients: Optional[Sequence[str]] = None,
 ):
-    """attempt(options)를 실행하고, DRM·유튜브 클라이언트 오류면 android 클라이언트로 1회만 재시도한다.
+    """attempt(options)를 실행하고, DRM·유튜브 클라이언트 오류면 다른 클라이언트로 재시도한다.
 
     attempt()는 받은 옵션으로 실제 yt-dlp 호출을 수행하는 함수다.
     should_retry 를 주면 그 판정 함수로 재시도 여부를 정한다(기본: DRM 오류만).
+    fallback_clients 를 주면 그 순서대로(예: android → tv → web_safari) 차례로 시도하고,
+    없으면 기존처럼 android 클라이언트로 1회만 재시도한다.
     재시도 전에 before_retry가 있으면 호출해 이전 시도의 임시 파일을 정리할 수 있다.
     """
     base = copy.deepcopy(YTDL_OPTIONS if base_options is None else base_options)
     predicate = should_retry or is_drm_download_error
+    clients = (
+        tuple(fallback_clients)
+        if fallback_clients is not None
+        else DEFAULT_DRM_FALLBACK_PLAYER_CLIENTS
+    )
     try:
         return attempt(base)
     except yt_dlp.utils.DownloadError as exc:
-        if not predicate(exc):
-            raise
-        if is_drm_download_error(exc):
-            logger.warning("YouTube DRM 오류 감지 — android 클라이언트로 1회 재시도: %s", exc)
+        last_error: yt_dlp.utils.DownloadError = exc
+
+    for client in clients:
+        if not predicate(last_error):
+            raise last_error
+        if is_drm_download_error(last_error):
+            logger.warning(
+                "YouTube DRM 오류 감지 — %s 클라이언트로 재시도: %s", client, last_error
+            )
         else:
             logger.warning(
-                "YouTube 클라이언트 오류 감지 — android 클라이언트로 1회 재시도: %s", exc
+                "YouTube 클라이언트 오류 감지 — %s 클라이언트로 재시도: %s",
+                client,
+                last_error,
             )
         if before_retry is not None:
             before_retry()
-        return attempt(build_drm_fallback_ytdl_options(base))
+        try:
+            return attempt(build_drm_fallback_ytdl_options(base, player_client=client))
+        except yt_dlp.utils.DownloadError as exc:
+            last_error = exc
+    raise last_error
 
 
 def remove_local_file(path: Optional[str]) -> None:
@@ -5678,7 +5734,7 @@ class MusicBot(commands.Bot):
         base_options.pop("skip_download", None)
         base_options.update(
             {
-                "format": "bestaudio/best",
+                "format": YTDL_DOWNLOAD_FORMAT,
                 "outtmpl": outtmpl,
                 "noprogress": True,
             }
@@ -5722,6 +5778,7 @@ class MusicBot(commands.Bot):
                 base_options,
                 before_retry=clear_tmp_files,
                 should_retry=is_youtube_client_fallback_error,
+                fallback_clients=PIPE_FALLBACK_PLAYER_CLIENTS,
             )
             if path:
                 return path
@@ -7133,7 +7190,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟎*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟏*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
