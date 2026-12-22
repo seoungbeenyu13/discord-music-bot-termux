@@ -2138,7 +2138,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 7.1"
+    assert lines[1] == "음악 명령어 · Bot UI 7.2"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2232,7 +2232,8 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 7.1"
+    assert embed.title == "음악 명령어 · Bot UI 7.2"
+    assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     field_names = [field.name for field in embed.fields]
@@ -2241,6 +2242,196 @@ def test_help_embed_uses_question_mark_prefix():
     assert not any("!" in name for name in field_names)
     assert not any("/data/data" in name for name in field_names)
     assert [field.value for field in embed.fields]
+
+
+# ---------------------------------------------------------------------------
+# 5-2) 도움말 음악·기능 탭 분리 (Bot UI 7.2)
+# ---------------------------------------------------------------------------
+HELP_MUSIC_FIELDS = {
+    "?재생 <검색어 또는 URL>",
+    "?스킵",
+    "?일시정지 / ?재개",
+    "?정지",
+    "?대기열",
+    "?현재곡",
+    "?반복 [꺼짐|한곡|전체]",
+    "?볼륨 [0~100]",
+    "?셔플",
+    "?단축어 설정 <이름> <검색어|URL>",
+    "?나가기",
+}
+HELP_FEATURE_FIELDS = {
+    "?전적 <닉네임#태그>",
+    "?검색 <검색어>",
+    "?상태",
+    "?버전",
+    "?최근업데이트",
+    "?브리핑",
+    "?브리핑설정 [시간|해제]",
+    "?급식",
+    "?시간표",
+    "?업데이트",
+}
+
+
+def test_bot_ui_7_2_version_file_default_greeting_and_version_command():
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "7.2"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.2"
+    assert bot_module.load_bot_ui_version() == "7.2"
+    assert bot_module.format_bot_ui_version() == "Bot UI 7.2"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
+
+    ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
+    asyncio.run(bot_module.version_command.callback(ctx))
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*",), {})
+
+
+def test_build_help_embed_music_lists_only_music_commands():
+    embed = bot_module.build_help_embed("music")
+
+    assert embed.title == "음악 명령어 · Bot UI 7.2"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    fields = _embed_fields(embed)
+    assert set(fields) == HELP_MUSIC_FIELDS
+    assert len(fields) == 11
+    # 기본값(인자 없음)도 음악 탭이다
+    assert set(_embed_fields(bot_module.build_help_embed())) == HELP_MUSIC_FIELDS
+    # 기능 명령어는 음악 탭에 없다
+    assert not (set(fields) & HELP_FEATURE_FIELDS)
+    for utility_name in ("?전적", "?검색", "?상태", "?버전", "?최근업데이트", "?브리핑", "?업데이트"):
+        assert not any(name.startswith(utility_name) for name in fields)
+    assert fields["?나가기"] == "음성 채널에서 나가기"
+    assert "?단축어" in fields["?단축어 설정 <이름> <검색어|URL>"]
+    assert all(name.startswith("?") for name in fields)
+    assert not any(
+        _contains_emoji(name) or _contains_emoji(value)
+        for name, value in fields.items()
+    )
+
+
+def test_build_help_embed_features_lists_only_feature_commands():
+    embed = bot_module.build_help_embed("features")
+
+    assert embed.title == "기능 명령어 · Bot UI 7.2"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    fields = _embed_fields(embed)
+    assert set(fields) == HELP_FEATURE_FIELDS
+    assert len(fields) == 10
+    # 음악 명령어는 기능 탭에 없다
+    assert not (set(fields) & HELP_MUSIC_FIELDS)
+    for music_name in ("?재생", "?스킵", "?나가기", "?대기열", "?볼륨", "?단축어"):
+        assert not any(name.startswith(music_name) for name in fields)
+    assert all(name.startswith("?") for name in fields)
+    assert not any(
+        _contains_emoji(name) or _contains_emoji(value)
+        for name, value in fields.items()
+    )
+
+
+def test_help_view_buttons_switch_tabs_and_active_style():
+    view = bot_module.HelpView("music")
+    assert view.timeout == 180
+    assert view.category == "music"
+    music_button = _find_button(view, "음악")
+    features_button = _find_button(view, "기능")
+    assert music_button.style == discord.ButtonStyle.primary
+    assert features_button.style == discord.ButtonStyle.secondary
+
+    interaction = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
+    asyncio.run(features_button.callback(interaction))
+
+    assert view.category == "features"
+    assert music_button.style == discord.ButtonStyle.secondary
+    assert features_button.style == discord.ButtonStyle.primary
+    edited = interaction.response.edited[-1]
+    assert edited["view"] is view
+    assert edited["embed"].title == "기능 명령어 · Bot UI 7.2"
+    assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
+
+    interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
+    asyncio.run(music_button.callback(interaction2))
+
+    assert view.category == "music"
+    assert music_button.style == discord.ButtonStyle.primary
+    assert features_button.style == discord.ButtonStyle.secondary
+    edited2 = interaction2.response.edited[-1]
+    assert edited2["view"] is view
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 7.2"
+    assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
+
+
+@pytest.mark.parametrize(
+    "category,expected_category,expected_title,expected_fields",
+    [
+        ("", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
+    ],
+)
+def test_help_command_opens_category_with_toggle_view(
+    category, expected_category, expected_title, expected_fields
+):
+    ctx = FakeContext(FakeGuild(127, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx, category=category))
+
+    args, kwargs = ctx.sent[-1]
+    embed = kwargs["embed"]
+    view = kwargs["view"]
+    assert embed.title == expected_title
+    assert set(_embed_fields(embed)) == expected_fields
+    assert isinstance(view, bot_module.HelpView)
+    assert view.category == expected_category
+    active_label = "음악" if expected_category == "music" else "기능"
+    inactive_label = "기능" if expected_category == "music" else "음악"
+    assert _find_button(view, active_label).style == discord.ButtonStyle.primary
+    assert _find_button(view, inactive_label).style == discord.ButtonStyle.secondary
+
+
+@pytest.mark.parametrize(
+    "content,expected_category",
+    [
+        ("?도움말", ""),
+        ("?도움말 음악", "음악"),
+        ("?도움말 기능", "기능"),
+        ("?help 기능", "기능"),
+        ("?명령어 기타", "기타"),
+    ],
+)
+def test_help_command_prefix_parses_optional_category(
+    registered_bot, content, expected_category
+):
+    command = registered_bot.get_command("도움말")
+    assert command is not None
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+    assert ctx.valid
+    assert ctx.command is command
+    asyncio.run(command.prepare(ctx))
+    assert ctx.kwargs == {"category": expected_category}
+
+
+def test_help_command_registered_as_hybrid_with_optional_category(registered_bot):
+    command = registered_bot.get_command("도움말")
+    assert command is not None
+    assert command.name == "도움말"
+    assert set(command.aliases) == {"help", "h", "명령어"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert command.app_command.name == "도움말"
+    params = list(command.app_command.parameters)
+    assert [param.name for param in params] == ["category"]
+    assert params[0].required is False
+    assert registered_bot.tree.get_command("도움말") is not None
 
 
 def test_build_queue_embed_matches_clean_reference_layout_with_49_tracks():
@@ -3629,7 +3820,7 @@ def test_record_command_registered_as_hybrid_with_aliases(registered_bot, monkey
 def test_help_embed_lists_record_command_without_description_or_footer():
     ctx = FakeContext(FakeGuild(82, FakeVoiceClient()))
 
-    asyncio.run(bot_module.help_command.callback(ctx))
+    asyncio.run(bot_module.help_command.callback(ctx, category="기능"))
 
     embed = ctx.sent[-1][1]["embed"]
     field_names = [field.name for field in embed.fields]
@@ -4227,7 +4418,7 @@ def test_command_not_found_shorthand_ignores_noise_without_network_calls(
 def test_help_embed_lists_search_command_without_description_or_footer():
     ctx = FakeContext(FakeGuild(96, FakeVoiceClient()))
 
-    asyncio.run(bot_module.help_command.callback(ctx))
+    asyncio.run(bot_module.help_command.callback(ctx, category="기능"))
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
@@ -5607,7 +5798,7 @@ def test_handle_status_sends_embed(monkeypatch):
 def test_help_embed_lists_status_command_without_description_or_footer():
     ctx = FakeContext(FakeGuild(98, FakeVoiceClient()))
 
-    asyncio.run(bot_module.help_command.callback(ctx))
+    asyncio.run(bot_module.help_command.callback(ctx, category="기능"))
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
@@ -7383,7 +7574,7 @@ def test_handle_briefing_set_requires_guild_and_validates_argument(tmp_path):
 def test_help_embed_lists_briefing_commands_without_description_or_footer():
     ctx = FakeContext(FakeGuild(98, FakeVoiceClient()))
 
-    asyncio.run(bot_module.help_command.callback(ctx))
+    asyncio.run(bot_module.help_command.callback(ctx, category="기능"))
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
@@ -8390,7 +8581,7 @@ def test_fetch_briefing_data_timetable_empty_schedule_is_not_failure(monkeypatch
 def test_help_embed_lists_timetable_command_without_description_or_footer():
     ctx = FakeContext(FakeGuild(98, FakeVoiceClient()))
 
-    asyncio.run(bot_module.help_command.callback(ctx))
+    asyncio.run(bot_module.help_command.callback(ctx, category="기능"))
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
@@ -9340,7 +9531,7 @@ def test_is_git_up_to_date_output_detects_english_and_korean():
 def test_help_embed_lists_update_command_without_description_or_footer():
     ctx = FakeContext(FakeGuild(98, FakeVoiceClient()))
 
-    asyncio.run(bot_module.help_command.callback(ctx))
+    asyncio.run(bot_module.help_command.callback(ctx, category="기능"))
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
@@ -9397,12 +9588,12 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_7_0():
+def test_version_file_exists_with_7_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "7.1\n"
-    assert bot_module.load_bot_ui_version() == "7.1"
-    assert bot_module.format_bot_ui_version() == "Bot UI 7.1"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.1"
+    assert version_path.read_text(encoding="utf-8") == "7.2\n"
+    assert bot_module.load_bot_ui_version() == "7.2"
+    assert bot_module.format_bot_ui_version() == "Bot UI 7.2"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.2"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -9417,10 +9608,10 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "8.0"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "7.1"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "7.2"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "7.1"
+    assert bot_module.load_bot_ui_version(str(missing)) == "7.2"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -9432,12 +9623,14 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(7.1)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*"
+    # version 생략 시 VERSION 파일(7.2)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
+    assert bot_module.format_startup_greeting("7.2") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
+    assert bot_module.format_bot_ui_brand("7.2") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
 
@@ -9489,7 +9682,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -9508,7 +9701,7 @@ def test_version_command_reflects_changed_version_file(tmp_path, monkeypatch):
 def test_help_embed_lists_version_command_without_description_or_footer():
     ctx = FakeContext(FakeGuild(97, FakeVoiceClient()))
 
-    asyncio.run(bot_module.help_command.callback(ctx))
+    asyncio.run(bot_module.help_command.callback(ctx, category="기능"))
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
@@ -9528,7 +9721,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -9574,7 +9767,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
     assert bot._startup_greeting_sent is True
 
 
@@ -9625,7 +9819,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -9696,7 +9890,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 7.1"
+    assert _embed_fields(embed)["버전"] == "Bot UI 7.2"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -9707,7 +9901,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     ctx = FakeContext(FakeGuild(99, FakeVoiceClient()))
     asyncio.run(bot_module.help_command.callback(ctx))
     help_embed = ctx.sent[-1][1]["embed"]
-    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 8.0"
+    assert help_embed.title == "음악 명령어 · Bot UI 8.0"
     assert getattr(help_embed.footer, "text", None) in (None, "")
 
 
@@ -9715,7 +9909,8 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "7.1" in readme
+    assert "7.2" in readme
+    assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
     assert "5.3" not in readme
@@ -9728,7 +9923,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟕.𝟏*" in env_example
+    assert "*𝟕.𝟐*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -10792,7 +10987,7 @@ def test_send_admin_private_direct_content_and_embed():
 
 
 # ---------------------------------------------------------------------------
-# 14) 최근 업데이트 내용 (?최근 업데이트 내용 · Bot UI 7.1)
+# 14) 최근 업데이트 내용 (?최근 업데이트 내용 · Bot UI 7.2)
 # ---------------------------------------------------------------------------
 def _async_value(value):
     async def _coro():
@@ -10884,14 +11079,14 @@ def test_fetch_recent_update_lines_respects_custom_limit(monkeypatch):
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 7.1)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 7.2)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 7.1)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 7.2)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -10937,7 +11132,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 7.1)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 7.2)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -10983,7 +11178,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 7.1)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 7.2)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -10991,7 +11186,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
 def test_help_embed_and_readme_document_recent_updates_command():
     ctx = FakeContext(FakeGuild(122, FakeVoiceClient()))
 
-    asyncio.run(bot_module.help_command.callback(ctx))
+    asyncio.run(bot_module.help_command.callback(ctx, category="기능"))
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}

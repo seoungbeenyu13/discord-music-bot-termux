@@ -64,7 +64,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "7.1"
+DEFAULT_BOT_UI_VERSION = "7.2"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -97,7 +97,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(7.1)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(7.2)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -108,19 +108,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 7.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 7.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -6728,7 +6728,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -7774,6 +7774,160 @@ class PlayerView(discord.ui.View):
 
 
 # ---------------------------------------------------------------------------
+# 도움말 (음악 · 기능 탭)
+# ---------------------------------------------------------------------------
+HELP_CATEGORY_MUSIC = "music"
+HELP_CATEGORY_FEATURES = "features"
+HELP_FEATURES_ALIASES = {"기능", "기타", "유틸", "info", "tools", "util"}
+HELP_VIEW_TIMEOUT_SECONDS = 180
+
+# 각 항목: (명령어 이름, 짧은 설명, inline 여부). `{p}` 는 현재 접두사(기본 ?)로 치환된다.
+HELP_MUSIC_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
+    ("재생 <검색어 또는 URL>", "노래를 대기열에 추가하고 재생 (별칭: p, play)", False),
+    ("스킵", "현재 곡 건너뛰기 (s, skip)", True),
+    ("일시정지 / {p}재개", "일시정지 / 다시 재생", True),
+    ("정지", "재생 멈추고 대기열 비우기", True),
+    ("대기열", "대기열 보기 (q, queue)", True),
+    ("현재곡", "지금 재생 중인 곡 보기 (np)", True),
+    ("반복 [꺼짐|한곡|전체]", "반복 모드 바꾸기 (빼면 순서대로 순환)", True),
+    ("볼륨 [0~100]", "볼륨 조절 (빼면 현재 볼륨 확인)", True),
+    ("셔플", "대기열 순서 섞기", True),
+    (
+        "단축어 설정 <이름> <검색어|URL>",
+        (
+            "내 단축어 저장 후 {p}이름으로 바로 재생 "
+            "(목록 {p}단축어 · 삭제 {p}단축어 삭제 <이름> · 별칭: shortcut, 단축) · "
+            "관리자는 {p}단축어 전체 · @유저 지정"
+        ),
+        False,
+    ),
+    ("나가기", "음성 채널에서 나가기", True),
+)
+
+HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
+    (
+        "전적 <닉네임#태그>",
+        "OP.GG 롤 전적 조회 (태그 생략 시 KR1 · 별칭: lol, 롤, opgg)",
+        True,
+    ),
+    (
+        "검색 <검색어>",
+        "위키백과·웹 요약 및 나무위키·구글 링크 ({p}검색어 도 가능 · 위키, 사전, wiki)",
+        True,
+    ),
+    ("상태", "봇 핑 · 업타임 · 폰 상태 확인 (핑, status)", True),
+    ("버전", "현재 Bot UI 버전 확인 (version, ver)", True),
+    (
+        "최근업데이트",
+        (
+            "최근 업데이트 내용 3개 보기 (패치노트, 업데이트내용 · "
+            "{p}최근 업데이트 내용)"
+        ),
+        True,
+    ),
+    (
+        "브리핑",
+        "오늘의 춘천 날씨·미세먼지·강원중 급식 보기 (아침브리핑, 날씨)",
+        True,
+    ),
+    (
+        "브리핑설정 [시간|해제]",
+        "매일 지정한 시각 자동 브리핑 (예: 6시, 7시 30분 · 브리핑채널)",
+        True,
+    ),
+    ("급식", "강원중학교 오늘 급식만 확인 (점심, 메뉴)", True),
+    ("시간표", "강원중학교 오늘·내일 시간표 확인 (수업)", True),
+    (
+        "업데이트",
+        "봇 주인 전용: 깃허브 최신 코드 받아 재시작 (업뎃, update)",
+        True,
+    ),
+)
+
+
+def normalize_help_category(category: Optional[str]) -> str:
+    """도움말 인자를 `music` 또는 `features` 로 맞춘다. (기본·모르는 값은 음악)"""
+    text = (category or "").strip().lower()
+    tokens = text.split()
+    key = tokens[0] if tokens else ""
+    if key in HELP_FEATURES_ALIASES or key in (HELP_CATEGORY_FEATURES, "feature"):
+        return HELP_CATEGORY_FEATURES
+    return HELP_CATEGORY_MUSIC
+
+
+def build_help_embed(category: str = HELP_CATEGORY_MUSIC) -> discord.Embed:
+    """이모지 없이 담백한 도움말 임베드를 만든다. (음악 또는 기능)"""
+    resolved = normalize_help_category(category)
+    if resolved == HELP_CATEGORY_FEATURES:
+        title = f"기능 명령어 · {format_bot_ui_version()}"
+        commands = HELP_FEATURE_COMMANDS
+    else:
+        title = f"음악 명령어 · {format_bot_ui_version()}"
+        commands = HELP_MUSIC_COMMANDS
+
+    embed = discord.Embed(title=title, color=COLOR_PLAYING)
+    for name, value, inline in commands:
+        embed.add_field(
+            name=f"{BOT_PREFIX}{name.format(p=BOT_PREFIX)}",
+            value=value.format(p=BOT_PREFIX),
+            inline=inline,
+        )
+    return embed
+
+
+class HelpView(discord.ui.View):
+    """도움말의 `음악`·`기능` 탭 버튼. 누구나 눌러 바로 전환할 수 있다."""
+
+    def __init__(self, category: str = HELP_CATEGORY_MUSIC) -> None:
+        super().__init__(timeout=HELP_VIEW_TIMEOUT_SECONDS)
+        self.category = normalize_help_category(category)
+        self.music_button = discord.ui.Button(label="음악", row=0)
+        self.features_button = discord.ui.Button(label="기능", row=0)
+        self.music_button.callback = self.on_music_button
+        self.features_button.callback = self.on_features_button
+        self._apply_button_styles()
+        self.add_item(self.music_button)
+        self.add_item(self.features_button)
+
+    def _apply_button_styles(self) -> None:
+        self.music_button.style = (
+            discord.ButtonStyle.primary
+            if self.category == HELP_CATEGORY_MUSIC
+            else discord.ButtonStyle.secondary
+        )
+        self.features_button.style = (
+            discord.ButtonStyle.primary
+            if self.category == HELP_CATEGORY_FEATURES
+            else discord.ButtonStyle.secondary
+        )
+
+    async def _show_category(
+        self, interaction: discord.Interaction, category: str
+    ) -> None:
+        self.category = normalize_help_category(category)
+        self._apply_button_styles()
+        try:
+            await interaction.response.edit_message(
+                embed=build_help_embed(self.category), view=self
+            )
+        except discord.InteractionResponded:
+            pass
+        except discord.HTTPException as exc:
+            if not is_expired_interaction_error(exc):
+                logger.warning(
+                    "도움말 탭 전환 실패(HTTP %s): %s",
+                    getattr(exc, "status", "?"),
+                    exc,
+                )
+
+    async def on_music_button(self, interaction: discord.Interaction) -> None:
+        await self._show_category(interaction, HELP_CATEGORY_MUSIC)
+
+    async def on_features_button(self, interaction: discord.Interaction) -> None:
+        await self._show_category(interaction, HELP_CATEGORY_FEATURES)
+
+
+# ---------------------------------------------------------------------------
 # 명령어 등록 (슬래시 + 접두사 하이브리드)
 # ---------------------------------------------------------------------------
 bot = MusicBot()
@@ -8009,94 +8163,17 @@ async def update_command(ctx: commands.Context) -> None:
 @bot.hybrid_command(
     name="도움말",
     aliases=["help", "h", "명령어"],
-    description="사용할 수 있는 명령어를 보여줍니다.",
+    description="사용할 수 있는 명령어를 음악·기능 탭으로 보여줍니다.",
 )
-async def help_command(ctx: commands.Context) -> None:
-    embed = discord.Embed(
-        title=f"🎵 디스코드 노래봇 사용법 · {format_bot_ui_version()}",
-        color=COLOR_PLAYING,
+@app_commands.describe(category="음악 또는 기능 (빼면 음악)")
+async def help_command(ctx: commands.Context, *, category: str = "") -> None:
+    resolved = normalize_help_category(category)
+    await safe_send(
+        ctx,
+        embed=build_help_embed(resolved),
+        view=HelpView(resolved),
+        ephemeral=True,
     )
-    embed.add_field(
-        name=f"{BOT_PREFIX}재생 <검색어 또는 URL>",
-        value="노래를 대기열에 추가하고 재생 (별칭: p, play)",
-        inline=False,
-    )
-    embed.add_field(name=f"{BOT_PREFIX}스킵", value="현재 곡 건너뛰기 (s, skip)", inline=True)
-    embed.add_field(name=f"{BOT_PREFIX}일시정지 / {BOT_PREFIX}재개", value="일시정지 / 다시 재생", inline=True)
-    embed.add_field(name=f"{BOT_PREFIX}정지", value="재생 멈추고 대기열 비우기", inline=True)
-    embed.add_field(name=f"{BOT_PREFIX}대기열", value="대기열 보기 (q, queue)", inline=True)
-    embed.add_field(name=f"{BOT_PREFIX}현재곡", value="지금 재생 중인 곡 보기 (np)", inline=True)
-    embed.add_field(
-        name=f"{BOT_PREFIX}반복 [꺼짐|한곡|전체]",
-        value="반복 모드 바꾸기 (빼면 순서대로 순환)",
-        inline=True,
-    )
-    embed.add_field(name=f"{BOT_PREFIX}볼륨 [0~100]", value="볼륨 조절 (빼면 현재 볼륨 확인)", inline=True)
-    embed.add_field(name=f"{BOT_PREFIX}셔플", value="대기열 순서 섞기", inline=True)
-    embed.add_field(
-        name=f"{BOT_PREFIX}단축어 설정 <이름> <검색어|URL>",
-        value=(
-            f"내 단축어 저장 후 {BOT_PREFIX}이름으로 바로 재생 "
-            f"(목록 {BOT_PREFIX}단축어 · 삭제 {BOT_PREFIX}단축어 삭제 <이름> · 별칭: shortcut, 단축) · "
-            f"관리자는 {BOT_PREFIX}단축어 전체 · @유저 지정"
-        ),
-        inline=False,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}전적 <닉네임#태그>",
-        value="OP.GG 롤 전적 조회 (태그 생략 시 KR1 · 별칭: lol, 롤, opgg)",
-        inline=True,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}검색 <검색어>",
-        value="위키백과·웹 요약 및 나무위키·구글 링크 (?검색어 도 가능 · 위키, 사전, wiki)",
-        inline=True,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}상태",
-        value="봇 핑 · 업타임 · 폰 상태 확인 (핑, status)",
-        inline=True,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}버전",
-        value="현재 Bot UI 버전 확인 (version, ver)",
-        inline=True,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}최근업데이트",
-        value=(
-            f"최근 업데이트 내용 3개 보기 (패치노트, 업데이트내용 · "
-            f"{BOT_PREFIX}최근 업데이트 내용)"
-        ),
-        inline=True,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}브리핑",
-        value="오늘의 춘천 날씨·미세먼지·강원중 급식 보기 (아침브리핑, 날씨)",
-        inline=True,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}브리핑설정 [시간|해제]",
-        value="매일 지정한 시각 자동 브리핑 (예: 6시, 7시 30분 · 브리핑채널)",
-        inline=True,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}급식",
-        value="강원중학교 오늘 급식만 확인 (점심, 메뉴)",
-        inline=True,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}시간표",
-        value="강원중학교 오늘·내일 시간표 확인 (수업)",
-        inline=True,
-    )
-    embed.add_field(
-        name=f"{BOT_PREFIX}업데이트",
-        value="봇 주인 전용: 깃허브 최신 코드 받아 재시작 (업뎃, update)",
-        inline=True,
-    )
-    embed.add_field(name=f"{BOT_PREFIX}나가기", value="음성 채널에서 나가기", inline=True)
-    await safe_send(ctx, embed=embed, ephemeral=True)
 
 
 @bot.tree.error
