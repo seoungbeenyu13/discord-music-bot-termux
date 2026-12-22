@@ -8,6 +8,7 @@ Java/Lavalink 없이 한 대의 안드로이드 폰에서 RAM과 배터리를 �
 import asyncio
 import copy
 import enum
+import html
 import json
 import logging
 import math
@@ -25,7 +26,7 @@ import xml.etree.ElementTree as ET
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Deque, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Deque, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import aiohttp
 import discord
@@ -1495,6 +1496,22 @@ WIKI_HEADERS = {"User-Agent": WIKI_USER_AGENT}
 WIKI_MAX_EXTRACT_CHARS = 500
 WIKI_NOT_FOUND_MESSAGE = "위키백과에서 문서를 찾지 못했어요."
 
+# 웹 검색 결과 — DuckDuckGo HTML(API 키 없음). Google SERP는 JS 챌린지라 직접 긁지 않는다.
+DDG_HTML_SEARCH_URL = "https://html.duckduckgo.com/html/"
+DDG_TIMEOUT_SECONDS = 8.0
+DDG_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+)
+DDG_HEADERS = {
+    "User-Agent": DDG_USER_AGENT,
+    "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.6",
+}
+WEB_SEARCH_MAX_RESULTS = 3
+WEB_SEARCH_TITLE_MAX_CHARS = 70
+WEB_SEARCH_SNIPPET_MAX_CHARS = 120
+WEB_SEARCH_RESULTS_FIELD_NAME = "웹 검색 결과"
+
 _WIKI_URL_LIKE_RE = re.compile(
     r"^(?:https?://|www\.)|://|\.(?:com|net|org|kr|io|co|me|tv|app|dev|gg|wiki)(?:[/?#]|$)",
     re.IGNORECASE,
@@ -1515,6 +1532,13 @@ class WikiSummary:
     extract: str
     wikipedia_url: str
     thumbnail_url: Optional[str] = None
+
+
+@dataclass
+class WebSearchResult:
+    title: str
+    url: str
+    snippet: str = ""
 
 
 def is_valid_wiki_shorthand(term: str) -> bool:
@@ -1552,6 +1576,21 @@ def build_wikipedia_url(title: str) -> str:
 
 def build_namuwiki_url(title: str) -> str:
     return f"https://namu.wiki/w/{urllib.parse.quote((title or '').strip())}"
+
+
+def build_namuwiki_search_url(query: str) -> str:
+    return f"https://namu.wiki/Search?q={urllib.parse.quote((query or '').strip())}"
+
+
+def build_google_search_url(query: str) -> str:
+    return (
+        "https://www.google.com/search?q="
+        f"{urllib.parse.quote_plus((query or '').strip())}&hl=ko"
+    )
+
+
+def build_duckduckgo_search_url(query: str) -> str:
+    return f"{DDG_HTML_SEARCH_URL}?q={urllib.parse.quote_plus((query or '').strip())}"
 
 
 def truncate_wiki_extract(text: str, limit: int = WIKI_MAX_EXTRACT_CHARS) -> str:
@@ -1682,11 +1721,209 @@ async def fetch_wikipedia_summary(
 
 def build_wiki_not_found_message(query: str) -> str:
     cleaned = (query or "").strip()
-    encoded = urllib.parse.quote(cleaned)
     return (
-        f"'{safe_plain_text(cleaned, 60)}'에 대한 위키백과 문서를 찾지 못했어요. "
-        f"나무위키에서 검색해 보세요: https://namu.wiki/Search?q={encoded}"
+        f"'{safe_plain_text(cleaned, 60)}'에 대한 검색 결과를 찾지 못했어요.\n"
+        f"[나무위키에서 검색]({build_namuwiki_search_url(cleaned)})  ·  "
+        f"[구글에서 검색]({build_google_search_url(cleaned)})"
     )
+
+
+# ----- DuckDuckGo HTML 검색 결과 파싱 (표준 라이브러리만 사용) -----
+_DDG_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_DDG_RESULT_ELEMENT_RE = re.compile(
+    r'<(a|div)\b'
+    r'([^>]*\bclass\s*=\s*["\'][^"\']*(?:result__a|result__snippet)[^"\']*["\'][^>]*)>'
+    r"(.*?)</\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_DDG_CLASS_ATTR_RE = re.compile(r'\bclass\s*=\s*["\']([^"\']*)["\']', re.IGNORECASE)
+_DDG_HREF_ATTR_RE = re.compile(r'\bhref\s*=\s*["\']([^"\']*)["\']', re.IGNORECASE)
+_DDG_SPACE_RE = re.compile(r"\s+")
+
+
+def is_duckduckgo_ad_href(href: str) -> bool:
+    """DuckDuckGo 광고 링크(y.js)인지 판단한다."""
+    raw = html.unescape((href or "").strip()).lower()
+    return "duckduckgo.com/y.js" in raw or "ad_provider=" in raw
+
+
+def unwrap_duckduckgo_url(href: str) -> str:
+    """DDG 결과 링크(`//duckduckgo.com/l/?uddg=...`)에서 실제 대상 URL을 꺼낸다."""
+    raw = html.unescape((href or "").strip())
+    if not raw:
+        return ""
+    normalized = f"https:{raw}" if raw.startswith("//") else raw
+    parsed = urllib.parse.urlsplit(normalized)
+    host = (parsed.netloc or "").lower()
+    if host.endswith("duckduckgo.com") and parsed.path.startswith("/l/"):
+        params = urllib.parse.parse_qs(parsed.query)
+        target = (params.get("uddg") or [""])[0].strip()
+        if not target:
+            return ""
+        normalized = target
+        parsed = urllib.parse.urlsplit(normalized)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    return normalized
+
+
+def clean_web_search_text(text: str) -> str:
+    """검색 결과 HTML 조각에서 태그를 지우고 엔티티를 풀어 한 줄로 다듬는다."""
+    without_tags = _DDG_HTML_TAG_RE.sub(" ", text or "")
+    return _DDG_SPACE_RE.sub(" ", html.unescape(without_tags)).strip()
+
+
+def parse_duckduckgo_html(
+    html_text: str, *, limit: int = WEB_SEARCH_MAX_RESULTS
+) -> List[WebSearchResult]:
+    """DuckDuckGo HTML 검색 결과에서 제목·실제 URL·요약을 뽑는다. 광고(y.js)는 건너뛴다."""
+    if not html_text or limit <= 0:
+        return []
+    results: List[WebSearchResult] = []
+    pending: Optional[WebSearchResult] = None
+    collecting_snippet = False
+
+    def flush() -> None:
+        nonlocal pending
+        if pending is not None and pending.title and pending.url:
+            results.append(pending)
+        pending = None
+
+    for match in _DDG_RESULT_ELEMENT_RE.finditer(html_text):
+        attrs, inner = match.group(2), match.group(3)
+        class_match = _DDG_CLASS_ATTR_RE.search(attrs)
+        classes = (class_match.group(1) if class_match else "").split()
+        if "result__a" in classes:
+            flush()
+            collecting_snippet = False
+            href_match = _DDG_HREF_ATTR_RE.search(attrs)
+            href = href_match.group(1) if href_match else ""
+            if is_duckduckgo_ad_href(href):
+                continue
+            title = clean_web_search_text(inner)
+            target_url = unwrap_duckduckgo_url(href)
+            if not title or not target_url:
+                continue
+            pending = WebSearchResult(title=title, url=target_url, snippet="")
+            collecting_snippet = True
+        elif (
+            "result__snippet" in classes
+            and collecting_snippet
+            and pending is not None
+        ):
+            if not pending.snippet:
+                pending.snippet = clean_web_search_text(inner)
+            collecting_snippet = False
+
+    flush()
+    return results[:limit]
+
+
+async def fetch_web_search_results(
+    query: str,
+    *,
+    limit: int = WEB_SEARCH_MAX_RESULTS,
+    timeout: float = DDG_TIMEOUT_SECONDS,
+) -> List[WebSearchResult]:
+    """DuckDuckGo HTML에서 웹 검색 결과를 가져온다. 실패·시간 초과는 조용히 빈 목록."""
+    cleaned = (query or "").strip()
+    if not cleaned or limit <= 0:
+        return []
+    url = build_duckduckgo_search_url(cleaned)
+    timeout_cfg = aiohttp.ClientTimeout(total=timeout)
+    try:
+        async with aiohttp.ClientSession(
+            headers=DDG_HEADERS, timeout=timeout_cfg
+        ) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    logger.debug("DuckDuckGo 검색 응답 HTTP %s (무시)", resp.status)
+                    return []
+                body = await resp.text(errors="replace")
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        logger.debug("DuckDuckGo 검색 시간 초과(무시): %s", exc)
+        return []
+    except aiohttp.ClientError as exc:
+        logger.debug("DuckDuckGo 검색 요청 실패(무시): %s", exc)
+        return []
+    except Exception as exc:
+        logger.debug("DuckDuckGo 검색 중 오류(무시): %s", exc)
+        return []
+    return parse_duckduckgo_html(body, limit=limit)
+
+
+def _safe_web_url(url: str) -> str:
+    """마크다운 링크 `[제목](URL)` 안에서 깨지지 않게 URL을 다듬는다."""
+    return (
+        (url or "")
+        .strip()
+        .replace(" ", "%20")
+        .replace("(", "%28")
+        .replace(")", "%29")
+        .replace("<", "%3C")
+        .replace(">", "%3E")
+    )
+
+
+def _safe_web_link_label(
+    text: str, limit: int = WEB_SEARCH_TITLE_MAX_CHARS
+) -> str:
+    label = clean_web_search_text(text or "")
+    label = label.replace("[", "(").replace("]", ")")
+    label = discord.utils.escape_markdown(label).replace("@", "@\u200b")
+    if len(label) > limit:
+        label = label[: limit - 1] + "…"
+    return label
+
+
+def _safe_web_snippet(
+    text: str, limit: int = WEB_SEARCH_SNIPPET_MAX_CHARS
+) -> str:
+    snippet = clean_web_search_text(text or "")
+    snippet = snippet.replace("[", "(").replace("]", ")")
+    snippet = discord.utils.escape_markdown(snippet).replace("@", "@\u200b")
+    if len(snippet) > limit:
+        snippet = snippet[: limit - 1] + "…"
+    return snippet
+
+
+def format_web_search_lines(
+    results: Sequence[WebSearchResult], *, limit: int = WEB_SEARCH_MAX_RESULTS
+) -> str:
+    """웹 검색 결과를 임베드 필드용 컴팩트한 줄 목록으로 다듬는다."""
+    items: List[str] = []
+    for item in list(results or ())[:limit]:
+        title = _safe_web_link_label(item.title)
+        url = _safe_web_url(item.url)
+        if not title or not url:
+            continue
+        snippet = _safe_web_snippet(item.snippet)
+        line = f"[{title}]({url})"
+        if snippet:
+            line += f"\n{snippet}"
+        items.append(line)
+    return "\n\n".join(items)
+
+
+def build_web_search_embed(
+    query: str, web_results: Sequence[WebSearchResult]
+) -> discord.Embed:
+    """위키백과 문서가 없을 때 보여 줄 웹 검색 결과 임베드."""
+    cleaned = (query or "").strip()
+    title_text = cleaned if len(cleaned) <= 80 else cleaned[:79] + "…"
+    embed = discord.Embed(
+        title=f"검색 결과: {title_text}",
+        description=_clip_embed_value(
+            format_web_search_lines(web_results) or "웹 검색 결과가 없어요.", 4096
+        ),
+        color=COLOR_PLAYING,
+    )
+    links = (
+        f"[나무위키에서 검색]({build_namuwiki_search_url(cleaned)})  ·  "
+        f"[구글에서 검색]({build_google_search_url(cleaned)})"
+    )
+    embed.add_field(name="더 보기", value=_clip_embed_value(links), inline=False)
+    return embed
 
 
 # ---------------------------------------------------------------------------
@@ -5269,7 +5506,11 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_record_embed(profile))
 
     # ----- 위키백과·나무위키 검색 -----
-    def build_wiki_embed(self, summary: WikiSummary) -> discord.Embed:
+    def build_wiki_embed(
+        self,
+        summary: WikiSummary,
+        web_results: Sequence[WebSearchResult] = (),
+    ) -> discord.Embed:
         embed = discord.Embed(
             title=safe_plain_text(summary.title, 100),
             url=summary.wikipedia_url or None,
@@ -5279,10 +5520,19 @@ class MusicBot(commands.Bot):
         if summary.thumbnail_url:
             embed.set_thumbnail(url=summary.thumbnail_url)
         namu_url = build_namuwiki_url(summary.title)
+        google_url = build_google_search_url(summary.title)
         links = (
+            f"[위키백과에서 보기]({summary.wikipedia_url})  ·  "
             f"[나무위키에서 보기]({namu_url})  ·  "
-            f"[위키백과에서 보기]({summary.wikipedia_url})"
+            f"[구글에서 보기]({google_url})"
         )
+        web_value = format_web_search_lines(web_results)
+        if web_value:
+            embed.add_field(
+                name=WEB_SEARCH_RESULTS_FIELD_NAME,
+                value=_clip_embed_value(web_value),
+                inline=False,
+            )
         embed.add_field(name="더 보기", value=_clip_embed_value(links), inline=False)
         return embed
 
@@ -5296,25 +5546,48 @@ class MusicBot(commands.Bot):
             return
 
         await safe_defer(ctx)
-        try:
-            summary = await fetch_wikipedia_summary(query)
-        except WikiError as exc:
-            if exc.not_found:
-                await safe_send(ctx, build_wiki_not_found_message(query))
-            else:
-                await safe_send(ctx, f"❌ {exc}")
+        # 위키백과 요약과 웹 검색 결과를 동시에 조회한다(웹 검색 실패는 빈 목록으로 흡수).
+        summary_result, web_result = await asyncio.gather(
+            fetch_wikipedia_summary(query),
+            fetch_web_search_results(query, limit=WEB_SEARCH_MAX_RESULTS),
+            return_exceptions=True,
+        )
+        if isinstance(web_result, BaseException) and not isinstance(
+            web_result, Exception
+        ):
+            raise web_result  # CancelledError 등 취소는 그대로 전파
+        web_results: List[WebSearchResult] = (
+            [item for item in web_result if isinstance(item, WebSearchResult)]
+            if isinstance(web_result, list)
+            else []
+        )
+
+        if isinstance(summary_result, WikiSummary):
+            await safe_send(
+                ctx, embed=self.build_wiki_embed(summary_result, web_results)
+            )
             return
-        except Exception:
-            logger.exception("위키백과 검색 중 예외")
+        if isinstance(summary_result, WikiError):
+            if not summary_result.not_found:
+                await safe_send(ctx, f"❌ {summary_result}")
+            elif web_results:
+                await safe_send(ctx, embed=build_web_search_embed(query, web_results))
+            else:
+                await safe_send(ctx, build_wiki_not_found_message(query))
+            return
+        if isinstance(summary_result, Exception):
+            logger.error("위키백과 검색 중 예외", exc_info=summary_result)
             await safe_send(
                 ctx, "❌ 위키백과 문서를 불러오는 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
             )
             return
-
-        await safe_send(ctx, embed=self.build_wiki_embed(summary))
+        await safe_send(ctx, build_wiki_not_found_message(query))
 
     async def handle_wiki_shorthand(self, ctx: commands.Context, term: str) -> bool:
-        """`?리센느`처럼 명령어가 아닌 단축 입력을 위키백과에서 찾는다. 없으면 조용히 넘어간다."""
+        """`?리센느`처럼 명령어가 아닌 단축 입력을 위키백과에서 찾는다. 없으면 조용히 넘어간다.
+
+        단축 입력은 가볍게 위키백과만 조회하고(구글·나무위키 링크 포함) 웹 검색은 생략한다.
+        """
         cleaned = (term or "").strip()
         if not is_valid_wiki_shorthand(cleaned):
             return False
@@ -6049,9 +6322,9 @@ async def record_command(ctx: commands.Context, *, query: str) -> None:
 @bot.hybrid_command(
     name="검색",
     aliases=["위키", "사전", "wiki"],
-    description="위키백과에서 문서를 찾아 요약과 나무위키 링크를 보여줍니다.",
+    description="위키백과와 웹에서 찾아 요약과 나무위키·구글 링크를 보여줍니다.",
 )
-@app_commands.describe(query="위키백과에서 찾을 검색어 (예: 리센느)")
+@app_commands.describe(query="찾을 검색어 (예: 리센느)")
 async def search_command(ctx: commands.Context, *, query: str) -> None:
     await bot.handle_search(ctx, query)
 
@@ -6154,7 +6427,7 @@ async def help_command(ctx: commands.Context) -> None:
     )
     embed.add_field(
         name=f"{BOT_PREFIX}검색 <검색어>",
-        value="위키백과 설명 + 나무위키 링크 (?검색어 도 가능)",
+        value="위키백과·웹 요약 및 나무위키·구글 링크 (?검색어 도 가능 · 위키, 사전, wiki)",
         inline=True,
     )
     embed.add_field(

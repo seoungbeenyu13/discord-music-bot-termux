@@ -3901,6 +3901,7 @@ def test_handle_search_sends_wiki_embed_when_found(monkeypatch):
     bot = bot_module.MusicBot()
     ctx = FakeContext(FakeGuild(91, FakeVoiceClient()))
     calls = []
+    web_calls = []
     summary = bot_module.WikiSummary(
         title="리센느",
         extract="리센느(RESCENE)는 대한민국의 5인조 걸그룹이다.",
@@ -3912,12 +3913,18 @@ def test_handle_search_sends_wiki_embed_when_found(monkeypatch):
         calls.append(query)
         return summary
 
+    async def fake_web_fetch(query, **kwargs):
+        web_calls.append((query, kwargs))
+        return []
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
 
     asyncio.run(bot.handle_search(ctx, "리센느"))
 
     assert ctx.defer_calls == 1
     assert calls == ["리센느"]
+    assert web_calls == [("리센느", {"limit": 3})]
     assert len(ctx.sent) == 1
     _, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
@@ -3925,16 +3932,22 @@ def test_handle_search_sends_wiki_embed_when_found(monkeypatch):
     assert embed.description == summary.extract
     assert embed.url == summary.wikipedia_url
     assert "https://namu.wiki/w/%EB%A6%AC%EC%84%BC%EB%8A%90" in embed.fields[0].value
+    # 웹 결과가 없으면 웹 검색 결과 필드를 넣지 않는다
+    assert "웹 검색 결과" not in {field.name for field in embed.fields}
 
 
-def test_handle_search_not_found_replies_with_namuwiki_search_link(monkeypatch):
+def test_handle_search_not_found_replies_with_namuwiki_and_google_search_links(monkeypatch):
     bot = bot_module.MusicBot()
     ctx = FakeContext(FakeGuild(92, FakeVoiceClient()))
 
     async def fake_fetch(query, **kwargs):
         raise bot_module.WikiError(bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True)
 
+    async def fake_web_fetch(query, **kwargs):
+        return []
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
 
     asyncio.run(bot.handle_search(ctx, "리센느"))
 
@@ -3943,9 +3956,11 @@ def test_handle_search_not_found_replies_with_namuwiki_search_link(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert "embed" not in kwargs
     text = args[0]
-    assert "위키백과" in text
     assert "찾지 못했어요" in text
     assert "https://namu.wiki/Search?q=%EB%A6%AC%EC%84%BC%EB%8A%90" in text
+    assert (
+        "https://www.google.com/search?q=%EB%A6%AC%EC%84%BC%EB%8A%90&hl=ko" in text
+    )
 
 
 def test_command_not_found_shorthand_triggers_lookup_and_sends_embed(monkeypatch):
@@ -3963,7 +3978,11 @@ def test_command_not_found_shorthand_triggers_lookup_and_sends_embed(monkeypatch
         calls.append(query)
         return summary
 
+    async def forbidden_web_fetch(*args, **kwargs):
+        raise AssertionError("단축 입력에서는 DuckDuckGo 웹 검색을 호출하지 않는다")
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", forbidden_web_fetch)
 
     asyncio.run(
         bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?리센느"))
@@ -3976,6 +3995,9 @@ def test_command_not_found_shorthand_triggers_lookup_and_sends_embed(monkeypatch
     embed = kwargs["embed"]
     assert embed.title == "리센느"
     assert embed.description == summary.extract
+    links = _embed_fields(embed)["더 보기"]
+    assert "[구글에서 보기](" + bot_module.build_google_search_url("리센느") + ")" in links
+    assert "웹 검색 결과" not in _embed_fields(embed)
 
 
 def test_command_not_found_shorthand_stays_silent_when_not_found(monkeypatch):
@@ -3987,7 +4009,11 @@ def test_command_not_found_shorthand_stays_silent_when_not_found(monkeypatch):
         calls.append(query)
         raise bot_module.WikiError(bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True)
 
+    async def forbidden_web_fetch(*args, **kwargs):
+        raise AssertionError("단축 입력이 빗나가도 웹 검색을 호출하지 않는다")
+
     monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", forbidden_web_fetch)
 
     asyncio.run(
         bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?뭐야"))
@@ -4049,7 +4075,10 @@ def test_help_embed_lists_search_command_without_description_or_footer():
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
     assert "?검색 <검색어>" in fields
-    assert fields["?검색 <검색어>"] == "위키백과 설명 + 나무위키 링크 (?검색어 도 가능)"
+    assert (
+        fields["?검색 <검색어>"]
+        == "위키백과·웹 요약 및 나무위키·구글 링크 (?검색어 도 가능 · 위키, 사전, wiki)"
+    )
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     assert all(name.startswith("?") for name in fields)
@@ -4062,6 +4091,436 @@ def test_readme_documents_wiki_search_command_and_shorthand():
     assert "?단어" in readme
     assert "위키백과" in readme
     assert "나무위키" in readme
+    assert "구글" in readme
+    assert "DuckDuckGo" in readme
+
+
+# ---------------------------------------------------------------------------
+# 7-2) 구글 링크·웹 검색 결과 (?검색 보강)
+# ---------------------------------------------------------------------------
+def _ddg_result_html(
+    title: str,
+    href: str,
+    snippet: str = "",
+    *,
+    ad: bool = False,
+) -> str:
+    """DuckDuckGo HTML 검색 결과 페이지와 같은 구조의 결과 블록을 만든다."""
+    ad_class = " result--ad" if ad else ""
+    return (
+        f'<div class="result results_links{ad_class}">'
+        '<div class="links_main result__body">'
+        '<h2 class="result__title">'
+        f'<a rel="nofollow" class="result__a" href="{href}">{title}</a>'
+        "</h2>"
+        f'<a class="result__snippet" href="{href}">{snippet}</a>'
+        "</div></div>"
+    )
+
+
+def _ddg_html_page(count: int = 3) -> str:
+    blocks = [
+        _ddg_result_html(
+            f"결과 {i + 1}",
+            f"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2F{i + 1}&amp;rut=r{i}",
+            f"요약 {i + 1}",
+        )
+        for i in range(count)
+    ]
+    return "<html><body>" + "".join(blocks) + "</body></html>"
+
+
+def _web_results_sample() -> list:
+    return [
+        bot_module.WebSearchResult(
+            title="리센느 - 위키백과",
+            url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+            snippet="리센느는 대한민국의 걸그룹이다.",
+        ),
+        bot_module.WebSearchResult(
+            title="리센느 공식 [채널]",
+            url="https://www.youtube.com/@RESCENE",
+            snippet="@everyone 멘션과 [대괄호] 테스트 " + "가" * 200,
+        ),
+        bot_module.WebSearchResult(
+            title="세 번째 결과",
+            url="https://example.com/3",
+            snippet="세 번째 요약",
+        ),
+        bot_module.WebSearchResult(
+            title="네 번째 결과",
+            url="https://example.com/4",
+            snippet="네 번째 요약",
+        ),
+    ]
+
+
+def test_build_google_search_url_encodes_query_with_plus_and_hl_ko():
+    assert bot_module.build_google_search_url("아이유 좋은날") == (
+        "https://www.google.com/search?q="
+        "%EC%95%84%EC%9D%B4%EC%9C%A0+%EC%A2%8B%EC%9D%80%EB%82%A0&hl=ko"
+    )
+    assert bot_module.build_google_search_url("  NewJeans  ") == (
+        "https://www.google.com/search?q=NewJeans&hl=ko"
+    )
+    assert bot_module.build_google_search_url("") == (
+        "https://www.google.com/search?q=&hl=ko"
+    )
+
+
+def test_parse_duckduckgo_html_extracts_unwraps_unescapes_and_skips_ads():
+    html_text = (
+        _ddg_result_html(
+            "광고 결과",
+            "https://duckduckgo.com/y.js?ad_domain=shop.example&amp;u3=https%3A%2F%2Fshop.example",
+            "사야 해요",
+            ad=True,
+        )
+        + _ddg_result_html(
+            "<b>리센느</b> - 위키백과, 우리 모두의 백과사전",
+            "//duckduckgo.com/l/?uddg=https%3A%2F%2Fko.wikipedia.org%2Fwiki%2F%EB%A6%AC%EC%84%BC%EB%8A%90&amp;rut=abc123",
+            "리센느(RESCENE)는 대한민국의 &quot;5인조&quot; 걸그룹이다 &amp; 더 &lt;알려져&gt; 있다.",
+        )
+        + _ddg_result_html(
+            "리센느 공식 채널",
+            "https://www.youtube.com/@RESCENE",
+            "공식 유튜브 채널입니다.",
+        )
+    )
+
+    results = bot_module.parse_duckduckgo_html(html_text)
+
+    assert len(results) == 2
+    first, second = results
+    assert first.title == "리센느 - 위키백과, 우리 모두의 백과사전"
+    # uddg 파라미터의 퍼센트 인코딩이 풀려 실제 주소가 된다
+    assert first.url == "https://ko.wikipedia.org/wiki/리센느"
+    assert first.snippet == (
+        '리센느(RESCENE)는 대한민국의 "5인조" 걸그룹이다 & 더 <알려져> 있다.'
+    )
+    assert second.title == "리센느 공식 채널"
+    assert second.url == "https://www.youtube.com/@RESCENE"
+    assert second.snippet == "공식 유튜브 채널입니다."
+
+    limited = bot_module.parse_duckduckgo_html(html_text, limit=1)
+    assert [result.title for result in limited] == ["리센느 - 위키백과, 우리 모두의 백과사전"]
+    assert bot_module.parse_duckduckgo_html(html_text, limit=0) == []
+
+
+def test_parse_duckduckgo_html_handles_empty_and_broken_html():
+    assert bot_module.parse_duckduckgo_html("") == []
+    assert bot_module.parse_duckduckgo_html("   ") == []
+    assert (
+        bot_module.parse_duckduckgo_html(
+            "<html><body><div class='no-results'>검색 결과가 없습니다</div></body></html>"
+        )
+        == []
+    )
+    # 봇 차단(anomaly) 페이지 — 결과 요소가 없으니 빈 목록
+    assert (
+        bot_module.parse_duckduckgo_html(
+            '<html><body><div class="anomaly-modal__modal">'
+            "Please complete the following challenge</div></body></html>"
+        )
+        == []
+    )
+    # 닫히지 않은 태그/안전하지 않은 URL
+    assert (
+        bot_module.parse_duckduckgo_html(
+            '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com">'
+        )
+        == []
+    )
+    assert (
+        bot_module.parse_duckduckgo_html(
+            '<a class="result__a" href="javascript:alert(1)">나쁜 링크</a>'
+        )
+        == []
+    )
+
+
+def test_unwrap_duckduckgo_url_and_ad_detection():
+    assert (
+        bot_module.unwrap_duckduckgo_url(
+            "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1%26c%3D2&amp;rut=x"
+        )
+        == "https://example.com/a?b=1&c=2"
+    )
+    assert (
+        bot_module.unwrap_duckduckgo_url(
+            "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F"
+        )
+        == "https://example.org/"
+    )
+    assert (
+        bot_module.unwrap_duckduckgo_url("https://direct.example/path")
+        == "https://direct.example/path"
+    )
+    assert bot_module.unwrap_duckduckgo_url("//duckduckgo.com/l/?rut=no-uddg") == ""
+    assert bot_module.unwrap_duckduckgo_url("javascript:alert(1)") == ""
+    assert bot_module.unwrap_duckduckgo_url("") == ""
+    assert bot_module.is_duckduckgo_ad_href("https://duckduckgo.com/y.js?ad_domain=x") is True
+    assert (
+        bot_module.is_duckduckgo_ad_href(
+            "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com"
+        )
+        is False
+    )
+
+
+def test_fetch_web_search_results_uses_duckduckgo_html(monkeypatch):
+    query = "리센느 활동"
+    url = bot_module.build_duckduckgo_search_url(query)
+    assert url.startswith("https://html.duckduckgo.com/html/?q=")
+    sessions = _patch_fake_session(monkeypatch, {url: (200, _ddg_html_page(4))})
+
+    results = asyncio.run(bot_module.fetch_web_search_results(query, limit=3))
+
+    assert [result.title for result in results] == ["결과 1", "결과 2", "결과 3"]
+    assert results[0].url == "https://example.com/1"
+    assert results[0].snippet == "요약 1"
+    session = sessions[0]
+    assert session.requested_urls == [url]
+    assert session.headers == bot_module.DDG_HEADERS
+    assert session.timeout.total == 8.0
+    assert session.closed is True
+
+    # 빈 검색어·빈 페이지·차단 페이지는 조용히 빈 목록
+    assert asyncio.run(bot_module.fetch_web_search_results("  ")) == []
+    _patch_fake_session(
+        monkeypatch,
+        {
+            bot_module.build_duckduckgo_search_url("막힘"): (
+                200,
+                '<div class="anomaly-modal__modal">challenge</div>',
+            )
+        },
+    )
+    assert asyncio.run(bot_module.fetch_web_search_results("막힘")) == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        (503, "unavailable"),
+        asyncio.TimeoutError(),
+        aiohttp.ClientError("boom"),
+    ],
+)
+def test_fetch_web_search_results_returns_empty_on_failure(monkeypatch, failure):
+    url = bot_module.build_duckduckgo_search_url("리센느")
+    _patch_fake_session(monkeypatch, {url: failure})
+
+    assert asyncio.run(bot_module.fetch_web_search_results("리센느")) == []
+
+
+def test_build_wiki_embed_includes_google_search_link():
+    bot = bot_module.MusicBot()
+    summary = bot_module.WikiSummary(
+        title="리센느",
+        extract="리센느(RESCENE)는 대한민국의 5인조 걸그룹이다.",
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+        thumbnail_url=None,
+    )
+
+    embed = bot.build_wiki_embed(summary)
+
+    fields = _embed_fields(embed)
+    assert list(fields) == ["더 보기"]
+    links = fields["더 보기"]
+    assert f"[위키백과에서 보기]({summary.wikipedia_url})" in links
+    assert (
+        "[나무위키에서 보기](https://namu.wiki/w/%EB%A6%AC%EC%84%BC%EB%8A%90)" in links
+    )
+    assert (
+        f"[구글에서 보기]({bot_module.build_google_search_url('리센느')})" in links
+    )
+    assert "  ·  " in links
+    all_text = "\n".join(
+        [embed.title, embed.description, embed.footer.text or ""]
+        + [field.name for field in embed.fields]
+        + [field.value for field in embed.fields]
+    )
+    assert not _contains_emoji(all_text)
+
+
+def test_build_wiki_embed_with_web_results_field():
+    bot = bot_module.MusicBot()
+    summary = bot_module.WikiSummary(
+        title="리센느",
+        extract="리센느(RESCENE)는 대한민국의 5인조 걸그룹이다.",
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+        thumbnail_url=None,
+    )
+
+    embed = bot.build_wiki_embed(summary, _web_results_sample())
+
+    fields = _embed_fields(embed)
+    assert list(fields) == ["웹 검색 결과", "더 보기"]
+    web_value = fields["웹 검색 결과"]
+    assert (
+        "[리센느 - 위키백과](https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90)"
+        in web_value
+    )
+    # 최대 3개만 보여 준다
+    assert "[세 번째 결과](https://example.com/3)" in web_value
+    assert "example.com/4" not in web_value
+    # 대괄호는 링크 라벨을 깨뜨리지 않게 안전하게 바뀐다
+    assert "[리센느 공식 (채널)](https://www.youtube.com/@RESCENE)" in web_value
+    assert "(대괄호)" in web_value
+    # @ 멘션은 제로폭 공백으로 끊는다
+    assert "@everyone" not in web_value
+    assert "@\u200b" in web_value
+    # 긴 스니펫은 잘린다
+    assert "…" in web_value
+    assert len(web_value) <= 1024
+    all_text = "\n".join(
+        [embed.title, embed.description, embed.footer.text or ""]
+        + [field.name for field in embed.fields]
+        + [field.value for field in embed.fields]
+    )
+    assert not _contains_emoji(all_text)
+
+
+def test_handle_search_combines_wiki_and_web_results(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(93, FakeVoiceClient()))
+    summary = bot_module.WikiSummary(
+        title="리센느",
+        extract="리센느(RESCENE)는 대한민국의 5인조 걸그룹이다.",
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+        thumbnail_url=None,
+    )
+    calls = []
+
+    async def fake_wiki_fetch(query, **kwargs):
+        calls.append(("wiki", query))
+        return summary
+
+    async def fake_web_fetch(query, **kwargs):
+        calls.append(("web", query, kwargs.get("limit")))
+        return _web_results_sample()[:3]
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_wiki_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
+
+    asyncio.run(bot.handle_search(ctx, "리센느"))
+
+    assert ("wiki", "리센느") in calls
+    assert ("web", "리센느", 3) in calls
+    assert ctx.defer_calls == 1
+    assert len(ctx.sent) == 1
+    embed = ctx.sent[-1][1]["embed"]
+    fields = _embed_fields(embed)
+    assert embed.title == "리센느"
+    assert "웹 검색 결과" in fields
+    assert "더 보기" in fields
+    assert (
+        f"[구글에서 보기]({bot_module.build_google_search_url('리센느')})"
+        in fields["더 보기"]
+    )
+    assert "[세 번째 결과](https://example.com/3)" in fields["웹 검색 결과"]
+
+
+def test_handle_search_shows_web_results_when_wiki_not_found(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(94, FakeVoiceClient()))
+
+    async def fake_wiki_fetch(query, **kwargs):
+        raise bot_module.WikiError(bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True)
+
+    async def fake_web_fetch(query, **kwargs):
+        return _web_results_sample()[:3]
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_wiki_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
+
+    asyncio.run(bot.handle_search(ctx, "리센느"))
+
+    assert ctx.defer_calls == 1
+    assert len(ctx.sent) == 1
+    args, kwargs = ctx.sent[-1]
+    assert args == (None,)
+    embed = kwargs["embed"]
+    assert embed.title == "검색 결과: 리센느"
+    assert (
+        "[리센느 - 위키백과](https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90)"
+        in embed.description
+    )
+    assert "example.com/3" in embed.description
+    assert "example.com/4" not in embed.description
+    fields = _embed_fields(embed)
+    assert list(fields) == ["더 보기"]
+    links = fields["더 보기"]
+    assert (
+        "[나무위키에서 검색](https://namu.wiki/Search?q=%EB%A6%AC%EC%84%BC%EB%8A%90)"
+        in links
+    )
+    assert (
+        "[구글에서 검색](https://www.google.com/search?q=%EB%A6%AC%EC%84%BC%EB%8A%90&hl=ko)"
+        in links
+    )
+    all_text = "\n".join(
+        [embed.title, embed.description, embed.footer.text or ""]
+        + [field.name for field in embed.fields]
+        + [field.value for field in embed.fields]
+    )
+    assert "찾지 못했어요" not in all_text
+    assert not _contains_emoji(all_text)
+
+
+def test_handle_search_wiki_timeout_reports_error_even_with_web_results(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(95, FakeVoiceClient()))
+
+    async def fake_wiki_fetch(query, **kwargs):
+        raise bot_module.WikiError(
+            "위키백과 응답이 너무 늦어요. 잠시 후 다시 시도해 주세요."
+        )
+
+    async def fake_web_fetch(query, **kwargs):
+        return _web_results_sample()[:3]
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_wiki_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web_fetch)
+
+    asyncio.run(bot.handle_search(ctx, "리센느"))
+
+    assert len(ctx.sent) == 1
+    args, kwargs = ctx.sent[-1]
+    assert "embed" not in kwargs
+    assert args[0].startswith("❌")
+    assert "너무 늦어요" in args[0]
+
+
+def test_handle_search_survives_web_search_exception(monkeypatch):
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(FakeGuild(96, FakeVoiceClient()))
+    summary = bot_module.WikiSummary(
+        title="리센느",
+        extract="리센느(RESCENE)는 대한민국의 5인조 걸그룹이다.",
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+        thumbnail_url=None,
+    )
+
+    async def fake_wiki_fetch(query, **kwargs):
+        return summary
+
+    async def broken_web_fetch(query, **kwargs):
+        raise RuntimeError("web exploded")
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_wiki_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", broken_web_fetch)
+
+    asyncio.run(bot.handle_search(ctx, "리센느"))
+
+    assert len(ctx.sent) == 1
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "리센느"
+    fields = _embed_fields(embed)
+    assert "웹 검색 결과" not in fields
+    assert "더 보기" in fields
+
 
 
 # ---------------------------------------------------------------------------
