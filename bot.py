@@ -227,6 +227,30 @@ FFMPEG_BEFORE_OPTIONS = (
 FFMPEG_LOCAL_BEFORE_OPTIONS = "-nostdin"
 FFMPEG_OPTIONS = "-vn"
 
+# 직통 HTTPS 스트림(유튜브 googlevideo URL)을 ffmpeg 로 바로 읽을 때 쓰는 재연결 옵션.
+# yt-dlp 서브프로세스 파이프와 달리 URL 로 바로 연결하므로 재연결 대기 상한을 2초로 줄인다.
+DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS = (
+    "-nostdin "
+    "-reconnect 1 "
+    "-reconnect_streamed 1 "
+    "-reconnect_delay_max 2"
+)
+
+
+def build_direct_ffmpeg_before_options(
+    http_headers: Optional[Dict[str, str]] = None,
+) -> str:
+    """직통 HTTPS 스트림용 FFmpegPCMAudio before_options 를 만든다.
+
+    `-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2` 에
+    yt-dlp 가 준 http_headers(User-Agent·Cookie·Referer 등)를 -user_agent / -headers 로 붙인다.
+    """
+    header_options = format_ffmpeg_headers(http_headers)
+    if header_options:
+        return f"{DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS} {header_options}"
+    return DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS
+
+
 TEMP_AUDIO_PREFIX = "discord-music-bot-"
 
 logger = logging.getLogger("music-bot")
@@ -580,6 +604,40 @@ def next_pipe_player_client(current: Optional[str]) -> Optional[str]:
     return None
 
 
+# 마지막으로 성공한 youtube player_client (None = yt-dlp 기본 자동 선택).
+# 다음 곡부터는 이 클라이언트를 먼저 시도해 실패 클라이언트를 반복 탐색하며 낭비하는 시간을 없앤다.
+_LAST_WORKING_PLAYER_CLIENT: Optional[str] = None
+_PLAYER_CLIENT_MEMORY_LOCK = threading.Lock()
+
+
+def remember_working_player_client(client: Optional[str]) -> None:
+    """성공한 player_client 를 기억한다. None(기본 자동 선택)이 성공하면 기억을 비운다."""
+    global _LAST_WORKING_PLAYER_CLIENT
+    normalized = (client or "").strip() or None
+    with _PLAYER_CLIENT_MEMORY_LOCK:
+        _LAST_WORKING_PLAYER_CLIENT = normalized
+
+
+def get_last_working_player_client() -> Optional[str]:
+    with _PLAYER_CLIENT_MEMORY_LOCK:
+        return _LAST_WORKING_PLAYER_CLIENT
+
+
+def reset_player_client_memory() -> None:
+    """테스트용: 기억한 player_client 를 초기화한다."""
+    remember_working_player_client(None)
+
+
+def ordered_player_clients() -> Tuple[Optional[str], ...]:
+    """PIPE_PLAYER_CLIENT_SEQUENCE 에서 마지막으로 성공한 클라이언트를 맨 앞으로 올린 순서."""
+    remembered = get_last_working_player_client()
+    if not remembered:
+        return PIPE_PLAYER_CLIENT_SEQUENCE
+    return (remembered,) + tuple(
+        client for client in PIPE_PLAYER_CLIENT_SEQUENCE if client != remembered
+    )
+
+
 def detect_ytdlp_js_runtime() -> Optional[str]:
     """yt-dlp가 JavaScript 챌린지에 쓸 수 있는 JS 런타임을 찾는다 (deno 우선, 다음 node).
 
@@ -627,6 +685,112 @@ def build_ytdlp_pipe_command(
         command.extend(["--cookies", os.path.expanduser(COOKIES_FILE)])
     command.append(webpage_url)
     return command
+
+
+# 직통 스트림 빠른 경로: 매 곡 `python -m yt_dlp` 서브프로세스를 새로 띄우는 콜드 스타트를 피한다
+DIRECT_STREAM_YTDLP_FORMAT = PIPE_YTDLP_FORMAT
+
+
+@dataclass
+class DirectStreamResult:
+    """in-process yt-dlp 가 뽑아 준 직통 HTTPS 스트림 정보."""
+
+    url: str
+    http_headers: Dict[str, str] = field(default_factory=dict)
+    player_client: Optional[str] = None
+
+
+def is_http_stream_url(url: Optional[str]) -> bool:
+    """ffmpeg 로 바로 읽을 수 있는 http/https URL 인지 확인한다."""
+    text = (url or "").strip()
+    if not text:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(text)
+    except ValueError:
+        return False
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
+
+
+def build_direct_url_ytdl_options(
+    player_client: Optional[str] = None,
+) -> dict:
+    """직통 스트림 URL 추출용 in-process yt-dlp 옵션을 만든다.
+
+    파이프 명령의 `-f PIPE_YTDLP_FORMAT`·`--js-runtimes`·`--extractor-args` 와 같은 조건을
+    Python API 옵션으로 맞추고, extract_flat=False · download=False · noplaylist=True 로
+    실제 오디오 포맷의 직통 URL 과 http_headers 를 받는다.
+    """
+    options = copy.deepcopy(YTDL_OPTIONS)
+    options.update(
+        {
+            "format": DIRECT_STREAM_YTDLP_FORMAT,
+            "noplaylist": True,
+            "extract_flat": False,
+            "skip_download": True,
+        }
+    )
+    js_runtime = detect_ytdlp_js_runtime()
+    if js_runtime:
+        options["js_runtimes"] = {js_runtime: {}}
+    if COOKIES_FILE:
+        options["cookiefile"] = os.path.expanduser(COOKIES_FILE)
+    options.pop("extractor_args", None)
+    if player_client:
+        options["extractor_args"] = {
+            "youtube": {"player_client": [player_client]}
+        }
+    return options
+
+
+def direct_stream_from_info(
+    info, *, player_client: Optional[str] = None
+) -> Optional[DirectStreamResult]:
+    """yt-dlp 추출 결과에서 ffmpeg 로 바로 읽을 HTTPS 스트림 URL 과 http_headers 를 꺼낸다."""
+    if not isinstance(info, dict):
+        return None
+    entries = info.get("entries")
+    if entries is not None:
+        entries = [entry for entry in entries if entry]
+        if not entries:
+            return None
+        info = entries[0]
+    if info.get("live_status") == "is_upcoming":
+        return None
+    selected = MusicBot._select_stream_format(info)
+    if not isinstance(selected, dict):
+        return None
+    stream_url = str(selected.get("url") or "").strip()
+    if not is_http_stream_url(stream_url):
+        return None
+    headers = MusicBot._http_headers_from(info, selected)
+    return DirectStreamResult(
+        url=stream_url, http_headers=headers, player_client=player_client
+    )
+
+
+# ?재생 시작까지 단계별 소요 시간을 Termux 로그 한 줄로 남긴다.
+# [timing] track="..." search=X.XXs resolve=X.XXs prebuffer=X.XXs total=X.XXs mode=direct|pipe|download client=<name>
+def format_play_timing_log(
+    track: Optional[str],
+    *,
+    search: float = 0.0,
+    resolve: float = 0.0,
+    prebuffer: float = 0.0,
+    total: float = 0.0,
+    mode: str = "pipe",
+    client: Optional[str] = None,
+) -> str:
+    title = " ".join(str(track or "제목 없음").split()).replace('"', "'")[:60]
+    client_name = (client or "").strip() or "default"
+    return (
+        f'[timing] track="{title}" '
+        f"search={max(0.0, float(search)):.2f}s "
+        f"resolve={max(0.0, float(resolve)):.2f}s "
+        f"prebuffer={max(0.0, float(prebuffer)):.2f}s "
+        f"total={max(0.0, float(total)):.2f}s "
+        f"mode={mode} client={client_name}"
+    )
 
 
 def spawn_ytdlp_pipe_process(command: Sequence[str]) -> subprocess.Popen:
@@ -703,48 +867,26 @@ class PipeStderrDrain:
                 pass
 
 
-class PipedYTDLSource(discord.AudioSource):
-    """yt-dlp 표준출력 → ffmpeg 표준입력 파이프로 디스크 저장 없이 재생하는 소스."""
+class PrebufferedAudioSource(discord.AudioSource):
+    """PCM 프레임을 재생 전에 미리 읽어 두는 선버퍼링 공통 래퍼.
 
-    def __init__(
-        self,
-        webpage_url: str,
-        *,
-        executable: str = "ffmpeg",
-        player_client: Optional[str] = None,
-    ) -> None:
-        self.webpage_url = webpage_url
-        self.player_client = player_client
-        self.command = build_ytdlp_pipe_command(webpage_url, player_client=player_client)
-        self.process: Optional[subprocess.Popen] = None
-        self.audio: Optional[discord.FFmpegPCMAudio] = None
+    discord.py AudioPlayer 는 20ms마다 source.read() 를 부르며 벽시계 기준으로 속도를 맞춘다.
+    첫 read() 가 스트림 연결로 멈추면 그만큼 뒤처졌다가 한꺼번에 따라잡느라 곡 시작 부분이
+    배속처럼 들린다. voice_client.play() 전에 미리 PCM 을 채워 둬서 막는다.
+    """
+
+    def __init__(self, audio: Optional[discord.AudioSource] = None) -> None:
+        self.audio: Optional[discord.AudioSource] = audio
         self._closed = False
-        self._stderr = PipeStderrDrain(None)
-        self._failure_logged = False
         # 재생 전 선버퍼링으로 미리 읽어 둔 PCM 프레임 (read() 가 먼저 여기서 꺼낸다)
         self._buffer: Deque[bytes] = deque()
         self._buffer_lock = threading.Lock()
-
-        self.process = spawn_ytdlp_pipe_process(self.command)
-        self._stderr = PipeStderrDrain(getattr(self.process, "stderr", None))
-        try:
-            ffmpeg_kwargs: Dict[str, object] = {
-                "executable": executable,
-                "pipe": True,
-                "options": PIPE_FFMPEG_OPTIONS,
-            }
-            if PIPE_FFMPEG_BEFORE_OPTIONS:
-                ffmpeg_kwargs["before_options"] = PIPE_FFMPEG_BEFORE_OPTIONS
-            self.audio = discord.FFmpegPCMAudio(self.process.stdout, **ffmpeg_kwargs)
-        except Exception:
-            self.cleanup()
-            raise
 
     def prebuffer(self, frames: int = PIPE_PREBUFFER_FRAMES) -> int:
         """재생 시작 전에 PCM 프레임을 미리 읽어 버퍼에 채워 둔다.
 
         `asyncio.to_thread` 로 실행해 이벤트 루프를 막지 않으며, 채운 프레임 수를
-        돌려준다. 0이면 즉시 EOF(파이프 시작 실패)라는 뜻이다.
+        돌려준다. 0이면 즉시 EOF(스트림 시작 실패)라는 뜻이다.
         EOF 를 만나거나 `cleanup()` 이 불리면 그자리에서 멈춘다.
         """
         target = max(0, int(frames))
@@ -762,7 +904,7 @@ class PipedYTDLSource(discord.AudioSource):
             try:
                 chunk = audio.read()
             except Exception:
-                logger.debug("yt-dlp 파이프 선버퍼링 중 read 오류(무시)", exc_info=True)
+                logger.debug("선버퍼링 중 read 오류(무시)", exc_info=True)
                 break
             if not chunk:
                 break
@@ -786,6 +928,92 @@ class PipedYTDLSource(discord.AudioSource):
 
     def is_opus(self) -> bool:
         return bool(self.audio is not None and self.audio.is_opus())
+
+    def cleanup(self) -> None:
+        """오디오 소스를 정리한다. 여러 번 불려도 안전하다."""
+        with self._buffer_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._buffer.clear()
+        audio = self.audio
+        cleanup = getattr(audio, "cleanup", None)
+        if callable(cleanup):
+            try:
+                cleanup()
+            except Exception:
+                logger.debug("오디오 소스 정리 중 오류(무시)", exc_info=True)
+
+
+class DirectStreamAudioSource(PrebufferedAudioSource):
+    """유튜브 직통 HTTPS 스트림 URL 을 ffmpeg 로 바로 읽는 소스.
+
+    in-process yt-dlp 가 뽑은 URL 과 http_headers 를 FFmpegPCMAudio 에 직접 넘겨
+    `python -m yt_dlp` 서브프로세스 콜드 스타트와 임시 파일 없이 재생한다.
+    """
+
+    def __init__(
+        self,
+        stream_url: str,
+        *,
+        http_headers: Optional[Dict[str, str]] = None,
+        player_client: Optional[str] = None,
+        executable: str = "ffmpeg",
+    ) -> None:
+        self.stream_url = stream_url
+        self.http_headers = {
+            str(key): str(value)
+            for key, value in dict(http_headers or {}).items()
+            if key is not None and value is not None
+        }
+        self.player_client = player_client
+        self.executable = executable
+        self.before_options = build_direct_ffmpeg_before_options(self.http_headers)
+        super().__init__(None)
+        try:
+            self.audio = discord.FFmpegPCMAudio(
+                stream_url,
+                executable=executable,
+                before_options=self.before_options,
+                options=FFMPEG_OPTIONS,
+            )
+        except Exception:
+            self.cleanup()
+            raise
+
+
+class PipedYTDLSource(PrebufferedAudioSource):
+    """yt-dlp 표준출력 → ffmpeg 표준입력 파이프로 디스크 저장 없이 재생하는 소스."""
+
+    def __init__(
+        self,
+        webpage_url: str,
+        *,
+        executable: str = "ffmpeg",
+        player_client: Optional[str] = None,
+    ) -> None:
+        super().__init__(None)
+        self.webpage_url = webpage_url
+        self.player_client = player_client
+        self.command = build_ytdlp_pipe_command(webpage_url, player_client=player_client)
+        self.process: Optional[subprocess.Popen] = None
+        self._stderr = PipeStderrDrain(None)
+        self._failure_logged = False
+
+        self.process = spawn_ytdlp_pipe_process(self.command)
+        self._stderr = PipeStderrDrain(getattr(self.process, "stderr", None))
+        try:
+            ffmpeg_kwargs: Dict[str, object] = {
+                "executable": executable,
+                "pipe": True,
+                "options": PIPE_FFMPEG_OPTIONS,
+            }
+            if PIPE_FFMPEG_BEFORE_OPTIONS:
+                ffmpeg_kwargs["before_options"] = PIPE_FFMPEG_BEFORE_OPTIONS
+            self.audio = discord.FFmpegPCMAudio(self.process.stdout, **ffmpeg_kwargs)
+        except Exception:
+            self.cleanup()
+            raise
 
     def _poll_returncode(self) -> Optional[int]:
         proc = self.process
@@ -991,6 +1219,7 @@ def run_with_drm_fallback(
     before_retry=None,
     should_retry=None,
     fallback_clients: Optional[Sequence[str]] = None,
+    on_success=None,
 ):
     """attempt(options)를 실행하고, DRM·유튜브 클라이언트 오류면 다른 클라이언트로 재시도한다.
 
@@ -999,6 +1228,7 @@ def run_with_drm_fallback(
     fallback_clients 를 주면 그 순서대로(예: android → web_embedded → web_safari) 차례로 시도하고,
     없으면 기존처럼 android 클라이언트로 1회만 재시도한다.
     재시도 전에 before_retry가 있으면 호출해 이전 시도의 임시 파일을 정리할 수 있다.
+    on_success(client) 가 있으면 성공한 클라이언트(None = 기본 자동 선택)를 알려 준다.
     """
     base = copy.deepcopy(YTDL_OPTIONS if base_options is None else base_options)
     predicate = should_retry or is_drm_download_error
@@ -1008,9 +1238,13 @@ def run_with_drm_fallback(
         else DEFAULT_DRM_FALLBACK_PLAYER_CLIENTS
     )
     try:
-        return attempt(base)
+        result = attempt(base)
     except yt_dlp.utils.DownloadError as exc:
         last_error: yt_dlp.utils.DownloadError = exc
+    else:
+        if on_success is not None:
+            on_success(None)
+        return result
 
     for client in clients:
         if not predicate(last_error):
@@ -1028,9 +1262,13 @@ def run_with_drm_fallback(
         if before_retry is not None:
             before_retry()
         try:
-            return attempt(build_drm_fallback_ytdl_options(base, player_client=client))
+            result = attempt(build_drm_fallback_ytdl_options(base, player_client=client))
         except yt_dlp.utils.DownloadError as exc:
             last_error = exc
+        else:
+            if on_success is not None:
+                on_success(client)
+            return result
     raise last_error
 
 
@@ -4557,6 +4795,10 @@ class Track:
     retried_download: bool = False
     # 파이프 재생에 쓴 youtube player_client (None = yt-dlp 기본, "android" = 1회 폴백 시도)
     pipe_player_client: Optional[str] = None
+    # 직통 URL 을 뽑아 준 youtube player_client (타이밍 로그·기억용)
+    stream_player_client: Optional[str] = None
+    # 직통 스트림 재생을 이미 시도해 실패했는지 (True 면 파이프 경로로 바로 간다)
+    direct_attempted: bool = False
     # 검색 결과처럼 extract_flat으로 받은 트랙: 스트림 URL을 미리 풀지 않고
     # 파이프 yt-dlp가 재생하면서 포맷을 한 번만 해석한다.
     deferred_to_pipe: bool = False
@@ -6306,12 +6548,63 @@ class MusicBot(commands.Bot):
             await super().close()
 
     # ----- 유튜브 검색/추출 -----
-    def _extract_info_sync(self, target: str, options: Optional[dict] = None):
+    def _extract_info_sync(
+        self, target: str, options: Optional[dict] = None, *, remember_client: bool = False
+    ):
         def attempt(options: dict):
             with yt_dlp.YoutubeDL(options) as ydl:
                 return ydl.extract_info(target, download=False)
 
-        return run_with_drm_fallback(attempt, options)
+        return run_with_drm_fallback(
+            attempt,
+            options,
+            on_success=remember_working_player_client if remember_client else None,
+        )
+
+    def _extract_direct_stream_sync(
+        self, webpage_url: str
+    ) -> Optional[DirectStreamResult]:
+        """in-process yt_dlp.YoutubeDL 로 직통 HTTPS 스트림 URL 을 뽑는다.
+
+        매 곡 `python -m yt_dlp` 서브프로세스를 새로 띄우는 콜드 스타트가 없다.
+        기억해 둔 player_client(ordered_player_clients)부터 시도하고, 클라이언트 오류면
+        다음 클라이언트로 넘어간다. 성공한 클라이언트는 기억해 다음 곡에 먼저 쓴다.
+        """
+        last_error: Optional[Exception] = None
+        for client in ordered_player_clients():
+            options = build_direct_url_ytdl_options(player_client=client)
+            try:
+                with yt_dlp.YoutubeDL(options) as ydl:
+                    info = ydl.extract_info(webpage_url, download=False)
+            except yt_dlp.utils.DownloadError as exc:
+                last_error = exc
+                logger.warning(
+                    "직통 스트림 추출 실패(%s 클라이언트): %s", client or "default", exc
+                )
+                if not is_youtube_client_fallback_error(exc):
+                    return None
+                continue
+            except Exception as exc:
+                logger.debug(
+                    "직통 스트림 추출 중 예외(%s): %s",
+                    client or "default",
+                    exc,
+                    exc_info=True,
+                )
+                return None
+            result = direct_stream_from_info(info, player_client=client)
+            if result is None:
+                logger.warning(
+                    "직통 스트림 URL 없음(%s 클라이언트) — 파이프로 폴백: %s",
+                    client or "default",
+                    webpage_url,
+                )
+                return None
+            remember_working_player_client(client)
+            return result
+        if last_error is not None:
+            logger.warning("직통 스트림 추출 실패 — 파이프로 폴백: %s", last_error)
+        return None
 
     async def extract_tracks(self, query: str, requester: discord.abc.User) -> List[Track]:
         query = (query or "").strip()
@@ -6344,7 +6637,10 @@ class MusicBot(commands.Bot):
         async with self._extract_semaphore:
             try:
                 info = await asyncio.to_thread(
-                    self._extract_info_sync, target, extract_options
+                    self._extract_info_sync,
+                    target,
+                    extract_options,
+                    remember_client=looks_like_url and not playlist_query,
                 )
             except yt_dlp.utils.DownloadError as exc:
                 raise MusicError(self._friendly_ytdlp_error(exc)) from exc
@@ -6538,7 +6834,9 @@ class MusicBot(commands.Bot):
 
         async with self._extract_semaphore:
             try:
-                info = await asyncio.to_thread(self._extract_info_sync, track.webpage_url)
+                info = await asyncio.to_thread(
+                    self._extract_info_sync, track.webpage_url, remember_client=True
+                )
             except yt_dlp.utils.DownloadError as exc:
                 raise MusicError(self._friendly_ytdlp_error(exc)) from exc
             except Exception as exc:
@@ -6644,6 +6942,7 @@ class MusicBot(commands.Bot):
                 before_retry=clear_tmp_files,
                 should_retry=is_youtube_client_fallback_error,
                 fallback_clients=PIPE_FALLBACK_PLAYER_CLIENTS,
+                on_success=remember_working_player_client,
             )
             if path:
                 return path
@@ -7207,6 +7506,41 @@ class MusicBot(commands.Bot):
             current = getattr(current, "original", None)
         return None
 
+    @staticmethod
+    def _source_is_direct_stream(source: Optional[discord.AudioSource]) -> bool:
+        """PCMVolumeTransformer 로 감싼 소스 체인에 DirectStreamAudioSource 가 있는지 확인한다."""
+        seen: Set[int] = set()
+        current = source
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if isinstance(current, DirectStreamAudioSource):
+                return True
+            current = getattr(current, "original", None)
+        return False
+
+    def _handle_prebuffer_cancelled(
+        self,
+        state: GuildState,
+        track: Track,
+        source: discord.AudioSource,
+        vc: discord.VoiceClient,
+        token_before: int,
+    ) -> str:
+        """선버퍼링 중 스킵·정지·나가기·연결 끊김을 정리하고 'return' 또는 'continue' 를 돌려준다."""
+        source.cleanup()
+        self._cleanup_track(track)
+        state.current = None
+        state.current_source = None
+        state.current_started_at = None
+        state.skip_requested = False
+        logger.info(
+            "선버퍼링 중 재생이 취소돼 play() 를 부르지 않아요: %s",
+            track.title,
+        )
+        if not vc.is_connected() or state.token != token_before:
+            return "return"
+        return "continue"
+
     def is_abnormal_stream_end(
         self,
         state: GuildState,
@@ -7319,6 +7653,8 @@ class MusicBot(commands.Bot):
         *,
         finished_token: Optional[int] = None,
         error: Optional[Exception] = None,
+        search_seconds: Optional[float] = None,
+        play_started_at: Optional[float] = None,
     ) -> None:
         """다음 곡을 꺼내 재생한다. (재생 종료 콜백 포함)"""
         async with state.lock:
@@ -7344,8 +7680,10 @@ class MusicBot(commands.Bot):
 
             if finished is not None:
                 # 이전 곡의 파이프(yt-dlp·ffmpeg) 프로세스를 정리한다.
-                # 정리하기 전에 yt-dlp 가 스스로 비정상 종료(403·'봇 확인' 등)했는지 확인해 둔다.
+                # 정리하기 전에 yt-dlp 가 스스로 비정상 종료(403·'봇 확인' 등)했는지와
+                # 직통 스트림 소스였는지 확인해 둔다.
                 pipe_failure = self._snapshot_pipe_failure(state.current_source)
+                was_direct_source = self._source_is_direct_stream(state.current_source)
                 self._cleanup_source(state.current_source)
                 state.current_source = None
                 failed = self.is_abnormal_stream_end(state, finished, error, skip_requested)
@@ -7360,15 +7698,24 @@ class MusicBot(commands.Bot):
                         )
                         logger.warning(
                             "스트리밍이 비정상 종료됨(error=None, 재생 %.1f초, 길이 %s) "
-                            "— 로컬 폴백 시도: %s",
+                            "— 폴백 시도: %s",
                             elapsed,
                             finished.duration,
                             finished.title,
                         )
-                    await self._recover_from_pipe_failure(
-                        state, finished, pipe_failure
-                    )
-                    self._cleanup_track(finished)
+                    if was_direct_source and not finished.direct_attempted:
+                        # 직통 스트림이 중간에 끊겼으면 먼저 기존 yt-dlp 파이프로 1회 재시도한다
+                        finished.direct_attempted = True
+                        state.queue.appendleft(finished)
+                        logger.warning(
+                            "직통 스트림 재생이 비정상 종료됨 — yt-dlp 파이프로 1회 재시도: %s",
+                            finished.title,
+                        )
+                    else:
+                        await self._recover_from_pipe_failure(
+                            state, finished, pipe_failure
+                        )
+                        self._cleanup_track(finished)
                 elif skip_requested:
                     self._cleanup_track(finished)
                 elif state.repeat == RepeatMode.ONE:
@@ -7379,10 +7726,20 @@ class MusicBot(commands.Bot):
                     self._cleanup_track(finished)
             state.current_started_at = None
 
+            advance_started_at = (
+                play_started_at if play_started_at is not None else time.monotonic()
+            )
+            base_search_seconds = max(0.0, float(search_seconds or 0.0))
+
             while state.queue:
                 track = state.queue.popleft()
+                resolve_seconds = 0.0
+                prebuffer_seconds = 0.0
+                mode = "download"
+                client_name: Optional[str] = None
                 if track.needs_stream_resolution:
                     # 플레이리스트에서 지연 추출한 곡: 재생 직전에 스트림 URL을 채운다
+                    resolve_started = time.monotonic()
                     try:
                         await self.resolve_track_stream(track)
                     except MusicError as exc:
@@ -7404,8 +7761,13 @@ class MusicBot(commands.Bot):
                             f"⚠️ **{safe_title(track.title, 50)}** 을(를) 재생하지 못했어요: {exc}",
                         )
                         continue
+                    finally:
+                        resolve_seconds += time.monotonic() - resolve_started
                 try:
+                    raw_source: Optional[discord.AudioSource] = None
                     if track.local_path:
+                        mode = "download"
+                        client_name = get_last_working_player_client()
                         raw_source = discord.FFmpegPCMAudio(
                             track.local_path,
                             before_options=build_ffmpeg_before_options(
@@ -7413,62 +7775,149 @@ class MusicBot(commands.Bot):
                             ),
                             options=FFMPEG_OPTIONS,
                         )
-                    elif track.webpage_url:
-                        # 임시 파일 없이 yt-dlp → ffmpeg 파이프로 실시간 스트리밍한다
-                        raw_source = PipedYTDLSource(
-                            track.webpage_url,
-                            player_client=track.pipe_player_client,
-                        )
-                        # play() 전에 0.6초(30프레임)를 미리 채워 둔다.
-                        # (첫 read() 가 yt-dlp 연결로 멈추면 AudioPlayer 가 뒤처졌다가
-                        #  곡 초반을 배속으로 따라잡는 현상이 생긴다)
-                        token_before_prebuffer = state.token
-                        buffered = await asyncio.to_thread(raw_source.prebuffer)
-                        if (
-                            state.skip_requested
-                            or state.token != token_before_prebuffer
-                            or raw_source._closed
-                            or not vc.is_connected()
-                        ):
-                            # 선버퍼링 중 스킵·정지·나가기·연결 끊김 → play() 없이 정리
-                            raw_source.cleanup()
-                            self._cleanup_track(track)
-                            state.current = None
-                            state.current_source = None
-                            state.current_started_at = None
-                            state.skip_requested = False
-                            logger.info(
-                                "선버퍼링 중 재생이 취소돼 play() 를 부르지 않아요: %s",
-                                track.title,
-                            )
-                            if (
-                                not vc.is_connected()
-                                or state.token != token_before_prebuffer
-                            ):
-                                return
-                            continue
-                        if buffered <= 0:
-                            # 즉시 EOF → 파이프 시작 실패. 가짜 재생 없이 바로 복구한다
-                            pipe_failure = raw_source.failure_snapshot()
-                            raw_source.cleanup()
-                            logger.warning(
-                                "yt-dlp 파이프 시작 실패(선버퍼 0프레임, code=%s, "
-                                "player_client=%s): %s",
-                                pipe_failure.get("returncode") if pipe_failure else None,
-                                track.pipe_player_client or "default",
-                                track.title,
-                            )
-                            await self._recover_from_pipe_failure(
-                                state, track, pipe_failure
-                            )
-                            self._cleanup_track(track)
-                            continue
                     else:
-                        raw_source = discord.FFmpegPCMAudio(
-                            track.stream_url,
-                            before_options=build_ffmpeg_before_options(track.http_headers),
-                            options=FFMPEG_OPTIONS,
+                        stream_url = (track.stream_url or "").strip()
+                        direct_headers = dict(track.http_headers or {})
+                        direct_client = (
+                            track.stream_player_client or get_last_working_player_client()
                         )
+                        # ── 1) 직통 URL → ffmpeg 빠른 경로 (yt-dlp 서브프로세스 콜드 스타트 없음) ──
+                        if (
+                            not track.direct_attempted
+                            and not is_http_stream_url(stream_url)
+                            and track.webpage_url
+                        ):
+                            # 검색·플레이리스트 지연 트랙: 이미 읽어 둔 in-process yt_dlp 로 직통 URL 을 뽑는다
+                            resolve_started = time.monotonic()
+                            try:
+                                async with self._extract_semaphore:
+                                    direct_result = await asyncio.to_thread(
+                                        self._extract_direct_stream_sync,
+                                        track.webpage_url,
+                                    )
+                            except Exception:
+                                logger.debug(
+                                    "직통 스트림 추출 준비 중 예외(무시)", exc_info=True
+                                )
+                                direct_result = None
+                            resolve_seconds += time.monotonic() - resolve_started
+                            if direct_result is not None:
+                                stream_url = direct_result.url
+                                direct_headers = direct_result.http_headers
+                                direct_client = direct_result.player_client
+                                track.stream_url = stream_url
+                                track.http_headers = direct_headers
+                                track.stream_player_client = direct_client
+                        if not track.direct_attempted and is_http_stream_url(stream_url):
+                            direct_source: Optional[DirectStreamAudioSource] = None
+                            try:
+                                direct_source = DirectStreamAudioSource(
+                                    stream_url,
+                                    http_headers=direct_headers,
+                                    player_client=direct_client,
+                                )
+                            except Exception:
+                                logger.debug(
+                                    "직통 스트림 소스 생성 실패 — 파이프로 폴백",
+                                    exc_info=True,
+                                )
+                                direct_source = None
+                            if direct_source is not None:
+                                # play() 전에 0.6초(30프레임)를 미리 채워 둔다.
+                                # (첫 read() 가 스트림 연결로 멈추면 AudioPlayer 가 뒤처졌다가
+                                #  곡 초반을 배속으로 따라잡는 현상이 생긴다)
+                                token_before_prebuffer = state.token
+                                prebuffer_started = time.monotonic()
+                                buffered = await asyncio.to_thread(direct_source.prebuffer)
+                                prebuffer_seconds += time.monotonic() - prebuffer_started
+                                if (
+                                    state.skip_requested
+                                    or state.token != token_before_prebuffer
+                                    or direct_source._closed
+                                    or not vc.is_connected()
+                                ):
+                                    action = self._handle_prebuffer_cancelled(
+                                        state, track, direct_source, vc, token_before_prebuffer
+                                    )
+                                    if action == "return":
+                                        return
+                                    continue
+                                if buffered > 0:
+                                    raw_source = direct_source
+                                    mode = "direct"
+                                    client_name = direct_client
+                                    remember_working_player_client(direct_client)
+                                else:
+                                    direct_source.cleanup()
+                                    track.direct_attempted = True
+                                    logger.warning(
+                                        "직통 스트림 시작 실패(선버퍼 0프레임) — "
+                                        "yt-dlp 파이프로 폴백: %s",
+                                        track.title,
+                                    )
+                        # ── 2) 기존 yt-dlp → ffmpeg 파이프 실시간 스트리밍 폴백 ──
+                        if raw_source is None and track.webpage_url:
+                            used_client = track.pipe_player_client
+                            if used_client is None:
+                                used_client = ordered_player_clients()[0]
+                            track.pipe_player_client = used_client
+                            raw_source = PipedYTDLSource(
+                                track.webpage_url,
+                                player_client=used_client,
+                            )
+                            token_before_prebuffer = state.token
+                            prebuffer_started = time.monotonic()
+                            buffered = await asyncio.to_thread(raw_source.prebuffer)
+                            prebuffer_seconds += time.monotonic() - prebuffer_started
+                            if (
+                                state.skip_requested
+                                or state.token != token_before_prebuffer
+                                or raw_source._closed
+                                or not vc.is_connected()
+                            ):
+                                action = self._handle_prebuffer_cancelled(
+                                    state, track, raw_source, vc, token_before_prebuffer
+                                )
+                                if action == "return":
+                                    return
+                                continue
+                            if buffered <= 0:
+                                # 즉시 EOF → 파이프 시작 실패. 가짜 재생 없이 바로 복구한다
+                                pipe_failure = raw_source.failure_snapshot()
+                                raw_source.cleanup()
+                                logger.warning(
+                                    "yt-dlp 파이프 시작 실패(선버퍼 0프레임, code=%s, "
+                                    "player_client=%s): %s",
+                                    pipe_failure.get("returncode") if pipe_failure else None,
+                                    used_client or "default",
+                                    track.title,
+                                )
+                                await self._recover_from_pipe_failure(
+                                    state, track, pipe_failure
+                                )
+                                self._cleanup_track(track)
+                                continue
+                            mode = "pipe"
+                            client_name = used_client
+                            remember_working_player_client(used_client)
+                        if raw_source is None:
+                            if not track.direct_attempted and track.stream_url:
+                                # URL 이 http/https 가 아니어도 기존처럼 FFmpeg 에 직접 넘겨 본다
+                                raw_source = discord.FFmpegPCMAudio(
+                                    track.stream_url,
+                                    before_options=build_ffmpeg_before_options(
+                                        track.http_headers
+                                    ),
+                                    options=FFMPEG_OPTIONS,
+                                )
+                                mode = "direct"
+                                client_name = get_last_working_player_client()
+                            else:
+                                logger.warning(
+                                    "재생할 스트림 URL 이 없어 건너봀: %s", track.title
+                                )
+                                self._cleanup_track(track)
+                                continue
                     # PCMVolumeTransformer로 감싸 재생 중에도 볼륨을 바로 바꿀 수 있게 한다
                     source = discord.PCMVolumeTransformer(raw_source, volume=state.volume)
                     state.token += 1
@@ -7480,6 +7929,19 @@ class MusicBot(commands.Bot):
                         after=lambda e, gid=guild.id, tkn=token: self._after_callback(gid, tkn, e),
                     )
                     state.current_started_at = time.monotonic()
+                    # 단계별 소요 시간을 Termux 로그 한 줄로 남긴다 (다음 ?재생 때 병목 진단용)
+                    logger.info(
+                        "%s",
+                        format_play_timing_log(
+                            track.title,
+                            search=base_search_seconds,
+                            resolve=resolve_seconds,
+                            prebuffer=prebuffer_seconds,
+                            total=time.monotonic() - advance_started_at,
+                            mode=mode,
+                            client=client_name,
+                        ),
+                    )
                 except discord.opus.OpusNotLoaded:
                     logger.exception("libopus 미로드로 재생 실패")
                     self._cleanup_source(state.current_source)
@@ -7530,6 +7992,7 @@ class MusicBot(commands.Bot):
         # 429 대기·네트워크 지연으로 3초를 넘겨 인터랙션이 만료(10062)돼도 크래시하지 않는다.
         await safe_defer(ctx)
 
+        play_started_at = time.monotonic()
         vc = await self.ensure_voice(ctx)
         if vc is None:
             return
@@ -7539,6 +8002,7 @@ class MusicBot(commands.Bot):
         except MusicError as exc:
             await safe_send(ctx, f"❌ {exc}")
             return
+        search_seconds = time.monotonic() - play_started_at
 
         state = self.get_state(guild.id)
         state.text_channel = ctx.channel
@@ -7572,7 +8036,12 @@ class MusicBot(commands.Bot):
         else:
             await safe_send(ctx, f"➕ 대기열에 {len(tracks)}곡을 추가했어요.")
 
-        await self.advance(guild, state)
+        await self.advance(
+            guild,
+            state,
+            search_seconds=search_seconds,
+            play_started_at=play_started_at,
+        )
 
     async def handle_skip(self, ctx: commands.Context) -> None:
         guild = ctx.guild

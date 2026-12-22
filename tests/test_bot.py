@@ -238,6 +238,14 @@ def fake_ytdlp_pipe_process(monkeypatch):
     return processes
 
 
+@pytest.fixture(autouse=True)
+def reset_player_client_memory():
+    """기억해 둔 player_client 모듈 상태가 테스트 사이에 새지 않도록 초기화한다."""
+    bot_module.reset_player_client_memory()
+    yield
+    bot_module.reset_player_client_memory()
+
+
 class FakeInteractionResponse:
     def __init__(self) -> None:
         self.edited = []
@@ -317,6 +325,18 @@ def make_track(**overrides) -> bot_module.Track:
     )
     data.update(overrides)
     return bot_module.Track(**data)
+
+
+def make_pipe_track(**overrides) -> bot_module.Track:
+    """직통 스트림 빠른 경로를 건너뛰고 기존 yt-dlp 파이프 경로를 타게 만드는 트랙."""
+    data = dict(
+        stream_url="",
+        http_headers={},
+        direct_attempted=True,
+        deferred_to_pipe=True,
+    )
+    data.update(overrides)
+    return make_track(**data)
 
 
 def make_temp_audio(prefix_dir: Path | None = None, name: str = "audio.webm") -> Path:
@@ -600,27 +620,42 @@ def test_extract_tracks_direct_url_keeps_full_format_extraction(monkeypatch):
     assert len(calls) == 1
 
 
-def test_advance_search_track_plays_through_pipe_without_second_extraction(
+def test_advance_search_track_resolves_direct_stream_in_process_and_skips_pipe_subprocess(
     monkeypatch, fake_ytdlp_pipe_process
 ):
     monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
     calls = []
 
     def behavior(params, call_no, target, download):
-        assert target == "ytsearch1:아이유 좋은날"
-        assert params["extract_flat"] == "in_playlist"
+        if call_no == 1:
+            # ?재생 검색: extract_flat 으로 제목·주소만 가볍게 가져온다
+            assert target == "ytsearch1:아이유 좋은날"
+            assert params["extract_flat"] == "in_playlist"
+            return {
+                "_type": "playlist",
+                "entries": [
+                    {
+                        "_type": "url",
+                        "id": "V6WWJNpIJN4",
+                        "url": "https://www.youtube.com/watch?v=V6WWJNpIJN4",
+                        "title": "좋은 날",
+                        "duration": 236,
+                        "uploader": "웅키",
+                    }
+                ],
+            }
+        # 재생 직전: in-process yt-dlp 로 직통 HTTPS 스트림 URL 만 뽑는다
+        assert target == "https://www.youtube.com/watch?v=V6WWJNpIJN4"
+        assert download is False
+        assert params["extract_flat"] is False
+        assert params["noplaylist"] is True
+        assert params["format"] == bot_module.PIPE_YTDLP_FORMAT
         return {
-            "_type": "playlist",
-            "entries": [
-                {
-                    "_type": "url",
-                    "id": "V6WWJNpIJN4",
-                    "url": "https://www.youtube.com/watch?v=V6WWJNpIJN4",
-                    "title": "좋은 날",
-                    "duration": 236,
-                    "uploader": "웅키",
-                }
-            ],
+            "title": "좋은 날",
+            "webpage_url": "https://www.youtube.com/watch?v=V6WWJNpIJN4",
+            "duration": 236,
+            "url": "https://rr1.googlevideo.com/videoplayback?itag=251",
+            "http_headers": {"User-Agent": "DIRECT-UA", "Cookie": "COOKIE=1"},
         }
 
     monkeypatch.setattr(
@@ -642,15 +677,22 @@ def test_advance_search_track_plays_through_pipe_without_second_extraction(
 
     asyncio.run(scenario())
 
-    # extract_tracks 의 flat 검색 1번만 부르고, advance 는 스트림을 다시 풀지 않는다
-    assert len(calls) == 1
-    assert len(fake_ytdlp_pipe_process) == 1
-    proc = fake_ytdlp_pipe_process[0]
-    assert proc.command[-1] == "https://www.youtube.com/watch?v=V6WWJNpIJN4"
+    # extract_flat 검색 1번 + 재생 직전 in-process 직통 URL 추출 1번, yt-dlp 서브프로세스는 0번
+    assert len(calls) == 2
+    assert fake_ytdlp_pipe_process == []
     assert len(vc.played) == 1
     played = vc.played[0]["source"]
-    assert isinstance(played.original, bot_module.PipedYTDLSource)
-    assert played.original.webpage_url == "https://www.youtube.com/watch?v=V6WWJNpIJN4"
+    original = played.original
+    assert isinstance(original, bot_module.DirectStreamAudioSource)
+    assert original.stream_url == "https://rr1.googlevideo.com/videoplayback?itag=251"
+    assert original.player_client is None
+    assert isinstance(original.audio, FakeFFmpegPCMAudio)
+    assert original.audio.pipe is False
+    assert original.audio.source == original.stream_url
+    assert original.audio.before_options == bot_module.build_direct_ffmpeg_before_options(
+        {"User-Agent": "DIRECT-UA", "Cookie": "COOKIE=1"}
+    )
+    assert original.audio.options == bot_module.FFMPEG_OPTIONS
 
 
 def test_looks_like_playlist_url_detects_list_and_playlist_paths():
@@ -1023,13 +1065,17 @@ def test_advance_resolves_flat_track_stream_right_before_playback(
     assert len(vc.played) == 1
     played = vc.played[0]["source"]
     assert isinstance(played, discord.PCMVolumeTransformer)
-    assert isinstance(played.original, bot_module.PipedYTDLSource)
-    assert played.original.webpage_url == flat_track.webpage_url
+    # 해석한 직통 URL 을 yt-dlp 서브프로세스 없이 ffmpeg 로 바로 재생한다
+    assert fake_ytdlp_pipe_process == []
+    assert isinstance(played.original, bot_module.DirectStreamAudioSource)
+    assert played.original.stream_url == flat_track.stream_url
     assert isinstance(played.original.audio, FakeFFmpegPCMAudio)
-    assert played.original.audio.pipe is True
-    assert played.original.audio.source is fake_ytdlp_pipe_process[0].stdout
-    assert played.original.audio.before_options == bot_module.PIPE_FFMPEG_BEFORE_OPTIONS
-    assert played.original.audio.options == bot_module.PIPE_FFMPEG_OPTIONS
+    assert played.original.audio.pipe is False
+    assert played.original.audio.source == flat_track.stream_url
+    assert played.original.audio.before_options == bot_module.build_direct_ffmpeg_before_options(
+        flat_track.http_headers
+    )
+    assert played.original.audio.options == bot_module.FFMPEG_OPTIONS
 
 
 def test_advance_skips_unavailable_flat_track_and_plays_next(monkeypatch):
@@ -1082,9 +1128,9 @@ def test_advance_skips_unavailable_flat_track_and_plays_next(monkeypatch):
         assert state.current is good
         assert len(vc.played) == 1
         played_source = vc.played[0]["source"]
-        assert isinstance(played_source.original, bot_module.PipedYTDLSource)
-        assert played_source.original.webpage_url == good.webpage_url
-        assert played_source.original.audio.pipe is True
+        assert isinstance(played_source.original, bot_module.DirectStreamAudioSource)
+        assert played_source.original.stream_url == good.stream_url
+        assert played_source.original.audio.pipe is False
         assert any("건너뛰었어요" in str(m.get("content")) for m in channel.sent)
         assert any("비공개 곡" in str(m.get("content")) for m in channel.sent)
         bot.cancel_pending_player_update(state)
@@ -1167,13 +1213,14 @@ def test_advance_retries_with_local_fallback_on_stream_failure(
         assert len(vc.played) == 2
         next_source = vc.played[1]["source"]
         assert isinstance(next_source, discord.PCMVolumeTransformer)
-        assert isinstance(next_source.original, bot_module.PipedYTDLSource)
-        assert next_source.original.webpage_url == next_track.webpage_url
+        assert isinstance(next_source.original, bot_module.DirectStreamAudioSource)
+        assert next_source.original.stream_url == next_track.stream_url
         assert isinstance(next_source.original.audio, FakeFFmpegPCMAudio)
-        assert next_source.original.audio.pipe is True
-        assert next_source.original.audio.before_options == bot_module.PIPE_FFMPEG_BEFORE_OPTIONS
-        assert next_source.original.audio.options == bot_module.PIPE_FFMPEG_OPTIONS
-        assert next_source.original.audio.source is fake_ytdlp_pipe_process[-1].stdout
+        assert next_source.original.audio.pipe is False
+        assert next_source.original.audio.before_options == bot_module.build_direct_ffmpeg_before_options(
+            next_track.http_headers
+        )
+        assert next_source.original.audio.options == bot_module.FFMPEG_OPTIONS
 
     asyncio.run(scenario())
 
@@ -1250,8 +1297,8 @@ def test_advance_moves_on_when_fallback_download_fails(tmp_path, monkeypatch):
     assert state.current is next_track
     assert len(vc.played) == 1
     played_original = vc.played[0]["source"].original
-    assert isinstance(played_original, bot_module.PipedYTDLSource)
-    assert played_original.webpage_url == next_track.webpage_url
+    assert isinstance(played_original, bot_module.DirectStreamAudioSource)
+    assert played_original.stream_url == next_track.stream_url
     assert state.queue == bot_module.deque()
     assert bot._temp_files == set()
 
@@ -1760,10 +1807,11 @@ def test_advance_wraps_source_in_volume_transformer_and_keeps_volume_for_next_tr
         await bot.advance(guild, state)
         assert state.current is first
         assert isinstance(vc.source, discord.PCMVolumeTransformer)
-        assert isinstance(vc.source.original, bot_module.PipedYTDLSource)
-        assert vc.source.original.webpage_url == first.webpage_url
+        assert isinstance(vc.source.original, bot_module.DirectStreamAudioSource)
+        assert vc.source.original.stream_url == first.stream_url
         assert isinstance(vc.source.original.audio, FakeFFmpegPCMAudio)
-        assert vc.source.original.audio.pipe is True
+        assert vc.source.original.audio.pipe is False
+        assert vc.source.original.audio.options == bot_module.FFMPEG_OPTIONS
         assert vc.source.volume == pytest.approx(0.4)
 
         # 다음 곡으로 넘어가도 저장된 볼륨이 그대로 유지된다
@@ -1776,8 +1824,8 @@ def test_advance_wraps_source_in_volume_transformer_and_keeps_volume_for_next_tr
         assert len(vc.played) == 2
         next_source = vc.played[1]["source"]
         assert isinstance(next_source, discord.PCMVolumeTransformer)
-        assert isinstance(next_source.original, bot_module.PipedYTDLSource)
-        assert next_source.original.webpage_url == second.webpage_url
+        assert isinstance(next_source.original, bot_module.DirectStreamAudioSource)
+        assert next_source.original.stream_url == second.stream_url
         assert next_source.volume == pytest.approx(0.4)
         assert vc.source.volume == pytest.approx(0.4)
 
@@ -2297,7 +2345,7 @@ def test_advance_does_not_fallback_for_short_video_normal_end(monkeypatch):
     assert calls == []
     assert state.current is next_track
     assert len(vc.played) == 1
-    assert vc.played[0]["source"].original.webpage_url == next_track.webpage_url
+    assert vc.played[0]["source"].original.stream_url == next_track.stream_url
 
 
 def test_advance_does_not_fallback_when_skip_requested_early(monkeypatch):
@@ -2731,7 +2779,7 @@ def test_advance_retries_pipe_through_android_web_embedded_web_safari_silently_t
     state = bot.get_state(70)
     channel = FakeChannel()
     state.text_channel = channel
-    track = make_track(title="403 곡", duration=213.0)
+    track = make_pipe_track(title="403 곡", duration=213.0)
     state.queue.append(track)
     download_calls = []
     monkeypatch.setattr(
@@ -2882,7 +2930,7 @@ def test_advance_plays_stream_track_through_ytdlp_pipe_without_temp_file(
     state = bot.get_state(66)
     channel = FakeChannel()
     state.text_channel = channel
-    track = make_track(title="파이프 곡")
+    track = make_pipe_track(title="파이프 곡")
     state.queue.append(track)
     download_calls = []
     monkeypatch.setattr(
@@ -2949,7 +2997,7 @@ def test_advance_finishes_prebuffer_before_calling_voice_client_play(
     vc = RecordingVoiceClient()
     guild = FakeGuild(71, vc)
     state = bot.get_state(71)
-    state.queue.append(make_track(title="선버퍼 곡"))
+    state.queue.append(make_pipe_track(title="선버퍼 곡"))
     monkeypatch.setattr(bot, "_download_track_sync", lambda t: None)
 
     async def scenario():
@@ -3006,7 +3054,7 @@ def test_advance_prebuffer_zero_frame_eof_logs_failure_and_retries_next_client_w
     state = bot.get_state(72)
     channel = FakeChannel()
     state.text_channel = channel
-    track = make_track(title="선버퍼 실패 곡", duration=213.0)
+    track = make_pipe_track(title="선버퍼 실패 곡", duration=213.0)
     state.queue.append(track)
     monkeypatch.setattr(bot, "_download_track_sync", lambda t: None)
 
@@ -3077,7 +3125,7 @@ def test_advance_prebuffer_zero_frame_eof_falls_back_to_local_download_when_no_n
     channel = FakeChannel()
     state.text_channel = channel
     # 마지막 클라이언트(web_safari)라서 다음 클라이언트가 없어 바로 로컬 폴백으로 간다
-    track = make_track(
+    track = make_pipe_track(
         title="마지막 클라이언트 실패 곡", duration=213.0, pipe_player_client="web_safari"
     )
     state.queue.append(track)
@@ -3124,7 +3172,7 @@ def test_advance_does_not_call_play_when_playback_cancelled_during_prebuffer(
     vc = FakeVoiceClient()
     guild = FakeGuild(73, vc)
     state = bot.get_state(73)
-    state.queue.append(make_track(title="선버퍼 중 취소될 곡"))
+    state.queue.append(make_pipe_track(title="선버퍼 중 취소될 곡"))
     monkeypatch.setattr(bot, "_download_track_sync", lambda t: None)
 
     def fake_prebuffer(self, frames=bot_module.PIPE_PREBUFFER_FRAMES):
@@ -3167,7 +3215,7 @@ def test_advance_falls_back_to_temp_download_once_when_pipe_stream_ends_early(
     state = bot.get_state(67)
     channel = FakeChannel()
     state.text_channel = channel
-    track = make_track(title="파이프 실패 곡", duration=213.0)
+    track = make_pipe_track(title="파이프 실패 곡", duration=213.0)
     state.queue.append(track)
     download_calls = []
     monkeypatch.setattr(
@@ -3237,7 +3285,7 @@ def test_skip_kills_pipe_process_without_fallback(
     guild = FakeGuild(68, vc)
     ctx = FakeContext(guild)
     state = bot.get_state(68)
-    state.queue.append(make_track(title="건너뛸 파이프 곡", duration=213.0))
+    state.queue.append(make_pipe_track(title="건너뛸 파이프 곡", duration=213.0))
     calls = []
     monkeypatch.setattr(bot, "_download_track_sync", lambda t: calls.append(t) or None)
 
@@ -3268,7 +3316,7 @@ def test_stop_kills_pipe_process_without_fallback(
     guild = FakeGuild(69, vc)
     ctx = FakeContext(guild)
     state = bot.get_state(69)
-    state.queue.append(make_track(title="멈출 파이프 곡", duration=213.0))
+    state.queue.append(make_pipe_track(title="멈출 파이프 곡", duration=213.0))
     calls = []
     monkeypatch.setattr(bot, "_download_track_sync", lambda t: calls.append(t) or None)
 
@@ -3327,8 +3375,8 @@ def test_advance_does_not_wait_for_slow_player_edit_or_notify(monkeypatch):
     state = bot.get_state(70)
     state.text_channel = channel
     state.player_message = SlowFakeMessage(delay=5.0)
-    first = make_track(title="첫 곡", duration=60.0)
-    second = make_track(title="두 번째 곡", duration=120.0)
+    first = make_pipe_track(title="첫 곡", duration=60.0)
+    second = make_pipe_track(title="두 번째 곡", duration=120.0)
     state.queue.extend([first, second])
     monkeypatch.setattr(bot, "_download_track_sync", lambda t: None)
 
@@ -3801,7 +3849,7 @@ def test_handle_play_playlist_sends_single_confirmation(monkeypatch):
 
     advance_calls = []
 
-    async def fake_advance(g, s):
+    async def fake_advance(g, s, **kwargs):
         advance_calls.append((g, s))
 
     monkeypatch.setattr(bot, "ensure_voice", fake_ensure_voice)
@@ -3843,7 +3891,7 @@ def test_handle_play_prefix_does_not_add_search_reaction(monkeypatch):
             )
         ]
 
-    async def fake_advance(g, s):
+    async def fake_advance(g, s, **kwargs):
         order.append("advance")
 
     monkeypatch.setattr(bot, "ensure_voice", fake_ensure_voice)
@@ -3881,7 +3929,7 @@ def test_handle_play_slash_command_skips_search_reaction(monkeypatch):
             )
         ]
 
-    async def fake_advance(g, s):
+    async def fake_advance(g, s, **kwargs):
         advance_calls.append((g, s))
 
     monkeypatch.setattr(bot, "ensure_voice", fake_ensure_voice)
@@ -3919,7 +3967,7 @@ def test_handle_play_ignores_search_reaction_http_error(monkeypatch):
             )
         ]
 
-    async def fake_advance(g, s):
+    async def fake_advance(g, s, **kwargs):
         advance_calls.append((g, s))
 
     monkeypatch.setattr(bot, "ensure_voice", fake_ensure_voice)
@@ -14554,3 +14602,420 @@ def test_help_and_readme_document_wordchain_command():
     assert "사과주스" in readme
     assert "X.0 → X.1 → X.2 → X.3 → X.4 → X.5 → (X+1).0" in readme
     assert ".5" in readme
+
+# ---------------------------------------------------------------------------
+# 16) ?재생 시작 지연 단축 — 직통 스트림 빠른 경로·클라이언트 기억·타이밍 로그
+# ---------------------------------------------------------------------------
+def test_ordered_player_clients_promotes_last_working_client_without_duplicates():
+    assert bot_module.ordered_player_clients() == bot_module.PIPE_PLAYER_CLIENT_SEQUENCE
+    assert bot_module.get_last_working_player_client() is None
+
+    bot_module.remember_working_player_client("web_embedded")
+    assert bot_module.get_last_working_player_client() == "web_embedded"
+    assert bot_module.ordered_player_clients() == (
+        "web_embedded",
+        None,
+        "android",
+        "web_safari",
+    )
+
+    bot_module.remember_working_player_client("android")
+    assert bot_module.ordered_player_clients() == (
+        "android",
+        None,
+        "web_embedded",
+        "web_safari",
+    )
+
+    # None(기본 자동 선택)이 성공하면 기억을 비우고 기본 순서로 돌아간다
+    bot_module.remember_working_player_client(None)
+    assert bot_module.ordered_player_clients() == bot_module.PIPE_PLAYER_CLIENT_SEQUENCE
+
+    # 기본 순서 밖의 클라이언트도 성공했으면 맨 앞에 둔다
+    bot_module.remember_working_player_client("tv")
+    assert bot_module.ordered_player_clients() == (
+        "tv",
+        None,
+        "android",
+        "web_embedded",
+        "web_safari",
+    )
+
+
+def test_build_direct_ffmpeg_before_options_uses_reconnect_and_formats_headers():
+    assert bot_module.DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS == (
+        "-nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2"
+    )
+    assert (
+        bot_module.build_direct_ffmpeg_before_options(None)
+        == bot_module.DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS
+    )
+    assert (
+        bot_module.build_direct_ffmpeg_before_options({})
+        == bot_module.DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS
+    )
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 test",
+        "Cookie": "a=b",
+        "Referer": "https://www.youtube.com/",
+    }
+    option = bot_module.build_direct_ffmpeg_before_options(headers)
+    assert option.startswith(bot_module.DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS + " ")
+    assert "-reconnect_delay_max 2" in option
+    tokens = shlex.split(
+        option[len(bot_module.DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS) + 1 :]
+    )
+    assert tokens[tokens.index("-user_agent") + 1] == "Mozilla/5.0 test"
+    raw_headers = tokens[tokens.index("-headers") + 1]
+    assert raw_headers == "Cookie: a=b\r\nReferer: https://www.youtube.com/\r\n"
+    # User-Agent 는 -user_agent 로만 나가 -headers 에 중복되지 않는다
+    assert "User-Agent" not in raw_headers
+
+
+def test_build_direct_ffmpeg_before_options_sanitizes_header_newlines():
+    option = bot_module.build_direct_ffmpeg_before_options(
+        {"Cookie": "a=b\r\nX-Evil: 1", "Bad:Name": "x"}
+    )
+    tokens = shlex.split(option[len(bot_module.DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS) + 1 :])
+    raw_headers = tokens[tokens.index("-headers") + 1]
+    assert raw_headers == "Cookie: a=b X-Evil: 1\r\n"
+
+
+def test_build_direct_url_ytdl_options_matches_pipe_format_js_runtime_and_client(monkeypatch):
+    monkeypatch.setattr(bot_module, "detect_ytdlp_js_runtime", lambda: "node")
+    options = bot_module.build_direct_url_ytdl_options(player_client="web_embedded")
+    assert options["format"] == bot_module.PIPE_YTDLP_FORMAT
+    assert options["noplaylist"] is True
+    assert options["extract_flat"] is False
+    assert options["skip_download"] is True
+    assert options["source_address"] == "0.0.0.0"
+    assert options["js_runtimes"] == {"node": {}}
+    assert options["extractor_args"] == {
+        "youtube": {"player_client": ["web_embedded"]}
+    }
+    assert "extractor_args" not in bot_module.YTDL_OPTIONS
+
+    monkeypatch.setattr(bot_module, "detect_ytdlp_js_runtime", lambda: None)
+    default_options = bot_module.build_direct_url_ytdl_options()
+    assert "js_runtimes" not in default_options
+    assert "extractor_args" not in default_options
+
+
+def test_extract_direct_stream_sync_promotes_working_client_and_tries_it_first_next_call(
+    monkeypatch,
+):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        assert download is False
+        assert params["format"] == bot_module.PIPE_YTDLP_FORMAT
+        assert params["extract_flat"] is False
+        assert params["noplaylist"] is True
+        if call_no == 1:
+            # 기본 클라이언트가 403·봇 확인으로 실패 → android 로 폴백
+            raise bot_module.yt_dlp.utils.DownloadError(
+                "ERROR: [youtube] abc: Sign in to confirm you're not a bot. "
+                "HTTP Error 403: Forbidden"
+            )
+        # android 시도(첫 곡 폴백 + 다음 곡 첫 시도)
+        assert params["extractor_args"] == {
+            "youtube": {"player_client": ["android"]}
+        }
+        return {
+            "title": "직통 곡",
+            "webpage_url": target,
+            "url": "https://rr1.googlevideo.com/videoplayback?itag=251",
+            "http_headers": {"User-Agent": "GOOG-VIDEO-UA", "Cookie": "C=1"},
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot = bot_module.MusicBot()
+
+    first = bot._extract_direct_stream_sync("https://www.youtube.com/watch?v=abc")
+    assert isinstance(first, bot_module.DirectStreamResult)
+    assert first.url == "https://rr1.googlevideo.com/videoplayback?itag=251"
+    assert first.http_headers == {"User-Agent": "GOOG-VIDEO-UA", "Cookie": "C=1"}
+    assert first.player_client == "android"
+    assert bot_module.get_last_working_player_client() == "android"
+    assert len(calls) == 2
+
+    second = bot._extract_direct_stream_sync("https://www.youtube.com/watch?v=def")
+    assert second is not None
+    assert second.player_client == "android"
+    # 두 번째 곡은 기본(None)을 건너뛰고 기억한 android 를 맨 처음 시도한다
+    assert len(calls) == 3
+    assert calls[2]["extractor_args"] == {
+        "youtube": {"player_client": ["android"]}
+    }
+
+
+def test_extract_direct_stream_sync_returns_none_for_non_http_url_or_non_client_error(
+    monkeypatch,
+):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        if target.endswith("unavailable"):
+            raise bot_module.yt_dlp.utils.DownloadError(
+                "ERROR: [youtube] unavailable: Video unavailable"
+            )
+        # rtmp 같은 비-HTTP URL 은 ffmpeg 직통 경로로 못 쓰므로 None
+        return {"url": "rtmp://example.invalid/live", "http_headers": {}}
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot = bot_module.MusicBot()
+
+    assert (
+        bot._extract_direct_stream_sync(
+            "https://www.youtube.com/watch?v=unavailable"
+        )
+        is None
+    )
+    assert len(calls) == 1  # 클라이언트 문제가 아니면 다른 클라이언트를 재시도하지 않는다
+    assert (
+        bot._extract_direct_stream_sync("https://www.youtube.com/watch?v=rtmp") is None
+    )
+    assert bot_module.get_last_working_player_client() is None
+
+
+def test_format_play_timing_log_has_fixed_fields_and_escapes_title():
+    line = bot_module.format_play_timing_log(
+        '제목 "따옴표"\n줄바꿈',
+        search=1.234,
+        resolve=2.345,
+        prebuffer=0.567,
+        total=4.321,
+        mode="pipe",
+        client="android",
+    )
+    assert line == (
+        "[timing] track=\"제목 '따옴표' 줄바꿈\" "
+        "search=1.23s resolve=2.35s prebuffer=0.57s total=4.32s "
+        "mode=pipe client=android"
+    )
+    assert bot_module.format_play_timing_log("곡", mode="direct").endswith(
+        "mode=direct client=default"
+    )
+
+
+def test_advance_direct_stream_plays_without_pipe_subprocess_and_logs_timing(
+    monkeypatch, fake_ytdlp_pipe_process, caplog
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(120, vc)
+    state = bot.get_state(120)
+    track = make_track(
+        title="직통 곡",
+        http_headers={"User-Agent": "UA", "Referer": "https://www.youtube.com/"},
+    )
+    state.queue.append(track)
+
+    with caplog.at_level(logging.INFO, logger="music-bot"):
+        asyncio.run(
+            bot.advance(
+                guild,
+                state,
+                search_seconds=1.25,
+                play_started_at=time.monotonic(),
+            )
+        )
+    bot.cancel_pending_player_update(state)
+    for task in list(bot._background_tasks):
+        task.cancel()
+
+    assert fake_ytdlp_pipe_process == []
+    played = vc.played[0]["source"]
+    assert isinstance(played, discord.PCMVolumeTransformer)
+    original = played.original
+    assert isinstance(original, bot_module.DirectStreamAudioSource)
+    assert original.stream_url == track.stream_url
+    assert original.audio.pipe is False
+    assert original.audio.before_options == bot_module.build_direct_ffmpeg_before_options(
+        track.http_headers
+    )
+    assert original.audio.options == bot_module.FFMPEG_OPTIONS
+    assert original.audio.read_calls == bot_module.PIPE_PREBUFFER_FRAMES == 30
+    assert played.volume == pytest.approx(1.0)
+    # 기본 클라이언트(None)가 성공했으므로 기억은 비어 있는 기본 상태다
+    assert bot_module.get_last_working_player_client() is None
+
+    timing = [r.getMessage() for r in caplog.records if "[timing]" in r.getMessage()]
+    assert len(timing) == 1
+    assert timing[0].startswith('[timing] track="직통 곡" ')
+    assert "search=1.25s" in timing[0]
+    assert "resolve=0.00s" in timing[0]
+    assert "mode=direct client=default" in timing[0]
+
+
+def test_advance_falls_back_to_pipe_when_direct_stream_prebuffer_has_zero_frames(
+    monkeypatch, fake_ytdlp_pipe_process, caplog
+):
+    audio_sources = []
+
+    class DirectFailsThenPipeOkFFmpeg(FakeFFmpegPCMAudio):
+        def __init__(self, source, **kwargs):
+            # 첫 번째(직통 스트림)만 즉시 EOF 0프레임, 파이프 ffmpeg 는 정상
+            frames = [] if len(audio_sources) == 0 else None
+            super().__init__(source, frames=frames, **kwargs)
+            audio_sources.append(self)
+
+    monkeypatch.setattr(
+        bot_module.discord, "FFmpegPCMAudio", DirectFailsThenPipeOkFFmpeg
+    )
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(121, vc)
+    state = bot.get_state(121)
+    track = make_track(title="직통 실패 곡", pipe_player_client=None)
+    state.queue.append(track)
+
+    with caplog.at_level(logging.WARNING, logger="music-bot"):
+        asyncio.run(bot.advance(guild, state))
+    bot.cancel_pending_player_update(state)
+    for task in list(bot._background_tasks):
+        task.cancel()
+
+    assert len(audio_sources) == 2
+    assert audio_sources[0].source == track.stream_url  # 직통 스트림 시도
+    assert audio_sources[0].pipe is False
+    assert audio_sources[0].cleanup_calls == 1
+    assert len(fake_ytdlp_pipe_process) == 1
+    proc = fake_ytdlp_pipe_process[0]
+    assert proc.command[-1] == track.webpage_url
+    assert track.direct_attempted is True
+    played = vc.played[0]["source"]
+    assert isinstance(played.original, bot_module.PipedYTDLSource)
+    assert played.original.audio is audio_sources[1]
+    assert played.original.audio.pipe is True
+    assert any(
+        "직통 스트림 시작 실패(선버퍼 0프레임)" in r.getMessage() for r in caplog.records
+    )
+
+
+def test_advance_falls_back_to_pipe_when_in_process_direct_extraction_returns_none(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    monkeypatch.setattr(bot, "_extract_direct_stream_sync", lambda url: None)
+    vc = FakeVoiceClient()
+    guild = FakeGuild(122, vc)
+    state = bot.get_state(122)
+    track = make_track(
+        title="검색 곡", stream_url="", http_headers={}, deferred_to_pipe=True
+    )
+    state.queue.append(track)
+
+    asyncio.run(bot.advance(guild, state))
+    bot.cancel_pending_player_update(state)
+    for task in list(bot._background_tasks):
+        task.cancel()
+
+    assert len(fake_ytdlp_pipe_process) == 1
+    played = vc.played[0]["source"]
+    assert isinstance(played.original, bot_module.PipedYTDLSource)
+    assert played.original.webpage_url == track.webpage_url
+
+
+def test_advance_pipe_uses_remembered_player_client_first_and_logs_it(
+    monkeypatch, fake_ytdlp_pipe_process, caplog
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot_module.remember_working_player_client("web_embedded")
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(123, vc)
+    state = bot.get_state(123)
+    track = make_pipe_track(title="기억 클라이언트 곡", pipe_player_client=None)
+    state.queue.append(track)
+
+    with caplog.at_level(logging.INFO, logger="music-bot"):
+        asyncio.run(bot.advance(guild, state))
+    bot.cancel_pending_player_update(state)
+    for task in list(bot._background_tasks):
+        task.cancel()
+
+    proc = fake_ytdlp_pipe_process[0]
+    assert (
+        proc.command[proc.command.index("--extractor-args") + 1]
+        == "youtube:player_client=web_embedded"
+    )
+    source = vc.played[0]["source"].original
+    assert source.player_client == "web_embedded"
+    assert bot_module.get_last_working_player_client() == "web_embedded"
+    timing = [r.getMessage() for r in caplog.records if "[timing]" in r.getMessage()]
+    assert len(timing) == 1
+    assert "mode=pipe client=web_embedded" in timing[0]
+
+
+def test_advance_retries_direct_stream_failure_through_pipe_before_download(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(124, vc)
+    state = bot.get_state(124)
+    state.text_channel = FakeChannel()
+    track = make_track(title="직통 중단 곡", duration=213.0)
+    state.queue.append(track)
+    download_calls = []
+    monkeypatch.setattr(
+        bot, "_download_track_sync", lambda t: download_calls.append(t) or None
+    )
+
+    async def scenario():
+        await bot.advance(guild, state)
+        assert isinstance(
+            vc.played[0]["source"].original, bot_module.DirectStreamAudioSource
+        )
+        # 직통 스트림이 시작 직후 비정상 종료(error=None)된 상황
+        state.current_started_at = time.monotonic()
+        vc.playing = False
+        await bot.advance(guild, state, finished_token=state.token, error=None)
+        await asyncio.sleep(0.01)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+    assert download_calls == []
+    assert len(fake_ytdlp_pipe_process) == 1
+    assert len(vc.played) == 2
+    second = vc.played[1]["source"].original
+    assert isinstance(second, bot_module.PipedYTDLSource)
+    assert second.webpage_url == track.webpage_url
+    assert track.direct_attempted is True
+    assert state.current is track
+
+
+def test_download_fallback_remembers_working_player_client(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        if call_no == 1:
+            raise bot_module.yt_dlp.utils.DownloadError(
+                "ERROR: [youtube] dQw4w9WgXcQ: This video is DRM protected"
+            )
+        path = params["outtmpl"].replace("%(ext)s", "webm")
+        Path(path).write_bytes(b"audio")
+        return {"requested_downloads": [{"filepath": path}]}
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot = bot_module.MusicBot()
+    path = bot._download_track_sync(make_track())
+
+    assert path is not None
+    assert len(calls) == 2
+    assert bot_module.get_last_working_player_client() == "android"
+    bot_module.remove_local_file(path)
