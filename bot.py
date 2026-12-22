@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "8.3"
+DEFAULT_BOT_UI_VERSION = "9.0"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(8.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.0)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 8.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 9.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -143,6 +143,13 @@ UPDATE_TIMEOUT_SECONDS = 30.0          # git fetch/merge 최대 대기 시간(�
 UPDATE_COMMIT_TIMEOUT_SECONDS = 10.0   # git log·rev-parse 최대 대기 시간(초)
 UPDATE_NOTES_MAX_LINES = 5            # 업데이트 완료 메시지에 보여 줄 내용 줄 수
 UPDATE_NOTE_MAX_LENGTH = 70           # 업데이트 내용 한 줄 최대 길이
+UPDATE_REASON_MAX_LENGTH = 100        # 커밋 본문 `사유:` 줄 최대 길이
+# 커밋 본문에서 `사유: ...` 로 시작하는 줄을 찾을 때 쓰는 접두사 (대소문자 구분)
+UPDATE_REASON_PREFIX = "사유:"
+# git log 레코드/필드 구분자: 제목·본문에 절대 겹치지 않는 제어문자
+UPDATE_RECORD_SEPARATOR = "\x1e"
+UPDATE_FIELD_SEPARATOR = "\x1f"
+UPDATE_LOG_PRETTY_FORMAT = "%s%x1f%b%x1e"
 # ?최근 업데이트 내용 에서 보여 줄 최근 커밋 제목 수 (성빈 님 요청: 제일 최근에 있었던 내용 3개)
 RECENT_UPDATE_DEFAULT_LIMIT = 3
 RECENT_UPDATE_EMPTY_MESSAGE = "최근 업데이트 내역을 불러오지 못했어요."
@@ -542,6 +549,14 @@ PIPE_PLAYER_CLIENT_SEQUENCE: Tuple[Optional[str], ...] = (
 PIPE_FALLBACK_PLAYER_CLIENTS: Tuple[str, ...] = tuple(
     client for client in PIPE_PLAYER_CLIENT_SEQUENCE if client
 )
+# discord.py AudioPlayer 는 20ms마다 source.read() 를 부르며 벽시계 기준으로 속도를 맞춘다.
+# yt-dlp 최초 연결로 첫 read() 가 1~2초 멈추면 그만큼 뒤처졌다가 한꺼번에 따라잡느라
+# 곡 시작 부분이 배속처럼 들린다. voice_client.play() 전에 미리 PCM 을 채워 둬서 막는다.
+# 1프레임 = 20ms = 3840바이트(48kHz × 2ch × 2bytes × 20ms) → 60프레임 = 1.2초.
+# 곡 초반 배속뿐 아니라 와이파이가 순간적으로 끊기는 상황도 이 버퍼로 흡수한다.
+PIPE_PREBUFFER_FRAMES = 60
+PIPE_PREBUFFER_FRAME_MS = 20
+PIPE_PREBUFFER_FRAME_BYTES = 3840
 # yt-dlp stderr는 계속 읽어 비우되(파이프 막힘 방지) 마지막 일부만 보관한다
 PIPE_STDERR_MAX_BYTES = 4096
 PIPE_STDERR_LOG_LIMIT = 400
@@ -704,6 +719,9 @@ class PipedYTDLSource(discord.AudioSource):
         self._closed = False
         self._stderr = PipeStderrDrain(None)
         self._failure_logged = False
+        # 재생 전 선버퍼링으로 미리 읽어 둔 PCM 프레임 (read() 가 먼저 여기서 꺼낸다)
+        self._buffer: Deque[bytes] = deque()
+        self._buffer_lock = threading.Lock()
 
         self.process = spawn_ytdlp_pipe_process(self.command)
         self._stderr = PipeStderrDrain(getattr(self.process, "stderr", None))
@@ -720,10 +738,49 @@ class PipedYTDLSource(discord.AudioSource):
             self.cleanup()
             raise
 
+    def prebuffer(self, frames: int = PIPE_PREBUFFER_FRAMES) -> int:
+        """재생 시작 전에 PCM 프레임을 미리 읽어 버퍼에 채워 둔다.
+
+        `asyncio.to_thread` 로 실행해 이벤트 루프를 막지 않으며, 채운 프레임 수를
+        돌려준다. 0이면 즉시 EOF(파이프 시작 실패)라는 뜻이다.
+        EOF 를 만나거나 `cleanup()` 이 불리면 그자리에서 멈춘다.
+        """
+        target = max(0, int(frames))
+        with self._buffer_lock:
+            if self._closed:
+                return len(self._buffer)
+            audio = self.audio
+            buffered = len(self._buffer)
+        if audio is None or buffered >= target:
+            return buffered
+        while buffered < target:
+            with self._buffer_lock:
+                if self._closed:
+                    break
+            try:
+                chunk = audio.read()
+            except Exception:
+                logger.debug("yt-dlp 파이프 선버퍼링 중 read 오류(무시)", exc_info=True)
+                break
+            if not chunk:
+                break
+            with self._buffer_lock:
+                if self._closed:
+                    break
+                self._buffer.append(chunk)
+            buffered += 1
+        return buffered
+
     def read(self) -> bytes:
-        if self.audio is None:
+        with self._buffer_lock:
+            if self._buffer:
+                return self._buffer.popleft()
+            if self._closed:
+                return b""
+            audio = self.audio
+        if audio is None:
             return b""
-        return self.audio.read()
+        return audio.read()
 
     def is_opus(self) -> bool:
         return bool(self.audio is not None and self.audio.is_opus())
@@ -769,9 +826,11 @@ class PipedYTDLSource(discord.AudioSource):
 
     def cleanup(self) -> None:
         """ffmpeg 와 yt-dlp 프로세스를 모두 정리한다. 여러 번 불려도 안전하다."""
-        if self._closed:
-            return
-        self._closed = True
+        with self._buffer_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._buffer.clear()
         # yt-dlp 를 먼저 끝내서 ffmpeg 표준입력 파이프가 EOF 되게 한 뒤,
         # discord.py 의 파이프 writer 스레드가 끝나길 기다렸다가 ffmpeg 를 정리한다.
         # (cleanup 뒤 _stdin 이 MISSING 이 된 상태를 writer 스레드가 만지지 않도록)
@@ -4893,53 +4952,98 @@ async def fetch_git_update_subjects(
     directory: str = BASE_DIR,
     timeout: float = UPDATE_COMMIT_TIMEOUT_SECONDS,
 ) -> List[str]:
-    """`prev_head..HEAD` 의 새 커밋 제목(subject)을 커밋 해시 없이 읽는다.
+    """`prev_head..HEAD` 의 새 커밋 제목과 `사유:` 줄을 커밋 해시 없이 읽는다.
 
-    `git log --format=%s --no-merges {prev_head}..HEAD` 결과(최신 커밋부터)를 돌려주고,
-    prev_head 가 없거나 범위가 비면 `git log -1 --format=%s` 로 폴백한다.
+    `git log --format=%s%x1f%b%x1e --no-merges {prev_head}..HEAD` 결과(최신 커밋부터)를
+    돌려주고, prev_head 가 없거나 범위가 비면 `git log -1` 로 폴백한다.
+    본문에 `사유: ...` 줄이 있으면 `제목\n사유: 내용` 항목으로, 없으면 `제목`만 돌려준다.
     실패하면 빈 목록.
     """
-    lines: List[str] = []
+    log_format = f"--format={UPDATE_LOG_PRETTY_FORMAT}"
+    entries: List[str] = []
     if prev_head:
         try:
             code, stdout, _ = await _run_git(
-                ["log", "--format=%s", "--no-merges", f"{prev_head}..HEAD"],
+                ["log", log_format, "--no-merges", f"{prev_head}..HEAD"],
                 directory=directory,
                 timeout=timeout,
             )
         except Exception:
             code, stdout = 1, ""
         if code == 0:
-            lines = [line for line in (stdout or "").splitlines() if line.strip()]
-    if not lines:
+            entries = format_git_update_entries(stdout or "")
+    if not entries:
         try:
             code, stdout, _ = await _run_git(
-                ["log", "-1", "--format=%s"], directory=directory, timeout=timeout
+                ["log", "-1", log_format], directory=directory, timeout=timeout
             )
         except Exception:
             return []
         if code != 0:
             return []
-        lines = [line for line in (stdout or "").splitlines() if line.strip()]
-    return lines
+        entries = format_git_update_entries(stdout or "")
+    return entries
 
 
-def clean_update_note_line(subject: str, limit: int = UPDATE_NOTE_MAX_LENGTH) -> str:
-    """커밋 제목을 업데이트 내용 한 줄로 다듬는다.
+def parse_git_update_log(stdout: str) -> List[Tuple[str, str]]:
+    """`%x1e`/`%x1f` 로 구분된 git log 출력에서 (제목, 본문) 쌍을 꺼낸다.
 
-    - 앞뒤 공백을 정리하고, 혹시 섞여 있는 커밋 해시(7~40자 hex)를 떼어 낸다.
-    - `요약: 자세한 설명` 꼴이면 앞의 요약만 쓴다 (요약이 6자 이상일 때).
-    - 너무 길면 limit(기본 70자) 안에서 말줄임표로 자른다.
-    - 마크다운 기호를 이스케이프하고, @everyone 같은 멘션은 알림이 가지 않게 끊는다.
+    구분자가 하나도 없는 예전 형식(줄마다 제목)도 그대로 읽는다.
     """
-    line = " ".join((subject or "").split())
+    text = stdout or ""
+    if UPDATE_RECORD_SEPARATOR not in text and UPDATE_FIELD_SEPARATOR not in text:
+        return [(line, "") for line in text.splitlines() if line.strip()]
+    records: List[Tuple[str, str]] = []
+    for raw in text.split(UPDATE_RECORD_SEPARATOR):
+        raw = raw.strip("\r\n")
+        if not raw.strip():
+            continue
+        if UPDATE_FIELD_SEPARATOR in raw:
+            subject, body = raw.split(UPDATE_FIELD_SEPARATOR, 1)
+        else:
+            subject, body = raw, ""
+        records.append((subject, body))
+    return records
+
+
+def extract_update_reason(body: str) -> str:
+    """커밋 본문에서 `사유:` 로 시작하는 첫 줄의 내용을 꺼낸다 (없으면 빈 문자열)."""
+    for line in (body or "").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith(UPDATE_REASON_PREFIX):
+            continue
+        content = stripped[len(UPDATE_REASON_PREFIX):].strip()
+        if content:
+            return content
+    return ""
+
+
+def join_update_entry(title: str, reason: str) -> str:
+    """제목과 사유를 `제목` 또는 `제목\n사유: 내용` 한 항목으로 묶는다."""
+    if reason:
+        return f"{title}\n{UPDATE_REASON_PREFIX} {reason}"
+    return title
+
+
+def format_git_update_entries(stdout: str) -> List[str]:
+    """git log 출력을 제목(+본문의 `사유:` 줄) 항목 목록으로 바꾼다.
+
+    제목·사유의 정리(해시 제거·말줄임·멘션 차단)는 쓰는 쪽에서 한다.
+    """
+    entries: List[str] = []
+    for subject, body in parse_git_update_log(stdout):
+        subject = subject.strip()
+        if not subject:
+            continue
+        entries.append(join_update_entry(subject, extract_update_reason(body)))
+    return entries
+
+
+def clean_update_text(text: str, limit: int = UPDATE_NOTE_MAX_LENGTH) -> str:
+    """업데이트 내용 한 줄을 다듬는다 (공백 정리·말줄임·마크다운 이스케이프·멘션 차단)."""
+    line = " ".join((text or "").split())
     if not line:
         return ""
-    line = re.sub(r"^[0-9a-fA-F]{7,40}\s+", "", line).strip()
-    if ":" in line:
-        summary = line.split(":", 1)[0].strip()
-        if len(summary) >= 6:
-            line = summary
     if len(line) > limit:
         cut = line[: limit - 1].rstrip()
         last_space = cut.rfind(" ")
@@ -4950,20 +5054,57 @@ def clean_update_note_line(subject: str, limit: int = UPDATE_NOTE_MAX_LENGTH) ->
     return line.replace("@", "@\u200b")
 
 
+def clean_update_note_line(subject: str, limit: int = UPDATE_NOTE_MAX_LENGTH) -> str:
+    """커밋 제목을 업데이트 내용 한 줄로 다듬는다.
+
+    - 앞뒤 공백을 정리하고, 혹시 섞여 있는 커밋 해시(7~40자 hex)를 떼어 낸다.
+    - `요약: 자세한 설명` 꼴이면 앞의 요약만 쓴다 (요약이 6자 이상일 때).
+    - 너무 길면 limit(기본 70자) 안에서 말줄임표로 자른다.
+    - 마크다운 기호를 이스케이프하고, @everyone 같은 멘션이 알림이 가지 않게 끊는다.
+    """
+    line = " ".join((subject or "").split())
+    if not line:
+        return ""
+    line = re.sub(r"^[0-9a-fA-F]{7,40}\s+", "", line).strip()
+    if ":" in line:
+        summary = line.split(":", 1)[0].strip()
+        if len(summary) >= 6:
+            line = summary
+    return clean_update_text(line, limit)
+
+
 def format_update_notes(subjects: Optional[List[str]]) -> List[str]:
     """새 커밋 제목 목록을 완료 메시지의 `업데이트 내용` 줄로 정리한다.
 
-    최대 UPDATE_NOTES_MAX_LINES줄까지 보여 주고, 나머지는 `...외 N건`으로 줄인다.
+    각 항목이 `제목\n사유: 내용` 이면 제목 아래 두 칸 들여쓴 `사유:` 줄을 붙이고,
+    사유가 없는 항목은 예전처럼 `- 제목` 한 줄만 보여 준다.
+    최대 UPDATE_NOTES_MAX_LINES개 항목까지 보여 주고, 나머지는 `...외 N건`으로 줄인다.
     보여 줄 내용이 없으면 빈 목록을 돌려줘 섹션 자체를 생략한다.
     """
-    notes = [clean_update_note_line(subject) for subject in (subjects or [])]
-    notes = [note for note in notes if note]
-    if not notes:
+    entries: List[List[str]] = []
+    for subject in (subjects or []):
+        parts = [part.strip() for part in (subject or "").splitlines() if part.strip()]
+        if not parts:
+            continue
+        title = clean_update_note_line(parts[0])
+        if not title:
+            continue
+        rendered = [f"- {title}"]
+        for extra in parts[1:]:
+            if not extra.startswith(UPDATE_REASON_PREFIX):
+                continue
+            reason = clean_update_text(
+                extra[len(UPDATE_REASON_PREFIX):].strip(), UPDATE_REASON_MAX_LENGTH
+            )
+            if reason:
+                rendered.append(f"  {UPDATE_REASON_PREFIX} {reason}")
+        entries.append(rendered)
+    if not entries:
         return []
     lines = ["업데이트 내용"]
-    for note in notes[:UPDATE_NOTES_MAX_LINES]:
-        lines.append(f"- {note}")
-    extra = len(notes) - UPDATE_NOTES_MAX_LINES
+    for rendered in entries[:UPDATE_NOTES_MAX_LINES]:
+        lines.extend(rendered)
+    extra = len(entries) - UPDATE_NOTES_MAX_LINES
     if extra > 0:
         lines.append(f"...외 {extra}건")
     return lines
@@ -4974,10 +5115,12 @@ async def fetch_recent_update_lines(
     directory: str = BASE_DIR,
     timeout: float = UPDATE_COMMIT_TIMEOUT_SECONDS,
 ) -> List[str]:
-    """최근 커밋 제목(subject)을 커밋 해시 없이 최신순으로 limit개 읽는다.
+    """최근 커밋 제목(+본문의 `사유:` 줄)을 커밋 해시 없이 최신순으로 limit개 읽는다.
 
-    `git log -n {limit} --pretty=format:%s` 결과를 `clean_update_note_line` 로 다듬어
-    빈 줄은 버리고 돌려준다. git 이 없거나 저장소가 아니거나 시간 초과로 실패하면 빈 목록.
+    `git log -n {limit} --pretty=format:%s%x1f%b%x1e` 결과를 `clean_update_note_line` 로
+    다듬어 빈 줄은 버리고 돌려준다. 본문에 `사유: ...` 줄이 있으면 `제목\n사유: 내용`
+    항목으로 만들고, 없으면 제목만 돌려준다.
+    git 이 없거나 저장소가 아니거나 시간 초과로 실패하면 빈 목록.
     """
     try:
         count = int(limit)
@@ -4987,7 +5130,12 @@ async def fetch_recent_update_lines(
         return []
     try:
         code, stdout, _ = await _run_git(
-            ["log", "-n", str(count), "--pretty=format:%s"],
+            [
+                "log",
+                "-n",
+                str(count),
+                f"--pretty=format:{UPDATE_LOG_PRETTY_FORMAT}",
+            ],
             directory=directory,
             timeout=timeout,
         )
@@ -4996,11 +5144,14 @@ async def fetch_recent_update_lines(
     if code != 0:
         return []
     lines: List[str] = []
-    for raw in (stdout or "").splitlines():
-        note = clean_update_note_line(raw)
+    for subject, body in parse_git_update_log(stdout or ""):
+        note = clean_update_note_line(subject)
         if not note:
             continue
-        lines.append(note)
+        reason = extract_update_reason(body)
+        if reason:
+            reason = clean_update_text(reason, UPDATE_REASON_MAX_LENGTH)
+        lines.append(join_update_entry(note, reason))
         if len(lines) >= count:
             break
     return lines
@@ -5013,12 +5164,19 @@ def is_recent_update_term(term: str) -> bool:
 
 
 def format_recent_update_lines(lines: Optional[List[str]]) -> List[str]:
-    """최근 업데이트 제목 목록을 `- 제목` 불릿 줄로 정리한다 (최대 3줄, 빈 줄 사이 없이)."""
+    """최근 업데이트 항목을 `- 제목`(+ 있으면 들여쓴 `  사유: ...`) 불릿 줄로 정리한다.
+
+    최대 RECENT_UPDATE_DEFAULT_LIMIT개 항목만 보여 주고, 빈 줄은 넣지 않는다.
+    사유가 없는 항목은 예전처럼 `- 제목` 한 줄만 나온다.
+    """
     bullets: List[str] = []
-    for line in (lines or [])[:RECENT_UPDATE_DEFAULT_LIMIT]:
-        text = (line or "").strip()
-        if text:
-            bullets.append(f"- {text}")
+    for entry in (lines or [])[:RECENT_UPDATE_DEFAULT_LIMIT]:
+        parts = [part.strip() for part in (entry or "").splitlines() if part.strip()]
+        if not parts:
+            continue
+        bullets.append(f"- {parts[0]}")
+        for extra in parts[1:]:
+            bullets.append(f"  {extra}")
     return bullets
 
 
@@ -6393,6 +6551,65 @@ class MusicBot(commands.Bot):
                 return True
         return False
 
+    async def _recover_from_pipe_failure(
+        self,
+        state: GuildState,
+        track: Track,
+        pipe_failure: Optional[Dict[str, object]],
+    ) -> None:
+        """파이프 재생 실패를 다음 player_client 재시도나 로컬 폴백으로 넘긴다.
+
+        pipe_failure 가 있으면(yt-dlp 가 403·'봇 확인' 등으로 비정상 종료) 같은 곡을
+        다음 클라이언트로 대기열 맨 앞에 다시 넣고, 더 시도할 클라이언트가 없거나
+        pipe_failure 가 없으면 임시 파일로 한 번 내려받아 재시도한다.
+        """
+        pipe_retry_track: Optional[Track] = None
+        if (
+            pipe_failure is not None
+            and track.local_path is None
+            and not track.retried_download
+            and track.webpage_url
+        ):
+            next_client = next_pipe_player_client(track.pipe_player_client)
+            if next_client is not None:
+                pipe_retry_track = replace(
+                    track, pipe_player_client=next_client
+                )
+        if pipe_retry_track is not None:
+            state.queue.appendleft(pipe_retry_track)
+            logger.warning(
+                "yt-dlp 파이프 재생 실패(code=%s) — %s 클라이언트로 1회 재시도: %s",
+                pipe_failure.get("returncode"),
+                pipe_retry_track.pipe_player_client,
+                track.title,
+            )
+            await self.notify(
+                state,
+                f"⚠️ **{safe_title(track.title, 50)}** 파이프 재생에 실패해 "
+                f"`{pipe_retry_track.pipe_player_client}` 클라이언트로 다시 시도할게요.",
+            )
+            return
+        fallback_track: Optional[Track] = None
+        if (
+            track.local_path is None
+            and not track.retried_download
+            and track.webpage_url
+        ):
+            fallback_track = await self._create_fallback_track(track)
+        if fallback_track is not None:
+            state.queue.appendleft(fallback_track)
+            await self.notify(
+                state,
+                f"⚠️ **{safe_title(track.title, 50)}** 스트리밍 재생에 실패해 "
+                "오디오를 임시로 내려받아 다시 시도할게요.",
+            )
+        else:
+            await self.notify(
+                state,
+                f"⚠️ **{safe_title(track.title, 50)}** 재생 중 문제가 생겨 "
+                "다음 곡으로 넘어갔어요.",
+            )
+
     async def advance(
         self,
         guild: discord.Guild,
@@ -6446,52 +6663,9 @@ class MusicBot(commands.Bot):
                             finished.duration,
                             finished.title,
                         )
-                    pipe_retry_track: Optional[Track] = None
-                    if (
-                        pipe_failure is not None
-                        and finished.local_path is None
-                        and not finished.retried_download
-                        and finished.webpage_url
-                    ):
-                        next_client = next_pipe_player_client(finished.pipe_player_client)
-                        if next_client is not None:
-                            pipe_retry_track = replace(
-                                finished, pipe_player_client=next_client
-                            )
-                    if pipe_retry_track is not None:
-                        state.queue.appendleft(pipe_retry_track)
-                        logger.warning(
-                            "yt-dlp 파이프 재생 실패(code=%s) — %s 클라이언트로 1회 재시도: %s",
-                            pipe_failure.get("returncode"),
-                            pipe_retry_track.pipe_player_client,
-                            finished.title,
-                        )
-                        await self.notify(
-                            state,
-                            f"⚠️ **{safe_title(finished.title, 50)}** 파이프 재생에 실패해 "
-                            f"`{pipe_retry_track.pipe_player_client}` 클라이언트로 다시 시도할게요.",
-                        )
-                    else:
-                        fallback_track: Optional[Track] = None
-                        if (
-                            finished.local_path is None
-                            and not finished.retried_download
-                            and finished.webpage_url
-                        ):
-                            fallback_track = await self._create_fallback_track(finished)
-                        if fallback_track is not None:
-                            state.queue.appendleft(fallback_track)
-                            await self.notify(
-                                state,
-                                f"⚠️ **{safe_title(finished.title, 50)}** 스트리밍 재생에 실패해 "
-                                "오디오를 임시로 내려받아 다시 시도할게요.",
-                            )
-                        else:
-                            await self.notify(
-                                state,
-                                f"⚠️ **{safe_title(finished.title, 50)}** 재생 중 문제가 생겨 "
-                                "다음 곡으로 넘어갔어요.",
-                            )
+                    await self._recover_from_pipe_failure(
+                        state, finished, pipe_failure
+                    )
                     self._cleanup_track(finished)
                 elif skip_requested:
                     self._cleanup_track(finished)
@@ -6543,6 +6717,50 @@ class MusicBot(commands.Bot):
                             track.webpage_url,
                             player_client=track.pipe_player_client,
                         )
+                        # play() 전에 1.2초(60프레임)를 미리 채워 둔다.
+                        # (첫 read() 가 yt-dlp 연결로 멈추면 AudioPlayer 가 뒤처졌다가
+                        #  곡 초반을 배속으로 따라잡는 현상이 생긴다)
+                        token_before_prebuffer = state.token
+                        buffered = await asyncio.to_thread(raw_source.prebuffer)
+                        if (
+                            state.skip_requested
+                            or state.token != token_before_prebuffer
+                            or raw_source._closed
+                            or not vc.is_connected()
+                        ):
+                            # 선버퍼링 중 스킵·정지·나가기·연결 끊김 → play() 없이 정리
+                            raw_source.cleanup()
+                            self._cleanup_track(track)
+                            state.current = None
+                            state.current_source = None
+                            state.current_started_at = None
+                            state.skip_requested = False
+                            logger.info(
+                                "선버퍼링 중 재생이 취소돼 play() 를 부르지 않아요: %s",
+                                track.title,
+                            )
+                            if (
+                                not vc.is_connected()
+                                or state.token != token_before_prebuffer
+                            ):
+                                return
+                            continue
+                        if buffered <= 0:
+                            # 즉시 EOF → 파이프 시작 실패. 가짜 재생 없이 바로 복구한다
+                            pipe_failure = raw_source.failure_snapshot()
+                            raw_source.cleanup()
+                            logger.warning(
+                                "yt-dlp 파이프 시작 실패(선버퍼 0프레임, code=%s, "
+                                "player_client=%s): %s",
+                                pipe_failure.get("returncode") if pipe_failure else None,
+                                track.pipe_player_client or "default",
+                                track.title,
+                            )
+                            await self._recover_from_pipe_failure(
+                                state, track, pipe_failure
+                            )
+                            self._cleanup_track(track)
+                            continue
                     else:
                         raw_source = discord.FFmpegPCMAudio(
                             track.stream_url,
@@ -7196,7 +7414,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:

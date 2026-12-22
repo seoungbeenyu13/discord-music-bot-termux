@@ -11,6 +11,7 @@ import tempfile
 import time
 import types
 import urllib.parse
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,6 +32,10 @@ _ORIGINAL_SPAWN_YTDLP_PIPE_PROCESS = bot_module.spawn_ytdlp_pipe_process
 # ---------------------------------------------------------------------------
 # 테스트용 가짜 객체
 # ---------------------------------------------------------------------------
+# 48kHz × 2ch × 2bytes × 20ms = 3840바이트 (discord.py Opus 프레임 한 개)
+FAKE_PCM_FRAME = b"\x10" * 3840
+
+
 class FakeUser:
     def __init__(self, name: str = "tester") -> None:
         self.id = 1
@@ -129,6 +134,12 @@ class FakeContext:
 
 
 class FakeFFmpegPCMAudio(discord.AudioSource):
+    """FFmpegPCMAudio 대신 쓰는 가짜 소스.
+
+    기본으로 20ms PCM 프레임 64개(1.28초)를 바로 내놓아 파이프 선버퍼(60프레임)가
+    정상적으로 채워지게 한다. `frames=[]` 로 만들면 즉시 EOF(파이프 시작 실패)다.
+    """
+
     def __init__(
         self,
         source,
@@ -138,6 +149,7 @@ class FakeFFmpegPCMAudio(discord.AudioSource):
         stderr=None,
         before_options=None,
         options=None,
+        frames=None,
     ) -> None:
         self.source = source
         self.executable = executable
@@ -146,8 +158,15 @@ class FakeFFmpegPCMAudio(discord.AudioSource):
         self.before_options = before_options
         self.options = options
         self.cleanup_calls = 0
+        if frames is None:
+            frames = [FAKE_PCM_FRAME] * 64
+        self.frames = deque(frames)
+        self.read_calls = 0
 
     def read(self) -> bytes:
+        self.read_calls += 1
+        if self.frames:
+            return self.frames.popleft()
         return b""
 
     def is_opus(self) -> bool:
@@ -2172,7 +2191,7 @@ def test_advance_does_not_fallback_for_live_stream_end(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 3-2) yt-dlp → ffmpeg 파이프 실시간 스트리밍 (Bot UI 8.3)
+# 3-2) yt-dlp → ffmpeg 파이프 실시간 스트리밍 (Bot UI 9.0)
 # ---------------------------------------------------------------------------
 def test_build_ytdlp_pipe_command_uses_module_ytdlp_stdout_and_ipv4(monkeypatch):
     monkeypatch.setattr(bot_module, "detect_ytdlp_js_runtime", lambda: None)
@@ -2271,11 +2290,97 @@ def test_pipe_jitter_smoothing_constants():
     assert bot_module.PIPE_PROCESS_BUFSIZE == 65536
     # 최신 Termux ffmpeg는 stdin 파이프(`-`)에 -thread_queue_size를 거부하므로 쓰지 않는다
     assert bot_module.PIPE_FFMPEG_BEFORE_OPTIONS is None
-    # aresample=async=1:first_pts=0 는 곡 초반 배속 현상을 일으키므로 쓰지 않는다 (Bot UI 8.3)
+    # aresample=async=1:first_pts=0 는 곡 초반 배속 현상을 일으키므로 쓰지 않는다 (Bot UI 9.0)
     assert bot_module.PIPE_FFMPEG_OPTIONS == "-vn"
     assert bot_module.PIPE_FFMPEG_OPTIONS == bot_module.FFMPEG_OPTIONS
     assert "aresample" not in bot_module.PIPE_FFMPEG_OPTIONS
     assert "-af" not in bot_module.PIPE_FFMPEG_OPTIONS
+
+
+def test_pipe_prebuffer_constant_is_1_2_seconds_of_pcm_frames():
+    # 60프레임 × 20ms = 1.2초, 1프레임 = 48kHz × 2ch × 2bytes × 20ms = 3840바이트
+    assert bot_module.PIPE_PREBUFFER_FRAMES == 60
+    assert bot_module.PIPE_PREBUFFER_FRAME_MS == 20
+    assert bot_module.PIPE_PREBUFFER_FRAME_BYTES == 3840
+    assert bot_module.PIPE_PREBUFFER_FRAMES * bot_module.PIPE_PREBUFFER_FRAME_MS == 1200
+    assert len(FAKE_PCM_FRAME) == bot_module.PIPE_PREBUFFER_FRAME_BYTES
+
+
+def test_piped_ytdl_source_prebuffer_collects_frames_in_order_and_read_drains_them_first(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    frames = [b"frame-1", b"frame-2", b"frame-3", b"frame-4"]
+    monkeypatch.setattr(
+        bot_module.discord,
+        "FFmpegPCMAudio",
+        lambda source, **kwargs: FakeFFmpegPCMAudio(
+            source, frames=list(frames), **kwargs
+        ),
+    )
+    source = bot_module.PipedYTDLSource("https://www.youtube.com/watch?v=prebuf1")
+    try:
+        assert list(source._buffer) == []
+        assert source.prebuffer(frames=3) == 3
+        assert list(source._buffer) == frames[:3]
+        assert source.audio.read_calls == 3
+
+        # read() 는 audio.read() 를 다시 부르지 않고 선버퍼에서 순서대로 꺼낸다
+        assert source.read() == b"frame-1"
+        assert source.read() == b"frame-2"
+        assert source.read() == b"frame-3"
+        assert source.audio.read_calls == 3
+        # 버퍼가 빈 뒤에야 audio.read() 에서 꺼낸다
+        assert source.read() == b"frame-4"
+        assert source.audio.read_calls == 4
+        assert source.read() == b""
+        assert source.audio.read_calls == 5
+    finally:
+        source.cleanup()
+
+
+def test_piped_ytdl_source_prebuffer_stops_at_eof_and_is_cleared_by_cleanup(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    monkeypatch.setattr(
+        bot_module.discord,
+        "FFmpegPCMAudio",
+        lambda source, **kwargs: FakeFFmpegPCMAudio(
+            source, frames=[b"a", b"b"], **kwargs
+        ),
+    )
+    source = bot_module.PipedYTDLSource("https://www.youtube.com/watch?v=prebuf2")
+    # 요청한 60프레임보다 먼저 EOF(b"")를 만나면 거기서 멈추고 모은 수만 돌려준다
+    assert source.prebuffer() == 2
+    assert list(source._buffer) == [b"a", b"b"]
+    assert source.audio.read_calls == 3  # a, b, EOF
+    source.cleanup()
+    assert list(source._buffer) == []
+    assert source.read() == b""
+    assert source.prebuffer() == 0
+
+
+def test_piped_ytdl_source_prebuffer_stops_when_cleanup_runs_midway(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    holder = {}
+
+    class CleanupDuringRead(FakeFFmpegPCMAudio):
+        def read(self):
+            self.read_calls += 1
+            frame = self.frames.popleft() if self.frames else b""
+            if self.read_calls == 2:
+                holder["source"].cleanup()
+            return frame
+
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", CleanupDuringRead)
+    source = bot_module.PipedYTDLSource("https://www.youtube.com/watch?v=prebuf3")
+    holder["source"] = source
+    assert source.prebuffer(frames=5) == 1
+    assert source._closed is True
+    assert list(source._buffer) == []
+    assert source.read() == b""
+    assert fake_ytdlp_pipe_process[0].terminate_calls == 1
+    assert source.audio.cleanup_calls == 1
 
 
 def test_piped_ytdl_source_does_not_pass_aresample_or_thread_queue_size_to_ffmpeg(
@@ -2568,13 +2673,22 @@ def test_piped_ytdl_source_cleanup_terminates_process_and_closes_stdout(
     assert source.audio.pipe is True
     assert source.audio.before_options == bot_module.PIPE_FFMPEG_BEFORE_OPTIONS
     assert source.audio.options == bot_module.PIPE_FFMPEG_OPTIONS
-    assert source.read() == b""
+    # 선버퍼링 전에는 버퍼가 비어 있고, read() 는 audio.read() 에서 프레임을 꺼낸다
+    assert list(source._buffer) == []
+    assert source.read() == FAKE_PCM_FRAME
+    assert source.audio.read_calls == 1
     assert source.is_opus() is False
+
+    # 선버퍼링으로 채운 프레임은 cleanup() 이 지우고, 그 뒤 read() 는 b"" 다
+    assert source.prebuffer(frames=2) == 2
+    assert len(source._buffer) == 2
 
     source.cleanup()
     source.cleanup()  # 여러 번 불러도 안전하다
 
     assert source._closed is True
+    assert list(source._buffer) == []
+    assert source.read() == b""
     assert proc.terminate_calls == 1
     assert proc.kill_calls == 0
     assert proc.wait_calls
@@ -2630,6 +2744,230 @@ def test_advance_plays_stream_track_through_ytdlp_pipe_without_temp_file(
     assert played.original.audio.options == bot_module.PIPE_FFMPEG_OPTIONS
     assert not any("임시로 내려받아" in str(m.get("content")) for m in channel.sent)
     assert not any("스트리밍 재생에 실패" in str(m.get("content")) for m in channel.sent)
+    # 재생을 시작하기 전에 1.2초(60프레임)를 미리 채워 두었다
+    assert played.original.audio.read_calls == bot_module.PIPE_PREBUFFER_FRAMES
+    assert played.original.read() == FAKE_PCM_FRAME
+    assert played.original.audio.read_calls == bot_module.PIPE_PREBUFFER_FRAMES
+
+
+def test_advance_finishes_prebuffer_before_calling_voice_client_play(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    order = []
+    original_prebuffer = bot_module.PipedYTDLSource.prebuffer
+
+    def spy_prebuffer(self, frames=bot_module.PIPE_PREBUFFER_FRAMES):
+        result = original_prebuffer(self, frames)
+        order.append(("prebuffer", result))
+        return result
+
+    monkeypatch.setattr(bot_module.PipedYTDLSource, "prebuffer", spy_prebuffer)
+
+    class RecordingVoiceClient(FakeVoiceClient):
+        def play(self, source, after=None):
+            order.append(("play", len(getattr(source.original, "_buffer", []))))
+            super().play(source, after)
+
+    bot = bot_module.MusicBot()
+    vc = RecordingVoiceClient()
+    guild = FakeGuild(71, vc)
+    state = bot.get_state(71)
+    state.queue.append(make_track(title="선버퍼 곡"))
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: None)
+
+    async def scenario():
+        await bot.advance(guild, state)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+    # prebuffer 가 60프레임을 다 채운 뒤에야 voice_client.play() 가 불린다
+    assert order == [("prebuffer", 60), ("play", 60)]
+    assert len(vc.played) == 1
+    source = vc.played[0]["source"].original
+    assert isinstance(source, bot_module.PipedYTDLSource)
+    assert source.audio.read_calls == 60
+    # play() 직후 첫 read() 는 버퍼에서 바로 나와 멈추지 않는다
+    assert source.read() == FAKE_PCM_FRAME
+    assert source.audio.read_calls == 60
+
+
+def test_advance_prebuffer_zero_frame_eof_logs_failure_and_retries_next_client_without_playing(
+    monkeypatch, caplog
+):
+    spawned = []
+    stderr_bytes = (
+        b"ERROR: [youtube] Y9CbnkkKIs0: Sign in to confirm you're not a bot. "
+        b"HTTP Error 403: Forbidden\n"
+    )
+
+    def spawn(command):
+        proc = FakePipeProcess(command)
+        proc.stderr = io.BytesIO(stderr_bytes)
+        proc.returncode = 1 if len(spawned) == 0 else None
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(bot_module, "spawn_ytdlp_pipe_process", spawn)
+
+    audio_sources = []
+
+    class StartupFailingThenOkFFmpeg(FakeFFmpegPCMAudio):
+        def __init__(self, source, **kwargs):
+            # 첫 시도(yt-dlp 403)는 ffmpeg 가 즉시 EOF 를 내 0프레임이다
+            frames = [] if len(audio_sources) == 0 else None
+            super().__init__(source, frames=frames, **kwargs)
+            audio_sources.append(self)
+
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", StartupFailingThenOkFFmpeg)
+
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(72, vc)
+    state = bot.get_state(72)
+    channel = FakeChannel()
+    state.text_channel = channel
+    track = make_track(title="선버퍼 실패 곡", duration=213.0)
+    state.queue.append(track)
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: None)
+
+    async def scenario():
+        with caplog.at_level(logging.WARNING, logger="music-bot"):
+            await bot.advance(guild, state)
+            await asyncio.sleep(0.01)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+    # 첫 파이프는 play() 를 부르지 않고 바로 정리됐다 (가짜 재생 없음)
+    assert len(spawned) == 2
+    assert audio_sources[0].read_calls == 1  # 즉시 EOF 한 번으로 0프레임 판정
+    assert audio_sources[0].cleanup_calls == 1
+    assert spawned[0].stdout.closed
+    assert len(vc.played) == 1
+    played = vc.played[0]["source"].original
+    assert isinstance(played, bot_module.PipedYTDLSource)
+    assert played.player_client == "android"
+    assert state.current is not track
+    assert state.current.pipe_player_client == "android"
+    assert state.current.title == track.title
+    # 0프레임 시작 실패도 yt-dlp 실패 스냅샷과 선버퍼 실패가 로그에 남는다
+    assert any(
+        "yt-dlp 파이프 비정상 종료(code=1" in record.getMessage()
+        for record in caplog.records
+    )
+    assert any("403: Forbidden" in record.getMessage() for record in caplog.records)
+    assert any("선버퍼 0프레임" in record.getMessage() for record in caplog.records)
+    assert any("다시 시도할게요" in str(m.get("content")) for m in channel.sent)
+    assert any("`android` 클라이언트로" in str(m.get("content")) for m in channel.sent)
+
+
+def test_advance_prebuffer_zero_frame_eof_falls_back_to_local_download_when_no_next_client(
+    tmp_path, monkeypatch, caplog
+):
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}prebuffail"
+    local_file = make_temp_audio(temp_dir, "audio.webm")
+
+    spawned = []
+
+    def spawn(command):
+        proc = FakePipeProcess(command)
+        proc.stderr = io.BytesIO(b"ERROR: Sign in to confirm you're not a bot.\n")
+        proc.returncode = 1
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(bot_module, "spawn_ytdlp_pipe_process", spawn)
+
+    class EmptyFFmpegPCMAudio(FakeFFmpegPCMAudio):
+        def __init__(self, source, **kwargs):
+            super().__init__(source, frames=[], **kwargs)
+
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", EmptyFFmpegPCMAudio)
+
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(75, vc)
+    state = bot.get_state(75)
+    channel = FakeChannel()
+    state.text_channel = channel
+    # 마지막 클라이언트(web_safari)라서 다음 클라이언트가 없어 바로 로컬 폴백으로 간다
+    track = make_track(
+        title="마지막 클라이언트 실패 곡", duration=213.0, pipe_player_client="web_safari"
+    )
+    state.queue.append(track)
+    download_calls = []
+    monkeypatch.setattr(
+        bot, "_download_track_sync", lambda t: download_calls.append(t) or str(local_file)
+    )
+
+    async def scenario():
+        with caplog.at_level(logging.WARNING, logger="music-bot"):
+            await bot.advance(guild, state)
+            await asyncio.sleep(0.01)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+    assert len(spawned) == 1
+    assert spawned[0].stdout.closed
+    assert any("선버퍼 0프레임" in record.getMessage() for record in caplog.records)
+    assert download_calls == [track]
+    assert len(vc.played) == 1
+    fallback_source = vc.played[0]["source"]
+    assert isinstance(fallback_source.original, EmptyFFmpegPCMAudio)
+    assert fallback_source.original.source == str(local_file)
+    assert state.current is not None
+    assert state.current.local_path == str(local_file)
+    assert state.current.retried_download is True
+    assert any("임시로 내려받아" in str(m.get("content")) for m in channel.sent)
+
+
+@pytest.mark.parametrize("cancel_kind", ["skip", "stop_or_leave", "disconnect", "cleanup"])
+def test_advance_does_not_call_play_when_playback_cancelled_during_prebuffer(
+    monkeypatch, fake_ytdlp_pipe_process, cancel_kind
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(73, vc)
+    state = bot.get_state(73)
+    state.queue.append(make_track(title="선버퍼 중 취소될 곡"))
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: None)
+
+    def fake_prebuffer(self, frames=bot_module.PIPE_PREBUFFER_FRAMES):
+        if cancel_kind == "skip":
+            state.skip_requested = True
+        elif cancel_kind == "stop_or_leave":
+            # ?정지·?나가기는 state.token 을 올려 진행 중인 재생을 무효로 만든다
+            state.token += 1
+        elif cancel_kind == "disconnect":
+            vc.connected = False
+        elif cancel_kind == "cleanup":
+            self.cleanup()
+        return 3
+
+    monkeypatch.setattr(bot_module.PipedYTDLSource, "prebuffer", fake_prebuffer)
+
+    async def scenario():
+        await bot.advance(guild, state)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+    assert vc.played == []
+    assert state.current is None
+    assert state.current_source is None
+    assert fake_ytdlp_pipe_process[0].terminate_calls == 1
 
 
 def test_advance_falls_back_to_temp_download_once_when_pipe_stream_ends_early(
@@ -2909,7 +3247,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 8.3"
+    assert lines[1] == "음악 명령어 · Bot UI 9.0"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3003,7 +3341,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 8.3"
+    assert embed.title == "음악 명령어 · Bot UI 9.0"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3016,7 +3354,7 @@ def test_help_embed_uses_question_mark_prefix():
 
 
 # ---------------------------------------------------------------------------
-# 5-2) 도움말 음악·기능 탭 분리 (Bot UI 8.3)
+# 5-2) 도움말 음악·기능 탭 분리 (Bot UI 9.0)
 # ---------------------------------------------------------------------------
 HELP_MUSIC_FIELDS = {
     "?재생 <검색어 또는 URL>",
@@ -3045,22 +3383,22 @@ HELP_FEATURE_FIELDS = {
 }
 
 
-def test_bot_ui_8_3_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "8.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "8.3"
-    assert bot_module.load_bot_ui_version() == "8.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 8.3"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*"
+def test_bot_ui_9_0_version_file_default_greeting_and_version_command():
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "9.0"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.0"
+    assert bot_module.load_bot_ui_version() == "9.0"
+    assert bot_module.format_bot_ui_version() == "Bot UI 9.0"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 8.3"
+    assert embed.title == "음악 명령어 · Bot UI 9.0"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3084,7 +3422,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 8.3"
+    assert embed.title == "기능 명령어 · Bot UI 9.0"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3118,7 +3456,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 8.3"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 9.0"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3129,24 +3467,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 8.3"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 9.0"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 8.3", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 8.3", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 8.3", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 8.3", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 8.3", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 8.3", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 8.3", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 8.3", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 8.3", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 8.3", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 8.3", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 9.0", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 9.0", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 9.0", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 9.0", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 9.0", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 9.0", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 9.0", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 9.0", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 9.0", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 9.0", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 9.0", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -10186,7 +10524,7 @@ def test_fetch_git_update_subjects_reads_prev_head_range_without_hashes(monkeypa
 
     async def fake_exec(*args, **kwargs):
         calls.append(args)
-        assert args == ("git", "log", "--format=%s", "--no-merges", "aaa1111..HEAD")
+        assert args == ("git", "log", "--format=%s%x1f%b%x1e", "--no-merges", "aaa1111..HEAD")
         return _FakeGitProcess(
             stdout="새 기능 추가\n업데이트 완료 메시지 개선\n".encode("utf-8")
         )
@@ -10195,7 +10533,7 @@ def test_fetch_git_update_subjects_reads_prev_head_range_without_hashes(monkeypa
     subjects = asyncio.run(bot_module.fetch_git_update_subjects("aaa1111"))
 
     assert subjects == ["새 기능 추가", "업데이트 완료 메시지 개선"]
-    assert calls == [("git", "log", "--format=%s", "--no-merges", "aaa1111..HEAD")]
+    assert calls == [("git", "log", "--format=%s%x1f%b%x1e", "--no-merges", "aaa1111..HEAD")]
     assert "--oneline" not in calls[0]
 
 
@@ -10206,15 +10544,15 @@ def test_fetch_git_update_subjects_falls_back_to_latest_subject_when_range_empty
         calls.append(args)
         if args[-1] == "aaa1111..HEAD":
             return _FakeGitProcess(stdout=b"")
-        assert args == ("git", "log", "-1", "--format=%s")
+        assert args == ("git", "log", "-1", "--format=%s%x1f%b%x1e")
         return _FakeGitProcess(stdout="업데이트 명령 추가\n".encode("utf-8"))
 
     monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
 
     assert asyncio.run(bot_module.fetch_git_update_subjects("aaa1111")) == ["업데이트 명령 추가"]
     assert calls == [
-        ("git", "log", "--format=%s", "--no-merges", "aaa1111..HEAD"),
-        ("git", "log", "-1", "--format=%s"),
+        ("git", "log", "--format=%s%x1f%b%x1e", "--no-merges", "aaa1111..HEAD"),
+        ("git", "log", "-1", "--format=%s%x1f%b%x1e"),
     ]
 
 
@@ -10227,7 +10565,7 @@ def test_fetch_git_update_subjects_falls_back_when_prev_head_missing_or_git_fail
 
     monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
     assert asyncio.run(bot_module.fetch_git_update_subjects("")) == ["최신 커밋 제목"]
-    assert calls == [("git", "log", "-1", "--format=%s")]
+    assert calls == [("git", "log", "-1", "--format=%s%x1f%b%x1e")]
 
     async def failing_exec(*args, **kwargs):
         raise FileNotFoundError("git")
@@ -10243,12 +10581,12 @@ def test_fetch_git_update_subjects_falls_back_when_range_errors(monkeypatch):
         calls.append(args)
         if args[-1] == "bad..HEAD":
             return _FakeGitProcess(returncode=128, stderr=b"fatal: bad revision\n")
-        assert args == ("git", "log", "-1", "--format=%s")
+        assert args == ("git", "log", "-1", "--format=%s%x1f%b%x1e")
         return _FakeGitProcess(stdout="제목\n".encode("utf-8"))
 
     monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
     assert asyncio.run(bot_module.fetch_git_update_subjects("bad")) == ["제목"]
-    assert calls[-1] == ("git", "log", "-1", "--format=%s")
+    assert calls[-1] == ("git", "log", "-1", "--format=%s%x1f%b%x1e")
 
 
 def test_clean_update_note_line_strips_hash_colon_detail_and_mentions():
@@ -10289,6 +10627,37 @@ def test_format_update_notes_caps_at_five_lines_and_adds_more_count():
         "업데이트 내용",
         "- 하나",
         "- 둘",
+    ]
+
+
+def test_format_update_notes_indents_reason_line_only_when_present():
+    assert bot_module.format_update_notes(
+        [
+            "파이프 재생 1.2초 선버퍼링 추가 및 업데이트 사유 표시 (Bot UI 9.0)"
+            "\n사유: 노래 시작할 때 배속되고 가끔 끊기는 문제 수정, 패치 사유 함께 표시",
+            "볼륨 버튼 추가",
+        ]
+    ) == [
+        "업데이트 내용",
+        "- 파이프 재생 1.2초 선버퍼링 추가 및 업데이트 사유 표시 (Bot UI 9.0)",
+        "  사유: 노래 시작할 때 배속되고 가끔 끊기는 문제 수정, 패치 사유 함께 표시",
+        "- 볼륨 버튼 추가",
+    ]
+    # 사유가 비어 있거나 `사유:` 접두사가 아니면 제목만 보여 준다
+    assert bot_module.format_update_notes(
+        ["제목 하나\n사유:   ", "제목 둘\n이유: 사유 아님", "제목 셋"]
+    ) == [
+        "업데이트 내용",
+        "- 제목 하나",
+        "- 제목 둘",
+        "- 제목 셋",
+    ]
+    # 사유 줄은 멘션 알림을 막고 마크다운을 이스케이프한다
+    noted = bot_module.format_update_notes(["제목\n사유: @everyone *공지*"])
+    assert noted == [
+        "업데이트 내용",
+        "- 제목",
+        "  사유: @\u200beveryone \\*공지\\*",
     ]
 
 
@@ -10359,12 +10728,12 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_8_3():
+def test_version_file_exists_with_9_0():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "8.3\n"
-    assert bot_module.load_bot_ui_version() == "8.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 8.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "8.3"
+    assert version_path.read_text(encoding="utf-8") == "9.0\n"
+    assert bot_module.load_bot_ui_version() == "9.0"
+    assert bot_module.format_bot_ui_version() == "Bot UI 9.0"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.0"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -10379,10 +10748,10 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "9.0"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "8.3"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "9.0"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "8.3"
+    assert bot_module.load_bot_ui_version(str(missing)) == "9.0"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -10394,14 +10763,14 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(8.3)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*"
-    assert bot_module.format_startup_greeting("8.3") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*"
+    # version 생략 시 VERSION 파일(9.0)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
+    assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*"
-    assert bot_module.format_bot_ui_brand("8.3") == "𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
+    assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
 
@@ -10453,20 +10822,20 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
 
 def test_version_command_reflects_changed_version_file(tmp_path, monkeypatch):
     changed = tmp_path / "VERSION"
-    changed.write_text("9.0\n", encoding="utf-8")
+    changed.write_text("9.1\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
     ctx = FakeContext(FakeGuild(96, FakeVoiceClient()), channel=FakeChannel())
 
     asyncio.run(bot_module.version_command.callback(ctx))
 
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟏*",), {})
 
 
 def test_help_embed_lists_version_command_without_description_or_footer():
@@ -10492,7 +10861,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -10538,8 +10907,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot._startup_greeting_sent is True
 
 
@@ -10590,7 +10959,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟑*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -10661,18 +11030,18 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 8.3"
+    assert _embed_fields(embed)["버전"] == "Bot UI 9.0"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
-    changed.write_text("9.0\n", encoding="utf-8")
+    changed.write_text("9.1\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
-    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 9.0"
+    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 9.1"
 
     ctx = FakeContext(FakeGuild(99, FakeVoiceClient()))
     asyncio.run(bot_module.help_command.callback(ctx))
     help_embed = ctx.sent[-1][1]["embed"]
-    assert help_embed.title == "음악 명령어 · Bot UI 9.0"
+    assert help_embed.title == "음악 명령어 · Bot UI 9.1"
     assert getattr(help_embed.footer, "text", None) in (None, "")
 
 
@@ -10680,7 +11049,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "8.3" in readme
+    assert "9.0" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -10694,7 +11063,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟖.𝟑*" in env_example
+    assert "*𝟗.𝟎*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -11758,7 +12127,7 @@ def test_send_admin_private_direct_content_and_embed():
 
 
 # ---------------------------------------------------------------------------
-# 14) 최근 업데이트 내용 (?최근 업데이트 내용 · Bot UI 8.3)
+# 14) 최근 업데이트 내용 (?최근 업데이트 내용 · Bot UI 9.0)
 # ---------------------------------------------------------------------------
 def _async_value(value):
     async def _coro():
@@ -11789,7 +12158,7 @@ def test_fetch_recent_update_lines_defaults_to_three_hash_free_cleaned_lines(mon
     assert bot_module.RECENT_UPDATE_DEFAULT_LIMIT == 3
     assert len(calls) == 1
     args, directory, timeout = calls[0]
-    assert args == ["log", "-n", "3", "--pretty=format:%s"]
+    assert args == ["log", "-n", "3", "--pretty=format:%s%x1f%b%x1e"]
     assert "%H" not in " ".join(args) and "hash" not in " ".join(args)
     assert directory == bot_module.BASE_DIR
     assert timeout == bot_module.UPDATE_COMMIT_TIMEOUT_SECONDS
@@ -11835,7 +12204,7 @@ def test_fetch_recent_update_lines_returns_empty_on_git_error_or_exception(monke
 
 def test_fetch_recent_update_lines_respects_custom_limit(monkeypatch):
     async def fake_run_git(args, *, directory=None, timeout=None):
-        assert args == ["log", "-n", "5", "--pretty=format:%s"]
+        assert args == ["log", "-n", "5", "--pretty=format:%s%x1f%b%x1e"]
         return (0, "\n".join(f"변경 {i}" for i in range(1, 8)), "")
 
     monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
@@ -11848,16 +12217,91 @@ def test_fetch_recent_update_lines_respects_custom_limit(monkeypatch):
     ]
 
 
+def test_fetch_recent_update_lines_renders_reason_line_only_when_commit_has_it(monkeypatch):
+    rs = "\x1e"
+    us = "\x1f"
+
+    async def fake_run_git(args, *, directory=None, timeout=None):
+        assert args == ["log", "-n", "3", "--pretty=format:%s%x1f%b%x1e"]
+        stdout = (
+            f"파이프 재생 1.2초 선버퍼링 추가 및 업데이트 사유 표시 (Bot UI 9.0){us}\n"
+            "사유: 노래 시작할 때 배속되고 가끔 끊기는 문제 수정, 패치 사유 함께 표시\n"
+            f"{rs}\n"
+            f"볼륨 버튼 추가{us}\n{rs}\n"
+            f"제목만 있는 커밋{us}본문에 이유: 사유가 아닌 줄\n{rs}"
+        )
+        return (0, stdout, "")
+
+    monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
+
+    lines = asyncio.run(bot_module.fetch_recent_update_lines())
+
+    assert lines == [
+        "파이프 재생 1.2초 선버퍼링 추가 및 업데이트 사유 표시 (Bot UI 9.0)"
+        "\n사유: 노래 시작할 때 배속되고 가끔 끊기는 문제 수정, 패치 사유 함께 표시",
+        "볼륨 버튼 추가",
+        "제목만 있는 커밋",
+    ]
+    # `?최근 업데이트 내용` 임베드에서 사유는 제목 아래 두 칸 들여쓴 줄로 나온다
+    bullets = bot_module.format_recent_update_lines(lines)
+    assert bullets == [
+        "- 파이프 재생 1.2초 선버퍼링 추가 및 업데이트 사유 표시 (Bot UI 9.0)",
+        "  사유: 노래 시작할 때 배속되고 가끔 끊기는 문제 수정, 패치 사유 함께 표시",
+        "- 볼륨 버튼 추가",
+        "- 제목만 있는 커밋",
+    ]
+    embed = bot_module.build_recent_updates_embed(lines)
+    assert embed.description == "\n".join(bullets)
+    assert "사유:" not in embed.description.split("- 볼륨 버튼 추가")[1]
+
+
+def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_update_command(
+    monkeypatch,
+):
+    rs = "\x1e"
+    us = "\x1f"
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        stdout = (
+            f"파이프 재생 1.2초 선버퍼링 추가 및 업데이트 사유 표시 (Bot UI 9.0){us}\n"
+            "사유: 노래 시작할 때 배속되고 가끔 끊기는 문제 수정, 패치 사유 함께 표시\n"
+            f"{rs}\n"
+            f"볼륨 버튼 추가{us}\n{rs}"
+        )
+        return _FakeGitProcess(stdout=stdout.encode("utf-8"))
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
+
+    entries = asyncio.run(bot_module.fetch_git_update_subjects("aaa1111"))
+
+    assert calls == [
+        ("git", "log", "--format=%s%x1f%b%x1e", "--no-merges", "aaa1111..HEAD")
+    ]
+    assert entries == [
+        "파이프 재생 1.2초 선버퍼링 추가 및 업데이트 사유 표시 (Bot UI 9.0)"
+        "\n사유: 노래 시작할 때 배속되고 가끔 끊기는 문제 수정, 패치 사유 함께 표시",
+        "볼륨 버튼 추가",
+    ]
+    assert bot_module.format_update_notes(entries) == [
+        "업데이트 내용",
+        "- 파이프 재생 1.2초 선버퍼링 추가 및 업데이트 사유 표시 (Bot UI 9.0)",
+        "  사유: 노래 시작할 때 배속되고 가끔 끊기는 문제 수정, 패치 사유 함께 표시",
+        "- 볼륨 버튼 추가",
+    ]
+
+
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 8.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 9.0)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 8.3)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 9.0)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -11903,7 +12347,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 8.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 9.0)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -11949,7 +12393,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 8.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 9.0)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
