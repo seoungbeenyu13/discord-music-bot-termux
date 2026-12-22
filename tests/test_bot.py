@@ -135,13 +135,15 @@ class FakeContext:
 
 
 class FakeReactableMessage:
-    """접두사 ?재생 반응(🔎) 테스트용 메시지."""
+    """?재생 이모지 반응이 달리지 않는지 확인하는 테스트용 메시지."""
 
     def __init__(self, error=None) -> None:
         self.reactions = []
+        self.reaction_calls = 0
         self.error = error
 
     async def add_reaction(self, emoji) -> None:
+        self.reaction_calls += 1
         if self.error is not None:
             raise self.error
         self.reactions.append(str(emoji))
@@ -3818,7 +3820,7 @@ def test_handle_play_playlist_sends_single_confirmation(monkeypatch):
     assert ctx.sent[0][0][0] == "🎶 플레이리스트에서 **50곡**을 대기열에 추가했어요!"
 
 
-def test_handle_play_prefix_adds_search_reaction_before_extract(monkeypatch):
+def test_handle_play_prefix_does_not_add_search_reaction(monkeypatch):
     bot = bot_module.MusicBot()
     vc = FakeVoiceClient()
     guild = FakeGuild(202, vc)
@@ -3844,22 +3846,16 @@ def test_handle_play_prefix_adds_search_reaction_before_extract(monkeypatch):
     async def fake_advance(g, s):
         order.append("advance")
 
-    original_add_reaction = ctx.message.add_reaction
-
-    async def recording_add_reaction(emoji):
-        order.append("reaction")
-        await original_add_reaction(emoji)
-
-    ctx.message.add_reaction = recording_add_reaction
-
     monkeypatch.setattr(bot, "ensure_voice", fake_ensure_voice)
     monkeypatch.setattr(bot, "extract_tracks", fake_extract_tracks)
     monkeypatch.setattr(bot, "advance", fake_advance)
 
     asyncio.run(bot.handle_play(ctx, "아이유 좋은날"))
 
-    assert ctx.message.reactions == ["🔎"]
-    assert order == ["reaction", "extract", "advance"]
+    # 접두사 ?재생에도 🔎 반응을 달지 않고, 곧바로 검색·재생으로 넘어간다
+    assert ctx.message.reaction_calls == 0
+    assert ctx.message.reactions == []
+    assert order == ["extract", "advance"]
     assert len(ctx.sent) == 1
     assert "재생을 시작할게요!" in ctx.sent[0][0][0]
 
@@ -3895,6 +3891,7 @@ def test_handle_play_slash_command_skips_search_reaction(monkeypatch):
     asyncio.run(bot.handle_play(ctx, "아이유 좋은날"))
 
     # 슬래시 명령은 defer로 표시되므로 메시지 반응을 달지 않는다
+    assert ctx.message.reaction_calls == 0
     assert ctx.message.reactions == []
     assert advance_calls
 
@@ -3931,6 +3928,8 @@ def test_handle_play_ignores_search_reaction_http_error(monkeypatch):
 
     asyncio.run(bot.handle_play(ctx, "아이유 좋은날"))
 
+    # 메시지 반응을 아예 시도하지 않으므로 권한 오류와 무관하게 재생이 진행된다
+    assert ctx.message.reaction_calls == 0
     assert ctx.message.reactions == []
     assert advance_calls
     assert "재생을 시작할게요!" in ctx.sent[-1][0][0]

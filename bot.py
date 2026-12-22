@@ -279,24 +279,6 @@ async def safe_defer(ctx: commands.Context, *, ephemeral: bool = False) -> bool:
         return False
 
 
-async def add_play_search_reaction(ctx: commands.Context) -> None:
-    """접두사 `?재생`에서 검색 중임을 바로 보여 주도록 원본 메시지에 🔎 반응을 단다.
-
-    슬래시 명령(`ctx.interaction` 있음)은 defer('생각 중')로 이미 표시되므로 달지 않고,
-    메시지가 없거나 반응 권한·HTTP 오류가 나도 재생 흐름을 막지 않도록 조용히 무시한다.
-    """
-    if getattr(ctx, "interaction", None) is not None:
-        return
-    message = getattr(ctx, "message", None)
-    add_reaction = getattr(message, "add_reaction", None)
-    if add_reaction is None:
-        return
-    try:
-        await add_reaction("🔎")
-    except (discord.HTTPException, AttributeError, TypeError, RuntimeError) as exc:
-        logger.debug("재생 검색 반응 추가 실패(무시): %s", exc)
-
-
 async def safe_send(ctx: commands.Context, content: Optional[str] = None, **kwargs):
     """ctx.send를 호출하고, 만료된 인터랙션(10062) 등으로 실패하면 ctx.channel.send로 폴백한다."""
     try:
@@ -7542,10 +7524,6 @@ class MusicBot(commands.Bot):
         if guild is None:
             await safe_send(ctx, "서버(길드)에서만 사용할 수 있는 명령어예요.")
             return
-
-        # 접두사 ?재생은 검색을 시작하기 전에 원본 메시지에 🔎 반응을 달아
-        # 검색이 끝나기 전에도 바로 반응 중임을 알린다 (슬래시는 defer로 표시).
-        await add_play_search_reaction(ctx)
 
         # 슬래시 명령은 3초 안에 응답해야 하므로 먼저 '생각 중' 상태로 만들어 둔다.
         # (접두사 명령에서는 아무 일도 하지 않음)
