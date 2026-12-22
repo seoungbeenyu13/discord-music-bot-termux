@@ -2130,7 +2130,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 6.2"
+    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 6.3"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2224,7 +2224,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.2"
+    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.3"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     field_names = [field.name for field in embed.fields]
@@ -9385,12 +9385,12 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_6_2():
+def test_version_file_exists_with_6_3():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "6.2\n"
-    assert bot_module.load_bot_ui_version() == "6.2"
-    assert bot_module.format_bot_ui_version() == "Bot UI 6.2"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "6.2"
+    assert version_path.read_text(encoding="utf-8") == "6.3\n"
+    assert bot_module.load_bot_ui_version() == "6.3"
+    assert bot_module.format_bot_ui_version() == "Bot UI 6.3"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "6.3"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -9398,17 +9398,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  6.2  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "6.2"
+    version_file.write_text("  6.3  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "6.3"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "6.2"
+    assert bot_module.load_bot_ui_version() == "6.3"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "6.2"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "6.3"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "6.2"
+    assert bot_module.load_bot_ui_version(str(missing)) == "6.3"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -9420,12 +9420,12 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(6.2)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*"
+    # version 생략 시 VERSION 파일(6.3)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
 
@@ -9477,20 +9477,20 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
 
 def test_version_command_reflects_changed_version_file(tmp_path, monkeypatch):
     changed = tmp_path / "VERSION"
-    changed.write_text("6.3\n", encoding="utf-8")
+    changed.write_text("7.0\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
     ctx = FakeContext(FakeGuild(96, FakeVoiceClient()), channel=FakeChannel())
 
     asyncio.run(bot_module.version_command.callback(ctx))
 
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*",), {})
 
 
 def test_help_embed_lists_version_command_without_description_or_footer():
@@ -9516,7 +9516,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -9562,7 +9562,7 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*"
     assert bot._startup_greeting_sent is True
 
 
@@ -9613,7 +9613,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -9684,18 +9684,18 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 6.2"
+    assert _embed_fields(embed)["버전"] == "Bot UI 6.3"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
-    changed.write_text("6.3\n", encoding="utf-8")
+    changed.write_text("7.0\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
-    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 6.3"
+    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 7.0"
 
     ctx = FakeContext(FakeGuild(99, FakeVoiceClient()))
     asyncio.run(bot_module.help_command.callback(ctx))
     help_embed = ctx.sent[-1][1]["embed"]
-    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.3"
+    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 7.0"
     assert getattr(help_embed.footer, "text", None) in (None, "")
 
 
@@ -9703,7 +9703,8 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "6.2" in readme
+    assert "6.3" in readme
+    assert "6.2" not in readme
     assert "5.3" not in readme
     assert "X.0 → X.1 → X.2 → X.3 → (X+1).0" in readme
     assert ".3" in readme
@@ -9714,4 +9715,563 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟔.𝟐*" in env_example
+    assert "*𝟔.𝟑*" in env_example
+
+
+# ---------------------------------------------------------------------------
+# 12) 사용자별 노래 단축어 (?단축어)
+# ---------------------------------------------------------------------------
+def _make_shortcut_context(
+    user_id: int,
+    display_name: str = "tester",
+    guild_id: int = 95,
+    content: str | None = None,
+):
+    channel = FakeChannel()
+    ctx = FakeContext(FakeGuild(guild_id, FakeVoiceClient()), channel=channel)
+    ctx.author = FakeUser(display_name)
+    ctx.author.id = user_id
+    if content is not None:
+        ctx.message = types.SimpleNamespace(content=content)
+    return ctx
+
+
+def _make_shortcut_bot(tmp_path):
+    bot = bot_module.MusicBot()
+    bot.shortcuts_path = str(tmp_path / ".shortcuts.json")
+    return bot
+
+
+def test_shortcut_storage_read_write_roundtrip_and_corruption(tmp_path):
+    path = tmp_path / ".shortcuts.json"
+    assert bot_module.read_shortcuts(str(path)) == {"users": {}}
+
+    data = {"users": {"111": {"n": {"name": "N", "query": "엔믹스 노래"}}}}
+    assert bot_module.write_shortcuts(data, str(path)) is True
+    assert not (tmp_path / ".shortcuts.json.tmp").exists()
+    assert bot_module.read_shortcuts(str(path)) == data
+    assert json.loads(path.read_text(encoding="utf-8")) == data
+
+    # 깨진 파일·잘못된 구조는 빈 저장소로 시작한다
+    path.write_text("{not json", encoding="utf-8")
+    assert bot_module.read_shortcuts(str(path)) == {"users": {}}
+    path.write_text("[]", encoding="utf-8")
+    assert bot_module.read_shortcuts(str(path)) == {"users": {}}
+    path.write_text("null", encoding="utf-8")
+    assert bot_module.read_shortcuts(str(path)) == {"users": {}}
+
+    # 예전 guilds 구조만 있으면 무시하고 빈 users 로 시작한다
+    path.write_text(
+        json.dumps(
+            {"guilds": {"95": {"n": {"name": "N", "query": "엔믹스 노래"}}}}
+        ),
+        encoding="utf-8",
+    )
+    assert bot_module.read_shortcuts(str(path)) == {"users": {}}
+
+    # users 와 guilds 가 함께 있어도 users 만 읽는다
+    path.write_text(
+        json.dumps(
+            {
+                "guilds": {"95": {"n": {"name": "N", "query": "옛것"}}},
+                "users": {"1": {"n": {"name": "N", "query": "엔믹스 노래"}}},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    assert bot_module.read_shortcuts(str(path)) == {
+        "users": {"1": {"n": {"name": "N", "query": "엔믹스 노래"}}}
+    }
+
+    # 저장소 폴더가 없으면 저장 실패를 False 로 돌려준다
+    missing = tmp_path / "missing" / ".shortcuts.json"
+    assert bot_module.write_shortcuts(data, str(missing)) is False
+
+
+def test_normalize_shortcut_name_strips_prefix_trims_and_lowercases():
+    assert bot_module.normalize_shortcut_name("?N") == "n"
+    assert bot_module.normalize_shortcut_name("  N  ") == "n"
+    assert bot_module.normalize_shortcut_name("?엔믹스") == "엔믹스"
+    assert bot_module.normalize_shortcut_name("??N") == "n"
+    assert bot_module.normalize_shortcut_name("") == ""
+    assert bot_module.normalize_shortcut_name("?") == ""
+    assert bot_module.normalize_shortcut_name(None) == ""
+
+
+def test_lookup_shortcut_is_case_insensitive_per_user():
+    data = {
+        "users": {
+            "1": {"n": {"name": "N", "query": "엔믹스 노래"}},
+            "2": {"n": {"name": "n", "query": "아이유 좋은날"}},
+        }
+    }
+
+    assert bot_module.lookup_shortcut(data, 1, "N") == {
+        "name": "N",
+        "query": "엔믹스 노래",
+    }
+    assert bot_module.lookup_shortcut(data, 1, "n") == {
+        "name": "N",
+        "query": "엔믹스 노래",
+    }
+    assert bot_module.lookup_shortcut(data, 1, "?N") == {
+        "name": "N",
+        "query": "엔믹스 노래",
+    }
+    assert bot_module.lookup_shortcut(data, "2", "N") == {
+        "name": "n",
+        "query": "아이유 좋은날",
+    }
+    assert bot_module.lookup_shortcut(data, 3, "N") is None
+    assert bot_module.lookup_shortcut(data, 1, "X") is None
+    assert bot_module.lookup_shortcut(data, 1, "") is None
+
+
+def test_validate_shortcut_name_accepts_harmless_and_rejects_reserved_or_bad():
+    assert bot_module.validate_shortcut_name("N") == ("N", None)
+    assert bot_module.validate_shortcut_name("?N") == ("N", None)
+    assert bot_module.validate_shortcut_name("엔믹스") == ("엔믹스", None)
+    assert bot_module.validate_shortcut_name("a" * 20) == ("a" * 20, None)
+
+    # 이미 있는 명령어·별칭은 대소문자 구분 없이 막는다
+    for reserved in [
+        "재생",
+        "p",
+        "P",
+        "play",
+        "Play",
+        "v",
+        "vol",
+        "버전",
+        "상태",
+        "검색",
+        "급식",
+        "시간표",
+        "브리핑",
+        "업데이트",
+        "도움말",
+        "단축어",
+        "단축",
+        "shortcut",
+        "목록",
+        "help",
+    ]:
+        display, error = bot_module.validate_shortcut_name(reserved)
+        assert display is None
+        assert "이미 있는 명령어" in error
+
+    for bad in ["", "   ", "?", "??", "내 곡", "a" * 21]:
+        display, error = bot_module.validate_shortcut_name(bad)
+        assert display is None
+        assert error
+
+
+def test_shortcut_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("단축어")
+    assert command is not None
+    assert command.name == "단축어"
+    assert set(command.aliases) == {"shortcut", "단축"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert command.app_command.name == "단축어"
+    assert registered_bot.tree.get_command("단축어") is not None
+
+    called = []
+
+    async def fake_handle_shortcut(context, option=""):
+        called.append((context, option))
+
+    monkeypatch.setattr(registered_bot, "handle_shortcut", fake_handle_shortcut)
+
+    contents = [
+        "?단축어",
+        "?단축어 목록",
+        "?단축어 설정 N 엔믹스 노래",
+        "?단축어 설정",
+        "?단축어 설정 삭제 N",
+        "?단축어 추가 N 엔믹스 노래",
+        "?단축어 삭제 N",
+    ]
+    for content in contents:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "단축어"
+        asyncio.run(registered_bot.invoke(ctx))
+
+    assert [option for _, option in called] == [
+        "",
+        "목록",
+        "설정 N 엔믹스 노래",
+        "설정",
+        "설정 삭제 N",
+        "추가 N 엔믹스 노래",
+        "삭제 N",
+    ]
+
+    for content in ["?shortcut", "?단축"]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "단축어"
+
+
+def test_handle_shortcut_add_list_delete_flow(tmp_path):
+    bot = _make_shortcut_bot(tmp_path)
+    ctx = _make_shortcut_context(101, "성빈")
+
+    asyncio.run(bot.handle_shortcut(ctx, ""))
+    assert ctx.sent[-1] == (("저장된 단축어가 없어요.",), {})
+
+    asyncio.run(bot.handle_shortcut(ctx, "추가 N 엔믹스 노래"))
+    assert ctx.sent[-1] == (("단축어 ?N -> 엔믹스 노래 저장했어요.",), {})
+    assert bot_module.read_shortcuts(bot.shortcuts_path) == {
+        "users": {"101": {"n": {"name": "N", "query": "엔믹스 노래"}}}
+    }
+
+    # 목록 (빼기 ?단축어 와 ?단축어 목록 모두 같은 내용)
+    asyncio.run(bot.handle_shortcut(ctx, "목록"))
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "성빈님의 단축어"
+    assert "`?N` -> 엔믹스 노래" in embed.description
+    assert not _contains_emoji(embed.description)
+    assert getattr(embed.footer, "text", None) in (None, "")
+
+    asyncio.run(bot.handle_shortcut(ctx, ""))
+    embed_bare = ctx.sent[-1][1]["embed"]
+    assert embed_bare.title == "성빈님의 단축어"
+    assert embed_bare.description == embed.description
+
+    # 다시 저장하면 덮어쓰고, 대소문자 무시 키(n)에 화면 이름(N)은 대문자 유지
+    asyncio.run(bot.handle_shortcut(ctx, "추가 ?N 뉴진스 하입보이"))
+    assert ctx.sent[-1] == (("단축어 ?N -> 뉴진스 하입보이 저장했어요.",), {})
+    data = bot_module.read_shortcuts(bot.shortcuts_path)
+    assert list(data["users"]["101"]) == ["n"]
+    assert data["users"]["101"]["n"] == {
+        "name": "N",
+        "query": "뉴진스 하입보이",
+    }
+
+    # 삭제: 없는 이름 안내 → 있는 이름(소문자 n 으로 불러도 저장된 표시 이름 N 으로 확인)
+    asyncio.run(bot.handle_shortcut(ctx, "추가 K 아이유"))
+    asyncio.run(bot.handle_shortcut(ctx, "삭제 X"))
+    assert "찾지 못했어요" in ctx.sent[-1][0][0]
+    asyncio.run(bot.handle_shortcut(ctx, "삭제 n"))
+    assert ctx.sent[-1] == (("단축어 ?N 삭제했어요.",), {})
+    data = bot_module.read_shortcuts(bot.shortcuts_path)
+    assert list(data["users"]["101"]) == ["k"]
+
+    # 삭제 별칭 제거 · del · rm
+    for index, action in enumerate(["제거", "del", "rm"]):
+        name = f"T{index}"
+        asyncio.run(bot.handle_shortcut(ctx, f"추가 {name} 태연"))
+        asyncio.run(bot.handle_shortcut(ctx, f"{action} {name}"))
+        assert ctx.sent[-1] == ((f"단축어 ?{name} 삭제했어요.",), {})
+
+    asyncio.run(bot.handle_shortcut(ctx, "삭제 K"))
+    assert bot_module.read_shortcuts(bot.shortcuts_path) == {"users": {}}
+    asyncio.run(bot.handle_shortcut(ctx, "삭제 K"))
+    assert ctx.sent[-1] == (("저장된 단축어가 없어요.",), {})
+
+    # 검색어를 빼면 저장하지 않는다
+    asyncio.run(bot.handle_shortcut(ctx, "추가 M"))
+    assert "검색어나 URL을 함께 입력해 주세요" in ctx.sent[-1][0][0]
+    assert bot_module.read_shortcuts(bot.shortcuts_path) == {"users": {}}
+
+    # URL · 플레이리스트는 띄어쓰기 없이 그대로 보존한다
+    url = "https://www.youtube.com/playlist?list=PL123"
+    asyncio.run(bot.handle_shortcut(ctx, f"추가 리스트 {url}"))
+    data = bot_module.read_shortcuts(bot.shortcuts_path)
+    assert data["users"]["101"]["리스트"]["query"] == url
+
+
+def test_handle_shortcut_setting_action_lists_usage_and_deletes(tmp_path):
+    bot = _make_shortcut_bot(tmp_path)
+    ctx = _make_shortcut_context(102, "윤재")
+
+    # ?단축어 설정 (인자 없음) → 빈 목록 + 사용법
+    asyncio.run(bot.handle_shortcut(ctx, "설정"))
+    text = ctx.sent[-1][0][0]
+    assert "저장된 단축어가 없어요." in text
+    assert "?단축어 설정 N 엔믹스 노래" in text
+    assert "?단축어 삭제 N" in text
+
+    # ?단축어 설정 N 엔믹스 노래 → 추가와 같다
+    asyncio.run(bot.handle_shortcut(ctx, "설정 N 엔믹스 노래"))
+    assert ctx.sent[-1] == (("단축어 ?N -> 엔믹스 노래 저장했어요.",), {})
+
+    # ?단축어 설정 → 현재 목록 + 사용법
+    asyncio.run(bot.handle_shortcut(ctx, "설정"))
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "윤재님의 단축어"
+    assert "`?N` -> 엔믹스 노래" in embed.description
+    usage = _embed_fields(embed)["사용법"]
+    assert "?단축어 설정 N 엔믹스 노래" in usage
+    assert "?단축어 삭제 N" in usage
+    assert not _contains_emoji(usage)
+
+    # 이름만 적고 검색어를 빼면 안내
+    asyncio.run(bot.handle_shortcut(ctx, "설정 M"))
+    assert "검색어나 URL을 함께 입력해 주세요" in ctx.sent[-1][0][0]
+
+    # ?단축어 설정 삭제 N → 삭제
+    asyncio.run(bot.handle_shortcut(ctx, "설정 삭제 N"))
+    assert ctx.sent[-1] == (("단축어 ?N 삭제했어요.",), {})
+    assert bot_module.read_shortcuts(bot.shortcuts_path) == {"users": {}}
+
+    asyncio.run(bot.handle_shortcut(ctx, "목록"))
+    assert ctx.sent[-1] == (("저장된 단축어가 없어요.",), {})
+
+
+def test_handle_shortcut_rejects_reserved_names_dm_and_save_failure(tmp_path):
+    bot = _make_shortcut_bot(tmp_path)
+    ctx = _make_shortcut_context(103, "성빈")
+
+    asyncio.run(bot.handle_shortcut(ctx, "설정 재생 아이유"))
+    assert "이미 있는 명령어" in ctx.sent[-1][0][0]
+    asyncio.run(bot.handle_shortcut(ctx, "설정 p 아이유"))
+    assert "이미 있는 명령어" in ctx.sent[-1][0][0]
+    assert not (tmp_path / ".shortcuts.json").exists()
+
+    # 길드 없는 DM 은 짧게 안내하고 저장하지 않는다
+    dm = FakeContext(None, channel=FakeChannel())
+    dm.author = ctx.author
+    asyncio.run(bot.handle_shortcut(dm, "설정 N 엔믹스 노래"))
+    assert dm.sent[-1] == (
+        ("이 명령어는 서버 채널에서만 사용할 수 있어요.",),
+        {},
+    )
+    assert not (tmp_path / ".shortcuts.json").exists()
+
+    # 알 수 없는 동작은 사용법 안내
+    asyncio.run(bot.handle_shortcut(ctx, "이상한동작"))
+    assert "알 수 없는 단축어 명령" in ctx.sent[-1][0][0]
+
+    # 저장에 실패하면 짧게 안내
+    bot.shortcuts_path = str(tmp_path / "missing" / ".shortcuts.json")
+    asyncio.run(bot.handle_shortcut(ctx, "설정 N 엔믹스 노래"))
+    assert "저장하지 못했어요" in ctx.sent[-1][0][0]
+
+
+def test_command_not_found_plays_single_letter_shortcut_before_wiki(tmp_path, monkeypatch):
+    bot = _make_shortcut_bot(tmp_path)
+    owner = _make_shortcut_context(201, "성빈")
+    asyncio.run(bot.handle_shortcut(owner, "설정 N 엔믹스 노래"))
+
+    play_calls = []
+
+    async def fake_handle_play(context, query):
+        play_calls.append((context, query))
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("단축어가 매칭되면 위키·웹 검색을 호출하지 않는다")
+
+    monkeypatch.setattr(bot, "handle_play", fake_handle_play)
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", forbidden)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", forbidden)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", forbidden)
+
+    ctx_upper = _make_shortcut_context(201, "성빈", content="?N")
+    ctx_lower = _make_shortcut_context(201, "성빈", content="?n")
+    asyncio.run(
+        bot.on_command_error(ctx_upper, bot_module.commands.CommandNotFound("?N"))
+    )
+    asyncio.run(
+        bot.on_command_error(ctx_lower, bot_module.commands.CommandNotFound("?n"))
+    )
+
+    assert play_calls == [(ctx_upper, "엔믹스 노래"), (ctx_lower, "엔믹스 노래")]
+    assert ctx_upper.sent == []
+    assert ctx_lower.sent == []
+
+
+def test_command_not_found_shortcut_takes_priority_over_wiki_for_longer_name(
+    tmp_path, monkeypatch
+):
+    bot = _make_shortcut_bot(tmp_path)
+    owner = _make_shortcut_context(202, "성빈")
+    asyncio.run(bot.handle_shortcut(owner, "설정 텐코시부키 엔믹스 직캠"))
+
+    play_calls = []
+
+    async def fake_handle_play(context, query):
+        play_calls.append((context, query))
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("단축어가 매칭되면 위키·웹 검색을 호출하지 않는다")
+
+    monkeypatch.setattr(bot, "handle_play", fake_handle_play)
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", forbidden)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", forbidden)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", forbidden)
+
+    ctx = _make_shortcut_context(202, "성빈", content="?텐코시부키")
+    asyncio.run(
+        bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?텐코시부키"))
+    )
+
+    assert play_calls == [(ctx, "엔믹스 직캠")]
+    assert ctx.sent == []
+
+
+def test_command_not_found_without_shortcut_still_falls_through_to_wiki(
+    tmp_path, monkeypatch
+):
+    bot = _make_shortcut_bot(tmp_path)
+    owner = _make_shortcut_context(203, "성빈")
+    asyncio.run(bot.handle_shortcut(owner, "설정 N 엔믹스 노래"))
+
+    wiki_calls = []
+    web_calls = []
+
+    async def fake_fetch(query, **kwargs):
+        wiki_calls.append(query)
+        raise bot_module.WikiError(
+            bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True
+        )
+
+    async def fake_web(query, **kwargs):
+        web_calls.append((query, kwargs))
+        return []
+
+    async def fake_image(query, **kwargs):
+        return None
+
+    async def fake_handle_play(context, query):
+        raise AssertionError("단축어가 없으면 재생을 호출하지 않는다")
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", fake_image)
+    monkeypatch.setattr(bot, "handle_play", fake_handle_play)
+
+    ctx = _make_shortcut_context(203, "성빈", content="?텐코시부키")
+    asyncio.run(
+        bot.on_command_error(ctx, bot_module.commands.CommandNotFound("?텐코시부키"))
+    )
+
+    assert wiki_calls == ["텐코시부키"]
+    assert web_calls == [("텐코시부키", {"limit": 3})]
+
+
+def test_two_users_have_separate_shortcuts_for_same_name(tmp_path, monkeypatch):
+    bot = _make_shortcut_bot(tmp_path)
+    ctx_seongbin = _make_shortcut_context(301, "성빈")
+    ctx_yoonjae = _make_shortcut_context(302, "윤재")
+
+    asyncio.run(bot.handle_shortcut(ctx_seongbin, "설정 N 엔믹스 노래"))
+    asyncio.run(bot.handle_shortcut(ctx_yoonjae, "설정 N 아이유 좋은날"))
+
+    data = bot_module.read_shortcuts(bot.shortcuts_path)
+    assert data["users"]["301"]["n"] == {"name": "N", "query": "엔믹스 노래"}
+    assert data["users"]["302"]["n"] == {
+        "name": "N",
+        "query": "아이유 좋은날",
+    }
+
+    # 목록도 각자 자기 단축어만 보여 준다
+    asyncio.run(bot.handle_shortcut(ctx_seongbin, "목록"))
+    embed_seongbin = ctx_seongbin.sent[-1][1]["embed"]
+    assert embed_seongbin.title == "성빈님의 단축어"
+    assert "엔믹스 노래" in embed_seongbin.description
+    assert "아이유 좋은날" not in embed_seongbin.description
+
+    asyncio.run(bot.handle_shortcut(ctx_yoonjae, "목록"))
+    embed_yoonjae = ctx_yoonjae.sent[-1][1]["embed"]
+    assert embed_yoonjae.title == "윤재님의 단축어"
+    assert "아이유 좋은날" in embed_yoonjae.description
+    assert "엔믹스 노래" not in embed_yoonjae.description
+
+    # 같은 ?N 을 쳐도 각자 자기 노래가 재생된다
+    play_calls = []
+
+    async def fake_handle_play(context, query):
+        play_calls.append((context.author.id, query))
+
+    monkeypatch.setattr(bot, "handle_play", fake_handle_play)
+
+    msg_seongbin = _make_shortcut_context(301, "성빈", content="?N")
+    msg_yoonjae = _make_shortcut_context(302, "윤재", content="?N")
+    asyncio.run(
+        bot.on_command_error(
+            msg_seongbin, bot_module.commands.CommandNotFound("?N")
+        )
+    )
+    asyncio.run(
+        bot.on_command_error(msg_yoonjae, bot_module.commands.CommandNotFound("?N"))
+    )
+
+    assert play_calls == [(301, "엔믹스 노래"), (302, "아이유 좋은날")]
+
+    # 다른 사람만 가진 단축어 이름은 내 단축어로 잡히지 않고 위키 단축 검색으로 넘어간다
+    asyncio.run(bot.handle_shortcut(ctx_seongbin, "설정 텐코시부키 엔믹스 직캠"))
+
+    wiki_calls = []
+
+    async def fake_fetch(query, **kwargs):
+        wiki_calls.append(query)
+        raise bot_module.WikiError(
+            bot_module.WIKI_NOT_FOUND_MESSAGE, not_found=True
+        )
+
+    async def fake_web(query, **kwargs):
+        return []
+
+    async def fake_image(query, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", fake_fetch)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", fake_web)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", fake_image)
+
+    other_user_msg = _make_shortcut_context(302, "윤재", content="?텐코시부키")
+    asyncio.run(
+        bot.on_command_error(
+            other_user_msg, bot_module.commands.CommandNotFound("?텐코시부키")
+        )
+    )
+    assert wiki_calls == ["텐코시부키"]
+    assert play_calls == [(301, "엔믹스 노래"), (302, "아이유 좋은날")]
+
+    # 소유자(301)가 치면 위키가 아니라 자기 단축어로 재생된다
+    owner_msg = _make_shortcut_context(301, "성빈", content="?텐코시부키")
+    asyncio.run(
+        bot.on_command_error(
+            owner_msg, bot_module.commands.CommandNotFound("?텐코시부키")
+        )
+    )
+    assert play_calls[-1] == (301, "엔믹스 직캠")
+    assert wiki_calls == ["텐코시부키"]
+
+
+def test_help_embed_lists_shortcut_command_without_emoji():
+    ctx = FakeContext(FakeGuild(98, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    fields = _embed_fields(embed)
+    shortcut_keys = [name for name in fields if name.startswith("?단축어")]
+    assert len(shortcut_keys) == 1
+    key = shortcut_keys[0]
+    assert key == "?단축어 설정 <이름> <검색어|URL>"
+    assert "?단축어" in fields[key]
+    assert "?단축어 삭제" in fields[key]
+    assert not _contains_emoji(key)
+    assert not _contains_emoji(fields[key])
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert all(name.startswith("?") for name in fields)
+
+
+def test_readme_and_gitignore_document_shortcuts():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "| `/단축어`" in readme
+    assert "`?단축어`" in readme
+    assert "`?단축어 설정 N 엔믹스 노래`" in readme
+    assert "`?단축어 삭제 N`" in readme
+    assert "`?shortcut`" in readme
+    assert "`.shortcuts.json`" in readme
+    assert "사람마다 개인 전용" in readme
+
+    gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert ".shortcuts.json" in gitignore

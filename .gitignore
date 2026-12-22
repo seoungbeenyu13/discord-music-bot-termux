@@ -7,3 +7,4 @@ __pycache__/
 cookies.txt
 .bot_status.json
 .briefing_config.json
+.shortcuts.json

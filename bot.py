@@ -64,7 +64,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "6.2"
+DEFAULT_BOT_UI_VERSION = "6.3"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -97,7 +97,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(6.2)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(6.3)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -108,19 +108,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 6.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 6.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -4565,6 +4565,201 @@ def restart_process() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 노래 단축어 (?단축어) — 사용자별 개인 단축어
+# ---------------------------------------------------------------------------
+SHORTCUTS_FILE_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), ".shortcuts.json"
+)
+SHORTCUT_NAME_MAX_LENGTH = 20
+SHORTCUT_EMPTY_MESSAGE = "저장된 단축어가 없어요."
+SHORTCUT_USAGE_LINES = (
+    f"`{BOT_PREFIX}단축어 설정 N 엔믹스 노래` 처럼 저장하면 `{BOT_PREFIX}N` 한 글자로 바로 재생돼요. "
+    f"목록은 `{BOT_PREFIX}단축어`, 삭제는 `{BOT_PREFIX}단축어 삭제 N`"
+)
+SHORTCUT_LIST_ACTIONS = {"목록", "list", "보기"}
+SHORTCUT_ADD_ACTIONS = {"추가", "설정", "add", "set"}
+SHORTCUT_DELETE_ACTIONS = {"삭제", "제거", "del", "rm"}
+# 봇에 명령어가 아직 등록되기 전이거나 별도 인스턴스로 검사할 때도 막아 두는 기본 예약 이름
+SHORTCUT_RESERVED_DEFAULT_NAMES = {
+    "p",
+    "play",
+    "플레이",
+    "v",
+    "vol",
+    "volume",
+    "재생",
+    "버전",
+    "version",
+    "ver",
+    "상태",
+    "핑",
+    "ping",
+    "status",
+    "검색",
+    "위키",
+    "사전",
+    "wiki",
+    "급식",
+    "점심",
+    "메뉴",
+    "시간표",
+    "수업",
+    "브리핑",
+    "아침브리핑",
+    "날씨",
+    "업데이트",
+    "업뎃",
+    "update",
+    "도움말",
+    "help",
+    "h",
+    "명령어",
+    "단축어",
+    "shortcut",
+    "단축",
+}
+
+
+def strip_shortcut_prefix(name: str) -> str:
+    """단축어 이름 앞의 접두사(? 등)와 앞뒤 공백을 떼어 낸다. (대소문자는 유지)"""
+    text = (name or "").strip()
+    prefixes = [prefix for prefix in (BOT_PREFIX, "?") if prefix]
+    while text:
+        stripped = False
+        for prefix in prefixes:
+            if text.startswith(prefix):
+                text = text[len(prefix):].strip()
+                stripped = True
+                break
+        if not stripped:
+            break
+    return text
+
+
+def normalize_shortcut_name(name: str) -> str:
+    """단축어 이름을 조회 키로 정규화한다. (? 접두사 제거 · 공백 정리 · 소문자)"""
+    return strip_shortcut_prefix(name).lower()
+
+
+def shortcut_reserved_names(bot=None) -> Set[str]:
+    """단축어 이름으로 쓸 수 없는 명령어·별칭 이름 모음 (봇에 등록된 명령어 동적 확인)."""
+    names: Set[str] = set(SHORTCUT_RESERVED_DEFAULT_NAMES)
+    target = bot if bot is not None else globals().get("bot")
+    all_commands = getattr(target, "all_commands", None)
+    if isinstance(all_commands, dict):
+        for key, command in all_commands.items():
+            names.add(normalize_shortcut_name(key))
+            names.add(normalize_shortcut_name(getattr(command, "name", "")))
+            for alias in getattr(command, "aliases", ()) or ():
+                names.add(normalize_shortcut_name(alias))
+    names.discard("")
+    return names
+
+
+def validate_shortcut_name(
+    name: str, bot=None
+) -> Tuple[Optional[str], Optional[str]]:
+    """단축어 이름을 검사한다.
+
+    문제가 없으면 (표시용 이름, None)을, 문제가 있으면 (None, 오류 메시지)를 돌려준다.
+    """
+    display = strip_shortcut_prefix(name)
+    if not display or not normalize_shortcut_name(display):
+        return None, f"단축어 이름을 입력해 주세요. 예: `{BOT_PREFIX}단축어 설정 N 엔믹스 노래`"
+    if any(ch.isspace() for ch in display):
+        return None, (
+            f"단축어 이름에는 공백을 넣을 수 없어요. ({SHORTCUT_NAME_MAX_LENGTH}자 이내 한 단어)"
+        )
+    if len(display) > SHORTCUT_NAME_MAX_LENGTH:
+        return None, f"단축어 이름은 {SHORTCUT_NAME_MAX_LENGTH}자 이내로 입력해 주세요."
+    if normalize_shortcut_name(display) in shortcut_reserved_names(bot):
+        return None, f"`{display}` 은(는) 이미 있는 명령어라 단축어 이름으로 쓸 수 없어요."
+    return display, None
+
+
+def read_shortcuts(path: Optional[str] = None) -> Dict[str, object]:
+    """`.shortcuts.json` 을 읽는다. 없거나 깨져 있으면 빈 저장소로 시작한다.
+
+    저장 구조: {"users": {"<user_id>": {"<key>": {"name": "N", "query": "엔믹스 노래"}}}}
+    사용자마다 개인 단축어를 따로 가진다. 예전 "guilds" 키가 남아 있어도 무시한다.
+    """
+    target = path or SHORTCUTS_FILE_PATH
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    users = data.get("users")
+    if not isinstance(users, dict):
+        users = {}
+    cleaned_users: Dict[str, Dict[str, Dict[str, str]]] = {}
+    for user_key, entries in users.items():
+        if not isinstance(entries, dict):
+            continue
+        cleaned_entries: Dict[str, Dict[str, str]] = {}
+        for key, entry in entries.items():
+            if not isinstance(entry, dict):
+                continue
+            display = str(entry.get("name") or "").strip()
+            query = str(entry.get("query") or "").strip()
+            if not str(key).strip() or not display or not query:
+                continue
+            cleaned_entries[str(key)] = {"name": display, "query": query}
+        if cleaned_entries:
+            cleaned_users[str(user_key)] = cleaned_entries
+    return {"users": cleaned_users}
+
+
+def write_shortcuts(data: Dict[str, object], path: Optional[str] = None) -> bool:
+    """`.shortcuts.json` 을 원자적으로 저장한다. (임시 파일 + os.replace)"""
+    target = path or SHORTCUTS_FILE_PATH
+    users = data.get("users") if isinstance(data, dict) else None
+    payload = {"users": users if isinstance(users, dict) else {}}
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
+def get_user_shortcuts(
+    data: Dict[str, object], user_id: object
+) -> Dict[str, Dict[str, str]]:
+    """저장소에서 한 사용자의 단축어 사전을 꺼낸다. 없으면 빈 dict."""
+    users = data.get("users") if isinstance(data, dict) else None
+    if not isinstance(users, dict) or user_id is None:
+        return {}
+    entries = users.get(str(user_id))
+    return entries if isinstance(entries, dict) else {}
+
+
+def lookup_shortcut(
+    data: Dict[str, object], user_id: object, name: str
+) -> Optional[Dict[str, str]]:
+    """사용자 단축어에서 이름(대소문자 무시)으로 검색어를 찾는다. 없으면 None."""
+    key = normalize_shortcut_name(name)
+    if not key:
+        return None
+    entry = get_user_shortcuts(data, user_id).get(key)
+    if not isinstance(entry, dict):
+        return None
+    query = str(entry.get("query") or "").strip()
+    if not query:
+        return None
+    display = str(entry.get("name") or "").strip() or key
+    return {"name": display, "query": query}
+
+
+# ---------------------------------------------------------------------------
 # 봇 본체
 # ---------------------------------------------------------------------------
 class MusicBot(commands.Bot):
@@ -4592,6 +4787,8 @@ class MusicBot(commands.Bot):
         # 아침 브리핑 설정 파일 (.briefing_config.json)
         self.briefing_config_path: str = BRIEFING_CONFIG_PATH
         self._briefing_task: Optional[asyncio.Task] = None
+        # 사용자별 노래 단축어 저장 파일 (.shortcuts.json)
+        self.shortcuts_path: str = SHORTCUTS_FILE_PATH
         # 시작 환영 메시지는 프로세스당 한 번만 보낸다 (게이트웨이 재연결 스팸 방지)
         self._startup_greeting_sent: bool = False
 
@@ -6328,7 +6525,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     # ----- 봇 주인 전용 업데이트 (?업데이트) -----
@@ -6692,12 +6889,238 @@ class MusicBot(commands.Bot):
         """예전 이름 — `handle_briefing_config` 로 그대로 넘긴다."""
         await self.handle_briefing_config(ctx, mode)
 
+    # ----- 노래 단축어 (?단축어) -----
+    @staticmethod
+    def _shortcut_author(ctx: commands.Context):
+        author = getattr(ctx, "author", None)
+        if author is None:
+            author = getattr(getattr(ctx, "message", None), "author", None)
+        return author
+
+    @classmethod
+    def _shortcut_user_id(cls, ctx: commands.Context) -> Optional[str]:
+        user_id = getattr(cls._shortcut_author(ctx), "id", None)
+        if user_id is None:
+            return None
+        text = str(user_id).strip()
+        return text or None
+
+    @classmethod
+    def _shortcut_display_name(cls, ctx: commands.Context) -> str:
+        author = cls._shortcut_author(ctx)
+        name = (
+            getattr(author, "display_name", None)
+            or getattr(author, "name", None)
+            or "나"
+        )
+        return str(name)
+
+    def find_shortcut(
+        self, user_id: object, name: str
+    ) -> Optional[Dict[str, str]]:
+        """저장된 사용자 단축어 하나를 이름으로 찾는다."""
+        if user_id is None:
+            return None
+        return lookup_shortcut(read_shortcuts(self.shortcuts_path), user_id, name)
+
+    async def handle_shortcut_invocation(
+        self, ctx: commands.Context, term: str
+    ) -> bool:
+        """`?N` 처럼 저장된 단축어로 부르면 그 검색어로 바로 재생한다.
+
+        위키·웹 단축 검색보다 먼저 불러서 한 글자 단축어(?N, ?n)도 동작한다.
+        """
+        tokens = (term or "").split(None, 1)
+        if not tokens:
+            return False
+        shortcut = self.find_shortcut(self._shortcut_user_id(ctx), tokens[0])
+        if shortcut is None:
+            return False
+        await self.handle_play(ctx, shortcut["query"])
+        return True
+
+    def build_shortcut_list_embed(
+        self,
+        ctx: commands.Context,
+        entries: Dict[str, Dict[str, str]],
+        *,
+        with_usage: bool = False,
+    ) -> discord.Embed:
+        owner = safe_plain_text(self._shortcut_display_name(ctx), 40)
+        embed = discord.Embed(title=f"{owner}님의 단축어", color=COLOR_PLAYING)
+        lines: List[str] = []
+        ordered = sorted(
+            entries.values(),
+            key=lambda entry: str(entry.get("name") or "").lower(),
+        )
+        for entry in ordered:
+            display = safe_plain_text(entry.get("name") or "", 40)
+            query = safe_plain_text(entry.get("query") or "", 100)
+            lines.append(f"`{BOT_PREFIX}{display}` -> {query}")
+        embed.description = _clip_embed_value(
+            "\n".join(lines) or SHORTCUT_EMPTY_MESSAGE, 4000
+        )
+        if with_usage:
+            embed.add_field(
+                name="사용법",
+                value=_clip_embed_value(SHORTCUT_USAGE_LINES),
+                inline=False,
+            )
+        return embed
+
+    async def _send_shortcut_list(
+        self,
+        ctx: commands.Context,
+        entries: Dict[str, Dict[str, str]],
+        *,
+        with_usage: bool = False,
+    ) -> None:
+        if not entries:
+            if with_usage:
+                await safe_send(ctx, f"{SHORTCUT_EMPTY_MESSAGE}\n{SHORTCUT_USAGE_LINES}")
+            else:
+                await safe_send(ctx, SHORTCUT_EMPTY_MESSAGE)
+            return
+        await safe_send(
+            ctx,
+            embed=self.build_shortcut_list_embed(ctx, entries, with_usage=with_usage),
+        )
+
+    async def _save_shortcut(
+        self,
+        ctx: commands.Context,
+        data: Dict[str, object],
+        user_id: str,
+        entries: Dict[str, Dict[str, str]],
+        rest: str,
+    ) -> None:
+        parts = (rest or "").strip().split(None, 1)
+        raw_name = parts[0] if parts else ""
+        query = parts[1].strip() if len(parts) > 1 else ""
+        display, error = validate_shortcut_name(raw_name)
+        if error:
+            await safe_send(ctx, error)
+            return
+        if not query:
+            await safe_send(
+                ctx,
+                f"검색어나 URL을 함께 입력해 주세요. "
+                f"예: `{BOT_PREFIX}단축어 설정 {display} 엔믹스 노래`",
+            )
+            return
+
+        key = normalize_shortcut_name(display)
+        entries[key] = {"name": display, "query": query}
+        users = data.get("users")
+        if not isinstance(users, dict):
+            users = {}
+            data["users"] = users
+        users[user_id] = entries
+        if not write_shortcuts(data, self.shortcuts_path):
+            await safe_send(ctx, "단축어를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.")
+            return
+        await safe_send(ctx, f"단축어 {BOT_PREFIX}{display} -> {query} 저장했어요.")
+
+    async def _delete_shortcut(
+        self,
+        ctx: commands.Context,
+        data: Dict[str, object],
+        user_id: str,
+        entries: Dict[str, Dict[str, str]],
+        target: str,
+    ) -> None:
+        key = normalize_shortcut_name(target)
+        if not key:
+            await safe_send(
+                ctx,
+                f"삭제할 단축어 이름을 입력해 주세요. 예: `{BOT_PREFIX}단축어 삭제 N`",
+            )
+            return
+        if key not in entries:
+            if not entries:
+                await safe_send(ctx, SHORTCUT_EMPTY_MESSAGE)
+            else:
+                await safe_send(
+                    ctx, f"`{strip_shortcut_prefix(target)}` 단축어를 찾지 못했어요."
+                )
+            return
+
+        removed = entries.pop(key)
+        display = removed.get("name") or strip_shortcut_prefix(target) or key
+        users = data.get("users")
+        if not isinstance(users, dict):
+            users = {}
+            data["users"] = users
+        if entries:
+            users[user_id] = entries
+        else:
+            users.pop(user_id, None)
+        if not write_shortcuts(data, self.shortcuts_path):
+            await safe_send(ctx, "단축어를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.")
+            return
+        await safe_send(ctx, f"단축어 {BOT_PREFIX}{display} 삭제했어요.")
+
+    async def handle_shortcut(self, ctx: commands.Context, option: str = "") -> None:
+        """`?단축어` — 사용자별 개인 노래 단축어 목록·설정·삭제."""
+        guild = getattr(ctx, "guild", None)
+        if guild is None or getattr(guild, "id", None) is None:
+            await safe_send(ctx, "이 명령어는 서버 채널에서만 사용할 수 있어요.")
+            return
+        user_id = self._shortcut_user_id(ctx)
+        if user_id is None:
+            await safe_send(ctx, "사용자 정보를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.")
+            return
+
+        text = (option or "").strip()
+        action = ""
+        rest = ""
+        if text:
+            parts = text.split(None, 1)
+            action = parts[0]
+            rest = parts[1].strip() if len(parts) > 1 else ""
+        action_key = action.lower()
+
+        data = read_shortcuts(self.shortcuts_path)
+        entries = get_user_shortcuts(data, user_id)
+
+        if not text or action_key in SHORTCUT_LIST_ACTIONS:
+            await self._send_shortcut_list(ctx, entries, with_usage=False)
+            return
+
+        if action_key == "설정" and not rest:
+            await self._send_shortcut_list(ctx, entries, with_usage=True)
+            return
+
+        if action_key in SHORTCUT_ADD_ACTIONS:
+            if action_key == "설정":
+                sub_parts = rest.split(None, 1)
+                if sub_parts and sub_parts[0].lower() in SHORTCUT_DELETE_ACTIONS:
+                    target = sub_parts[1].strip() if len(sub_parts) > 1 else ""
+                    await self._delete_shortcut(ctx, data, user_id, entries, target)
+                    return
+            await self._save_shortcut(ctx, data, user_id, entries, rest)
+            return
+
+        if action_key in SHORTCUT_DELETE_ACTIONS:
+            target = rest.split(None, 1)[0] if rest else ""
+            await self._delete_shortcut(ctx, data, user_id, entries, target)
+            return
+
+        await safe_send(
+            ctx,
+            f"알 수 없는 단축어 명령이에요. 예: `{BOT_PREFIX}단축어 설정 N 엔믹스 노래` · "
+            f"`{BOT_PREFIX}단축어 목록` · `{BOT_PREFIX}단축어 삭제 N`",
+        )
+
     async def handle_command_not_found(self, ctx: commands.Context) -> None:
         message = getattr(ctx, "message", None)
         content = getattr(message, "content", None)
         if not isinstance(content, str) or not content.startswith(BOT_PREFIX):
             return
         term = content[len(BOT_PREFIX):].strip()
+        # 사용자 단축어(?N)를 위키·웹 단축 검색보다 먼저 확인한다 (한 글자 단축어도 동작).
+        if await self.handle_shortcut_invocation(ctx, term):
+            return
         await self.handle_wiki_shorthand(ctx, term)
 
     # ----- 오류 처리 -----
@@ -6998,6 +7421,18 @@ async def leave_command(ctx: commands.Context) -> None:
 
 
 @bot.hybrid_command(
+    name="단축어",
+    aliases=["shortcut", "단축"],
+    description="노래·플레이리스트를 짧은 명령어로 바로 재생하는 사용자별 개인 단축어를 설정합니다.",
+)
+@app_commands.describe(
+    option="비우면 내 단축어 목록 · `설정 N 엔믹스 노래` 처럼 저장 · `삭제 N` 으로 삭제"
+)
+async def shortcut_command(ctx: commands.Context, *, option: str = "") -> None:
+    await bot.handle_shortcut(ctx, option)
+
+
+@bot.hybrid_command(
     name="전적",
     aliases=["lol", "롤", "opgg"],
     description="OP.GG에서 리그 오브 레전드 소환사의 전적을 조회합니다.",
@@ -7117,6 +7552,14 @@ async def help_command(ctx: commands.Context) -> None:
     )
     embed.add_field(name=f"{BOT_PREFIX}볼륨 [0~100]", value="볼륨 조절 (빼면 현재 볼륨 확인)", inline=True)
     embed.add_field(name=f"{BOT_PREFIX}셔플", value="대기열 순서 섞기", inline=True)
+    embed.add_field(
+        name=f"{BOT_PREFIX}단축어 설정 <이름> <검색어|URL>",
+        value=(
+            f"내 단축어 저장 후 {BOT_PREFIX}이름으로 바로 재생 "
+            f"(목록 {BOT_PREFIX}단축어 · 삭제 {BOT_PREFIX}단축어 삭제 <이름> · 별칭: shortcut, 단축)"
+        ),
+        inline=False,
+    )
     embed.add_field(
         name=f"{BOT_PREFIX}전적 <닉네임#태그>",
         value="OP.GG 롤 전적 조회 (태그 생략 시 KR1 · 별칭: lol, 롤, opgg)",
