@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "9.3"
+DEFAULT_BOT_UI_VERSION = "9.4"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.4)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 9.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 9.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟑*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -277,6 +277,24 @@ async def safe_defer(ctx: commands.Context, *, ephemeral: bool = False) -> bool:
                 exc,
             )
         return False
+
+
+async def add_play_search_reaction(ctx: commands.Context) -> None:
+    """접두사 `?재생`에서 검색 중임을 바로 보여 주도록 원본 메시지에 🔎 반응을 단다.
+
+    슬래시 명령(`ctx.interaction` 있음)은 defer('생각 중')로 이미 표시되므로 달지 않고,
+    메시지가 없거나 반응 권한·HTTP 오류가 나도 재생 흐름을 막지 않도록 조용히 무시한다.
+    """
+    if getattr(ctx, "interaction", None) is not None:
+        return
+    message = getattr(ctx, "message", None)
+    add_reaction = getattr(message, "add_reaction", None)
+    if add_reaction is None:
+        return
+    try:
+        await add_reaction("🔎")
+    except (discord.HTTPException, AttributeError, TypeError, RuntimeError) as exc:
+        logger.debug("재생 검색 반응 추가 실패(무시): %s", exc)
 
 
 async def safe_send(ctx: commands.Context, content: Optional[str] = None, **kwargs):
@@ -553,9 +571,10 @@ PIPE_FALLBACK_PLAYER_CLIENTS: Tuple[str, ...] = tuple(
 # discord.py AudioPlayer 는 20ms마다 source.read() 를 부르며 벽시계 기준으로 속도를 맞춘다.
 # yt-dlp 최초 연결로 첫 read() 가 1~2초 멈추면 그만큼 뒤처졌다가 한꺼번에 따라잡느라
 # 곡 시작 부분이 배속처럼 들린다. voice_client.play() 전에 미리 PCM 을 채워 둬서 막는다.
-# 1프레임 = 20ms = 3840바이트(48kHz × 2ch × 2bytes × 20ms) → 60프레임 = 1.2초.
+# 1프레임 = 20ms = 3840바이트(48kHz × 2ch × 2bytes × 20ms) → 30프레임 = 0.6초.
 # 곡 초반 배속뿐 아니라 와이파이가 순간적으로 끊기는 상황도 이 버퍼로 흡수한다.
-PIPE_PREBUFFER_FRAMES = 60
+# (0.6초면 discord.py AudioPlayer 초기 추격을 충분히 막으면서 시작 대기를 절반으로 줄인다)
+PIPE_PREBUFFER_FRAMES = 30
 PIPE_PREBUFFER_FRAME_MS = 20
 PIPE_PREBUFFER_FRAME_BYTES = 3840
 # yt-dlp stderr는 계속 읽어 비우되(파이프 막힘 방지) 마지막 일부만 보관한다
@@ -961,6 +980,23 @@ def build_playlist_ytdl_options(base_options: Optional[dict] = None) -> dict:
             "noplaylist": False,
             "extract_flat": "in_playlist",
             "playlistend": MAX_PLAYLIST_TRACKS,
+        }
+    )
+    return options
+
+
+def build_search_ytdl_options(base_options: Optional[dict] = None) -> dict:
+    """검색어(`ytsearch1:`) 결과를 가볍게 훑기 위한 yt-dlp 옵션을 만든다.
+
+    extract_flat으로 제목·길이·영상 주소만 받고 실제 오디오 포맷은 파이프 yt-dlp가
+    재생하면서 한 번만 풀게 해, 검색어 재생 시 같은 영상의 포맷을 두 번 조회하던
+    지연을 없앤다.
+    """
+    source = YTDL_OPTIONS if base_options is None else base_options
+    options = copy.deepcopy(source)
+    options.update(
+        {
+            "extract_flat": "in_playlist",
         }
     )
     return options
@@ -4539,6 +4575,9 @@ class Track:
     retried_download: bool = False
     # 파이프 재생에 쓴 youtube player_client (None = yt-dlp 기본, "android" = 1회 폴백 시도)
     pipe_player_client: Optional[str] = None
+    # 검색 결과처럼 extract_flat으로 받은 트랙: 스트림 URL을 미리 풀지 않고
+    # 파이프 yt-dlp가 재생하면서 포맷을 한 번만 해석한다.
+    deferred_to_pipe: bool = False
 
     @property
     def duration_text(self) -> str:
@@ -4557,6 +4596,9 @@ class Track:
     def needs_stream_resolution(self) -> bool:
         """플레이리스트에서 지연 추출해 아직 오디오 스트림 URL이 비어 있는 트랙인지."""
         if self.local_path:
+            return False
+        if self.deferred_to_pipe:
+            # 검색 결과는 파이프 yt-dlp가 재생하면서 포맷을 한 번만 푼다
             return False
         return not (self.stream_url or "").strip()
 
@@ -6273,13 +6315,21 @@ class MusicBot(commands.Bot):
             or "youtube.com" in query
             or "youtu.be" in query
         )
+        is_search_query = not looks_like_url
         if looks_like_url or query.startswith("ytsearch"):
             target = query
         else:
             target = f"ytsearch1:{query}"
 
         playlist_query = looks_like_url and looks_like_playlist_url(query)
-        extract_options = build_playlist_ytdl_options() if playlist_query else None
+        if playlist_query:
+            extract_options = build_playlist_ytdl_options()
+        elif is_search_query:
+            # 검색 결과는 extract_flat으로 제목·길이·영상 주소만 먼저 받고,
+            # 실제 오디오 포맷은 파이프 yt-dlp가 재생하면서 한 번만 해석하게 한다
+            extract_options = build_search_ytdl_options()
+        else:
+            extract_options = None
 
         async with self._extract_semaphore:
             try:
@@ -6305,11 +6355,15 @@ class MusicBot(commands.Bot):
             for entry in entries:
                 if entry is None:
                     continue
-                if is_playlist:
+                if is_search_query:
+                    track = self._track_from_flat_entry(entry, requester)
+                elif is_playlist:
                     track = self._track_from_playlist_entry(entry, requester)
                 else:
                     track = self._track_from_info(entry, requester)
                 if track is not None:
+                    if is_search_query:
+                        track.deferred_to_pipe = True
                     tracks.append(track)
                 if len(tracks) >= limit:
                     break
@@ -6317,9 +6371,14 @@ class MusicBot(commands.Bot):
                 raise MusicError("재생할 수 있는 영상을 찾지 못했어요.")
             return tracks
 
-        track = self._track_from_info(info, requester)
+        if is_search_query:
+            track = self._track_from_flat_entry(info, requester)
+        else:
+            track = self._track_from_info(info, requester)
         if track is None:
             raise MusicError("재생할 수 있는 오디오를 찾지 못했어요.")
+        if is_search_query:
+            track.deferred_to_pipe = True
         return [track]
 
     @staticmethod
@@ -6413,14 +6472,17 @@ class MusicBot(commands.Bot):
         if entry.get("_type") in ("playlist", "multi_video"):
             return None
 
-        webpage_url = entry.get("webpage_url") or entry.get("original_url") or ""
-        raw_url = entry.get("url") or ""
+        webpage_url = (entry.get("webpage_url") or entry.get("original_url") or "").strip()
+        raw_url = (entry.get("url") or "").strip()
         video_id = entry.get("id")
         if raw_url.startswith("http://") or raw_url.startswith("https://"):
-            if not webpage_url:
+            if not webpage_url or not webpage_url.startswith(("http://", "https://")):
                 webpage_url = raw_url
         elif raw_url:
             video_id = video_id or raw_url
+        if webpage_url and not webpage_url.startswith(("http://", "https://")):
+            video_id = video_id or webpage_url
+            webpage_url = ""
         if not webpage_url and video_id:
             webpage_url = f"https://www.youtube.com/watch?v={video_id}"
         if not webpage_url:
@@ -7347,7 +7409,7 @@ class MusicBot(commands.Bot):
                             track.webpage_url,
                             player_client=track.pipe_player_client,
                         )
-                        # play() 전에 1.2초(60프레임)를 미리 채워 둔다.
+                        # play() 전에 0.6초(30프레임)를 미리 채워 둔다.
                         # (첫 read() 가 yt-dlp 연결로 멈추면 AudioPlayer 가 뒤처졌다가
                         #  곡 초반을 배속으로 따라잡는 현상이 생긴다)
                         token_before_prebuffer = state.token
@@ -7453,6 +7515,10 @@ class MusicBot(commands.Bot):
             await safe_send(ctx, "서버(길드)에서만 사용할 수 있는 명령어예요.")
             return
 
+        # 접두사 ?재생은 검색을 시작하기 전에 원본 메시지에 🔎 반응을 달아
+        # 검색이 끝나기 전에도 바로 반응 중임을 알린다 (슬래시는 defer로 표시).
+        await add_play_search_reaction(ctx)
+
         # 슬래시 명령은 3초 안에 응답해야 하므로 먼저 '생각 중' 상태로 만들어 둔다.
         # (접두사 명령에서는 아무 일도 하지 않음)
         # 429 대기·네트워크 지연으로 3초를 넘겨 인터랙션이 만료(10062)돼도 크래시하지 않는다.
@@ -7479,10 +7545,8 @@ class MusicBot(commands.Bot):
         )
         state.queue.extend(tracks)
 
-        # 플레이어 메시지 갱신은 advance 안에서 백그라운드 태스크로 넘어가므로
-        # 먼저 재생을 시작해 두고 응답을 보내 재생 시작이 응답 전송에 밀리지 않게 한다.
-        await self.advance(guild, state)
-
+        # advance() 는 파이프 생성·선버퍼링으로 몇 초 걸릴 수 있으므로
+        # 확인 메시지를 먼저 보내 디스코드가 오래 조용하지 않게 한다.
         is_playlist_query = looks_like_playlist_url(query) and (
             query.startswith("http") or "youtube" in query or "youtu.be" in query
         )
@@ -7501,6 +7565,8 @@ class MusicBot(commands.Bot):
             )
         else:
             await safe_send(ctx, f"➕ 대기열에 {len(tracks)}곡을 추가했어요.")
+
+        await self.advance(guild, state)
 
     async def handle_skip(self, ctx: commands.Context) -> None:
         guild = ctx.guild
@@ -8044,7 +8110,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟑*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
