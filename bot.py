@@ -3608,9 +3608,9 @@ UPDATE_PROGRESS_MIN_INTERVAL_SECONDS = 0.8
 UPDATE_PROGRESS_MIN_DELTA = 10
 
 GIT_PROGRESS_PHASE_LABELS = {
-    "preparing": "변경 사항 확인 중",
-    "receiving": "코드 내려받는 중",
-    "resolving": "변경 사항 적용 준비 중",
+    "preparing": "준비 중",
+    "receiving": "다운로드 중",
+    "resolving": "적용 준비 중",
 }
 
 _GIT_RECEIVING_OBJECTS_RE = re.compile(r"Receiving objects:\s*(\d+)%")
@@ -3620,8 +3620,8 @@ _GIT_PREPARING_PROGRESS_RE = re.compile(
 )
 
 
-def format_progress_bar(percent: int, width: int = 10) -> str:
-    """0~100 진행률을 `[████░░░░░░] 40%` 같은 이모지 없는 텍스트 바로 만든다."""
+def format_progress_bar(percent: int, width: int = 8) -> str:
+    """0~100 진행률을 `[███░░░░░] 40%` 같은 이모지 없는 텍스트 바로 만든다."""
     try:
         value = int(percent)
     except (TypeError, ValueError):
@@ -3630,7 +3630,7 @@ def format_progress_bar(percent: int, width: int = 10) -> str:
     try:
         bar_width = max(1, int(width))
     except (TypeError, ValueError):
-        bar_width = 10
+        bar_width = 8
     filled = value * bar_width // 100
     return f"[{'█' * filled}{'░' * (bar_width - filled)}] {value}%"
 
@@ -3669,7 +3669,8 @@ def map_git_progress_percent(phase: str, raw_percent: int) -> int:
 
 def format_update_progress_message(percent: int, label: str = "") -> str:
     """`업데이트를 진행합니다.` 멘트와 진행률 바가 들어간 상태 메시지를 만든다."""
-    suffix = f" ({label})" if label else ""
+    # 디스코드 모바일에서 한 줄에 들어가도록 괄호 없이 짧게 붙인다: `[████████] 100% 완료`
+    suffix = f" {label}" if label else ""
     return f"업데이트를 진행합니다.\n{format_progress_bar(percent)}{suffix}"
 
 
@@ -3739,7 +3740,7 @@ class UpdateProgressReporter:
     async def show_complete(self, subjects: Optional[List[str]] = None) -> None:
         lines = [
             "업데이트를 진행합니다.",
-            f"{format_progress_bar(UPDATE_PROGRESS_DONE)} (업데이트 완료)",
+            f"{format_progress_bar(UPDATE_PROGRESS_DONE)} 완료",
         ]
         note_lines = format_update_notes(subjects)
         if note_lines:
@@ -5810,7 +5811,7 @@ class MusicBot(commands.Bot):
         await safe_defer(ctx)
         status_msg = await safe_send(
             ctx,
-            format_update_progress_message(UPDATE_PROGRESS_START, "원격 저장소 확인 중"),
+            format_update_progress_message(UPDATE_PROGRESS_START, "확인 중"),
         )
         reporter = UpdateProgressReporter(ctx, status_msg)
 
@@ -5845,7 +5846,7 @@ class MusicBot(commands.Bot):
             await reporter.show_message(UPDATE_ALREADY_LATEST_MESSAGE)
             return
 
-        await reporter.show_stage(UPDATE_PROGRESS_APPLYING, "코드 적용 중")
+        await reporter.show_stage(UPDATE_PROGRESS_APPLYING, "적용 중")
 
         # merge 전의 HEAD 를 기억해 두었다가 새로 받은 커밋 제목만 골라낸다.
         prev_head = await fetch_git_head_sha()

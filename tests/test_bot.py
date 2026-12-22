@@ -8031,11 +8031,11 @@ def test_handle_update_rejects_non_owner_without_git_or_restart(monkeypatch, tmp
 @pytest.mark.parametrize(
     "percent,expected",
     [
-        (0, "[░░░░░░░░░░] 0%"),
-        (45, "[████░░░░░░] 45%"),
-        (100, "[██████████] 100%"),
-        (-5, "[░░░░░░░░░░] 0%"),
-        (150, "[██████████] 100%"),
+        (0, "[░░░░░░░░] 0%"),
+        (45, "[███░░░░░] 45%"),
+        (100, "[████████] 100%"),
+        (-5, "[░░░░░░░░] 0%"),
+        (150, "[████████] 100%"),
     ],
 )
 def test_format_progress_bar_clamps_and_renders(percent, expected):
@@ -8100,7 +8100,7 @@ def test_handle_update_already_up_to_date_edits_message_without_restart(
 
     asyncio.run(bot.handle_update(ctx))
 
-    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[█░░░░░░░░░] 10% (원격 저장소 확인 중)"
+    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[░░░░░░░░] 10% 확인 중"
     assert _last_update_text(ctx) == "이미 최신 버전이에요."
     assert restarts == []
     assert ctx.defer_calls == 1
@@ -8231,7 +8231,7 @@ def test_handle_update_success_shows_100_percent_and_clean_notes_then_restarts(m
     message = _last_update_text(ctx)
     assert message == (
         "업데이트를 진행합니다.\n"
-        "[██████████] 100% (업데이트 완료)\n"
+        "[████████] 100% 완료\n"
         "\n"
         "업데이트 내용\n"
         "- 업데이트 명령 추가\n"
@@ -8261,7 +8261,7 @@ def test_handle_update_success_without_commit_summary_still_restarts(monkeypatch
     message = _last_update_text(ctx)
     assert message == (
         "업데이트를 진행합니다.\n"
-        "[██████████] 100% (업데이트 완료)\n"
+        "[████████] 100% 완료\n"
         "봇을 재시작할게요."
     )
     assert "업데이트 내용" not in message
@@ -8287,7 +8287,7 @@ def test_handle_update_notes_show_subjects_without_hash_colon_details_or_mention
     message = _last_update_text(ctx)
     assert message == (
         "업데이트를 진행합니다.\n"
-        "[██████████] 100% (업데이트 완료)\n"
+        "[████████] 100% 완료\n"
         "\n"
         "업데이트 내용\n"
         "- ?검색에 구글 링크·DuckDuckGo 웹 검색 결과 추가\n"
@@ -8317,7 +8317,7 @@ def test_handle_update_notes_are_capped_at_five_with_more_count(monkeypatch, tmp
     message = _last_update_text(ctx)
     assert message == (
         "업데이트를 진행합니다.\n"
-        "[██████████] 100% (업데이트 완료)\n"
+        "[████████] 100% 완료\n"
         "\n"
         "업데이트 내용\n"
         "- 기능 1 추가\n"
@@ -8392,13 +8392,13 @@ def test_handle_update_progress_edits_are_throttled_and_ordered(monkeypatch, tmp
 
     asyncio.run(bot.handle_update(ctx))
 
-    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[█░░░░░░░░░] 10% (원격 저장소 확인 중)"
+    assert ctx.sent[0][0][0] == "업데이트를 진행합니다.\n[░░░░░░░░] 10% 확인 중"
     assert len(fetch_lines) == 9
 
     progress_edits = [
         (t, content)
         for t, content in edit_log
-        if content and "코드 적용 중" not in content and "업데이트 완료" not in content
+        if content and "적용 중" not in content and "완료" not in content
     ]
     # 7개의 진행률 줄이 왔지만 스로틀 때문에 3번만 수정된다
     assert len(progress_edits) == 3
@@ -8406,8 +8406,8 @@ def test_handle_update_progress_edits_are_throttled_and_ordered(monkeypatch, tmp
         int(content.rsplit("] ", 1)[1].split("%")[0]) for _, content in progress_edits
     ]
     assert percents == [22, 50, 85]
-    assert "코드 내려받는 중" in progress_edits[0][1]
-    assert "변경 사항 적용 준비 중" in progress_edits[2][1]
+    assert "다운로드 중" in progress_edits[0][1]
+    assert "적용 준비 중" in progress_edits[2][1]
     assert "업데이트를 진행합니다." in progress_edits[0][1]
     # 진행률은 뒤로 가지 않고, 수정 간격은 0.8초 이상 유지된다
     assert percents == sorted(percents)
@@ -8416,12 +8416,12 @@ def test_handle_update_progress_edits_are_throttled_and_ordered(monkeypatch, tmp
         assert t - previous_t >= 0.8
         previous_t = t
 
-    # 코드 적용 중(90%) 단계 뒤 100% 완료 메시지로 끝나고 재시작한다
-    assert any("코드 적용 중" in content and "90%" in content for _, content in edit_log)
+    # 적용 중(90%) 단계 뒤 100% 완료 메시지로 끝나고 재시작한다
+    assert any("적용 중" in content and "90%" in content for _, content in edit_log)
     final = ctx.message.edits[-1]
     assert final == (
         "업데이트를 진행합니다.\n"
-        "[██████████] 100% (업데이트 완료)\n"
+        "[████████] 100% 완료\n"
         "\n"
         "업데이트 내용\n"
         "- 업데이트 명령 추가\n"
@@ -8442,10 +8442,10 @@ def test_handle_update_falls_back_to_safe_send_when_status_message_missing(monke
     asyncio.run(bot.handle_update(ctx))
 
     messages = [entry[0][0] for entry in ctx.sent]
-    assert messages[0] == "업데이트를 진행합니다.\n[█░░░░░░░░░] 10% (원격 저장소 확인 중)"
+    assert messages[0] == "업데이트를 진행합니다.\n[░░░░░░░░] 10% 확인 중"
     assert messages[-1] == (
         "업데이트를 진행합니다.\n"
-        "[██████████] 100% (업데이트 완료)\n"
+        "[████████] 100% 완료\n"
         "\n"
         "업데이트 내용\n"
         "- 업데이트 명령 추가\n"
@@ -8474,7 +8474,7 @@ def test_handle_update_ignores_status_message_edit_failures(monkeypatch, tmp_pat
     asyncio.run(bot.handle_update(ctx))
 
     assert attempts  # 메시지 수정은 시도했고
-    assert any("업데이트 완료" in content for content in attempts)
+    assert any("100% 완료" in content for content in attempts)
     assert restarts == ["restart"]  # 수정 실패와 무관하게 업데이트·재시작은 끝난다
 
 
