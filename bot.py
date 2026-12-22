@@ -64,7 +64,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "7.0"
+DEFAULT_BOT_UI_VERSION = "7.1"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -97,7 +97,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(7.0)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(7.1)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -108,19 +108,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 7.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 7.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -141,6 +141,17 @@ UPDATE_TIMEOUT_SECONDS = 30.0          # git fetch/merge 최대 대기 시간(�
 UPDATE_COMMIT_TIMEOUT_SECONDS = 10.0   # git log·rev-parse 최대 대기 시간(초)
 UPDATE_NOTES_MAX_LINES = 5            # 업데이트 완료 메시지에 보여 줄 내용 줄 수
 UPDATE_NOTE_MAX_LENGTH = 70           # 업데이트 내용 한 줄 최대 길이
+# ?최근 업데이트 내용 에서 보여 줄 최근 커밋 제목 수 (성빈 님 요청: 제일 최근에 있었던 내용 3개)
+RECENT_UPDATE_DEFAULT_LIMIT = 3
+RECENT_UPDATE_EMPTY_MESSAGE = "최근 업데이트 내역을 불러오지 못했어요."
+RECENT_UPDATE_SPACED_TERMS = {
+    "최근업데이트내용",
+    "최근업데이트",
+    "최근패치노트",
+    "패치노트",
+    "업데이트내용",
+    "changelog",
+}
 
 COLOR_PLAYING = 0x5865F2
 COLOR_IDLE = 0x95A5A6
@@ -4579,6 +4590,70 @@ def format_update_notes(subjects: Optional[List[str]]) -> List[str]:
     return lines
 
 
+async def fetch_recent_update_lines(
+    limit: int = RECENT_UPDATE_DEFAULT_LIMIT,
+    directory: str = BASE_DIR,
+    timeout: float = UPDATE_COMMIT_TIMEOUT_SECONDS,
+) -> List[str]:
+    """최근 커밋 제목(subject)을 커밋 해시 없이 최신순으로 limit개 읽는다.
+
+    `git log -n {limit} --pretty=format:%s` 결과를 `clean_update_note_line` 로 다듬어
+    빈 줄은 버리고 돌려준다. git 이 없거나 저장소가 아니거나 시간 초과로 실패하면 빈 목록.
+    """
+    try:
+        count = int(limit)
+    except (TypeError, ValueError):
+        count = RECENT_UPDATE_DEFAULT_LIMIT
+    if count <= 0:
+        return []
+    try:
+        code, stdout, _ = await _run_git(
+            ["log", "-n", str(count), "--pretty=format:%s"],
+            directory=directory,
+            timeout=timeout,
+        )
+    except Exception:
+        return []
+    if code != 0:
+        return []
+    lines: List[str] = []
+    for raw in (stdout or "").splitlines():
+        note = clean_update_note_line(raw)
+        if not note:
+            continue
+        lines.append(note)
+        if len(lines) >= count:
+            break
+    return lines
+
+
+def is_recent_update_term(term: str) -> bool:
+    """`최근 업데이트 내용`·`최근 업데이트`처럼 띄어 쓴 요청인지 확인한다 (띄어쓰기 무시)."""
+    compact = "".join((term or "").split()).lower()
+    return compact in RECENT_UPDATE_SPACED_TERMS
+
+
+def format_recent_update_lines(lines: Optional[List[str]]) -> List[str]:
+    """최근 업데이트 제목 목록을 `- 제목` 불릿 줄로 정리한다 (최대 3줄, 빈 줄 사이 없이)."""
+    bullets: List[str] = []
+    for line in (lines or [])[:RECENT_UPDATE_DEFAULT_LIMIT]:
+        text = (line or "").strip()
+        if text:
+            bullets.append(f"- {text}")
+    return bullets
+
+
+def build_recent_updates_embed(lines: Optional[List[str]]) -> discord.Embed:
+    """`?최근 업데이트 내용` 응답 임베드. 이모지·커밋 해시 없이 최근 내용만 담는다."""
+    embed = discord.Embed(
+        title=f"최근 업데이트 내용 ({format_bot_ui_version()})",
+        color=COLOR_PLAYING,
+    )
+    bullets = format_recent_update_lines(lines)
+    embed.description = "\n".join(bullets) if bullets else RECENT_UPDATE_EMPTY_MESSAGE
+    return embed
+
+
 def is_git_up_to_date_output(output: str) -> bool:
     """`git pull` 출력이 이미 최신 상태인지 알려 준다 (영어·한국어 git)."""
     text = output or ""
@@ -4675,6 +4750,10 @@ SHORTCUT_RESERVED_DEFAULT_NAMES = {
     "업데이트",
     "업뎃",
     "update",
+    "최근업데이트",
+    "업데이트내용",
+    "패치노트",
+    "changelog",
     "도움말",
     "help",
     "h",
@@ -6649,8 +6728,13 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
+
+    async def handle_recent_updates(self, ctx: commands.Context) -> None:
+        """최근 커밋 제목 3개를 커밋 해시 없이 `?최근 업데이트 내용` 임베드로 보여 준다."""
+        lines = await fetch_recent_update_lines()
+        await safe_send(ctx, embed=build_recent_updates_embed(lines))
 
     # ----- 봇 주인 전용 업데이트 (?업데이트) -----
     async def is_bot_owner(self, user) -> bool:
@@ -7498,6 +7582,10 @@ class MusicBot(commands.Bot):
         if not isinstance(content, str) or not content.startswith(BOT_PREFIX):
             return
         term = content[len(BOT_PREFIX):].strip()
+        # `?최근 업데이트 내용` 처럼 띄어 쓴 요청은 위키·웹 검색보다 먼저 최근 업데이트로 답한다.
+        if is_recent_update_term(term):
+            await self.handle_recent_updates(ctx)
+            return
         # 사용자 단축어(?N)를 위키·웹 단축 검색보다 먼저 확인한다 (한 글자 단축어도 동작).
         if await self.handle_shortcut_invocation(ctx, term):
             return
@@ -7854,6 +7942,16 @@ async def version_command(ctx: commands.Context) -> None:
 
 
 @bot.hybrid_command(
+    name="최근업데이트",
+    aliases=["패치노트", "업데이트내용", "changelog"],
+    description="최근 업데이트 내용 3개를 커밋 해시 없이 보여줍니다.",
+    ignore_extra=True,
+)
+async def recent_updates_command(ctx: commands.Context) -> None:
+    await bot.handle_recent_updates(ctx)
+
+
+@bot.hybrid_command(
     name="급식",
     aliases=["점심", "메뉴"],
     description="강원중학교 오늘의 급식 메뉴만 확인합니다.",
@@ -7962,6 +8060,14 @@ async def help_command(ctx: commands.Context) -> None:
     embed.add_field(
         name=f"{BOT_PREFIX}버전",
         value="현재 Bot UI 버전 확인 (version, ver)",
+        inline=True,
+    )
+    embed.add_field(
+        name=f"{BOT_PREFIX}최근업데이트",
+        value=(
+            f"최근 업데이트 내용 3개 보기 (패치노트, 업데이트내용 · "
+            f"{BOT_PREFIX}최근 업데이트 내용)"
+        ),
         inline=True,
     )
     embed.add_field(

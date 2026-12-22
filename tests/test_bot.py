@@ -2138,7 +2138,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 7.0"
+    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 7.1"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2232,7 +2232,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 7.0"
+    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 7.1"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     field_names = [field.name for field in embed.fields]
@@ -9399,10 +9399,10 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
 
 def test_version_file_exists_with_7_0():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "7.0\n"
-    assert bot_module.load_bot_ui_version() == "7.0"
-    assert bot_module.format_bot_ui_version() == "Bot UI 7.0"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.0"
+    assert version_path.read_text(encoding="utf-8") == "7.1\n"
+    assert bot_module.load_bot_ui_version() == "7.1"
+    assert bot_module.format_bot_ui_version() == "Bot UI 7.1"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.1"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -9417,10 +9417,10 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "8.0"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "7.0"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "7.1"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "7.0"
+    assert bot_module.load_bot_ui_version(str(missing)) == "7.1"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -9432,12 +9432,12 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(7.0)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
+    # version 생략 시 VERSION 파일(7.1)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
 
@@ -9489,7 +9489,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -9528,7 +9528,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -9574,7 +9574,7 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*"
     assert bot._startup_greeting_sent is True
 
 
@@ -9625,7 +9625,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟏*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -9696,7 +9696,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 7.0"
+    assert _embed_fields(embed)["버전"] == "Bot UI 7.1"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -9715,7 +9715,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "7.0" in readme
+    assert "7.1" in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
     assert "5.3" not in readme
@@ -9728,7 +9728,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟕.𝟎*" in env_example
+    assert "*𝟕.𝟏*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -10789,3 +10789,228 @@ def test_send_admin_private_direct_content_and_embed():
     asyncio.run(bot_module.send_admin_private(ctx, embed=embed))
     assert ctx.author.dm_sent[-1]["embed"] is embed
     assert _is_allowed_mentions_none(ctx.author.dm_sent[-1]["allowed_mentions"])
+
+
+# ---------------------------------------------------------------------------
+# 14) 최근 업데이트 내용 (?최근 업데이트 내용 · Bot UI 7.1)
+# ---------------------------------------------------------------------------
+def _async_value(value):
+    async def _coro():
+        return value
+
+    return _coro()
+
+
+def test_fetch_recent_update_lines_defaults_to_three_hash_free_cleaned_lines(monkeypatch):
+    calls = []
+
+    async def fake_run_git(args, *, directory=None, timeout=None):
+        calls.append((list(args), directory, timeout))
+        stdout = (
+            "\n"
+            "  9f1c2ab 최근 패치 내역을 확인하는 ?최근 업데이트 내용 명령어 추가  \n"
+            "  관리자 단축어 제어 결과를 본인에게만(DM·ephemeral) 전송하도록 개선\n"
+            "\n"
+            "관리자가 모든 사용자의 단축어를 조회·설정·삭제할 수 있도록 개선 (Bot UI 7.0)\n"
+            "네 번째 줄은 limit 3 이라 잘린다\n"
+        )
+        return (0, stdout, "")
+
+    monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
+
+    lines = asyncio.run(bot_module.fetch_recent_update_lines())
+
+    assert bot_module.RECENT_UPDATE_DEFAULT_LIMIT == 3
+    assert len(calls) == 1
+    args, directory, timeout = calls[0]
+    assert args == ["log", "-n", "3", "--pretty=format:%s"]
+    assert "%H" not in " ".join(args) and "hash" not in " ".join(args)
+    assert directory == bot_module.BASE_DIR
+    assert timeout == bot_module.UPDATE_COMMIT_TIMEOUT_SECONDS
+    assert lines == [
+        "최근 패치 내역을 확인하는 ?최근 업데이트 내용 명령어 추가",
+        "관리자 단축어 제어 결과를 본인에게만(DM·ephemeral) 전송하도록 개선",
+        "관리자가 모든 사용자의 단축어를 조회·설정·삭제할 수 있도록 개선 (Bot UI 7.0)",
+    ]
+    # 커밋 해시(7자리 hex)가 붙어 나오지 않는다
+    assert all("9f1c2ab" not in line for line in lines)
+    assert all(not line.startswith(tuple("0123456789abcdef")) for line in lines)
+
+
+def test_fetch_recent_update_lines_returns_empty_on_git_error_or_exception(monkeypatch):
+    async def failing_code(args, *, directory=None, timeout=None):
+        return (128, "", "fatal: not a git repository")
+
+    monkeypatch.setattr(bot_module, "_run_git", failing_code)
+    assert asyncio.run(bot_module.fetch_recent_update_lines()) == []
+
+    async def raising(args, *, directory=None, timeout=None):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(bot_module, "_run_git", raising)
+    assert asyncio.run(bot_module.fetch_recent_update_lines()) == []
+
+    async def timeout(args, *, directory=None, timeout=None):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(bot_module, "_run_git", timeout)
+    assert asyncio.run(bot_module.fetch_recent_update_lines()) == []
+
+    called = []
+
+    async def should_not_run(args, *, directory=None, timeout=None):
+        called.append(args)
+        return (0, "줄", "")
+
+    monkeypatch.setattr(bot_module, "_run_git", should_not_run)
+    assert asyncio.run(bot_module.fetch_recent_update_lines(limit=0)) == []
+    assert called == []
+
+
+def test_fetch_recent_update_lines_respects_custom_limit(monkeypatch):
+    async def fake_run_git(args, *, directory=None, timeout=None):
+        assert args == ["log", "-n", "5", "--pretty=format:%s"]
+        return (0, "\n".join(f"변경 {i}" for i in range(1, 8)), "")
+
+    monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
+    assert asyncio.run(bot_module.fetch_recent_update_lines(limit=5)) == [
+        "변경 1",
+        "변경 2",
+        "변경 3",
+        "변경 4",
+        "변경 5",
+    ]
+
+
+def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
+    embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
+    assert embed.title == "최근 업데이트 내용 (Bot UI 7.1)"
+    assert embed.description == "- 첫째\n- 둘째\n- 셋째"
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert not _contains_emoji(embed.title)
+    assert not _contains_emoji(embed.description)
+
+    empty = bot_module.build_recent_updates_embed([])
+    assert empty.title == "최근 업데이트 내용 (Bot UI 7.1)"
+    assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
+    assert not _contains_emoji(empty.description)
+
+
+def test_recent_updates_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("최근업데이트")
+    assert command is not None
+    assert command.name == "최근업데이트"
+    assert set(command.aliases) == {"패치노트", "업데이트내용", "changelog"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert command.app_command.name == "최근업데이트"
+    assert list(command.app_command.parameters) == []
+    assert registered_bot.tree.get_command("최근업데이트") is not None
+
+    called = []
+
+    async def fake_handle_recent_updates(context):
+        called.append(context)
+
+    monkeypatch.setattr(registered_bot, "handle_recent_updates", fake_handle_recent_updates)
+
+    for content in ["?최근업데이트", "?패치노트", "?업데이트내용", "?changelog", "?최근업데이트 내용"]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "최근업데이트"
+        assert ctx.invoked_with == content[1:].split()[0]
+        asyncio.run(registered_bot.invoke(ctx))
+        assert called[-1] is ctx
+    assert len(called) == 5
+
+
+def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
+    monkeypatch.setattr(
+        bot_module,
+        "fetch_recent_update_lines",
+        lambda: _async_value(["첫째 변경", "둘째 변경", "셋째 변경"]),
+    )
+    ctx = FakeContext(FakeGuild(120, FakeVoiceClient()), channel=FakeChannel())
+
+    asyncio.run(bot_module.recent_updates_command.callback(ctx))
+
+    args, kwargs = ctx.sent[-1]
+    assert args in ((), (None,))
+    embed = kwargs["embed"]
+    assert embed.title == "최근 업데이트 내용 (Bot UI 7.1)"
+    assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
+    assert not _contains_emoji(embed.title)
+    assert not _contains_emoji(embed.description)
+
+
+def test_recent_updates_command_sends_empty_message_when_git_log_empty(monkeypatch):
+    monkeypatch.setattr(bot_module, "fetch_recent_update_lines", lambda: _async_value([]))
+    ctx = FakeContext(FakeGuild(121, FakeVoiceClient()), channel=FakeChannel())
+
+    asyncio.run(bot_module.recent_updates_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.description == "최근 업데이트 내역을 불러오지 못했어요."
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["?최근 업데이트 내용", "?최근 업데이트", "?최근업데이트 내용", "?최근 패치노트"],
+)
+def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatch, content):
+    bot = bot_module.MusicBot()
+    ctx = _wiki_message_context(content)
+    lines = ["첫째 변경", "둘째 변경", "셋째 변경"]
+    fetch_calls = []
+
+    async def fake_recent():
+        fetch_calls.append(True)
+        return lines
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("최근 업데이트 요청에서는 위키·웹 검색을 호출하지 않는다")
+
+    monkeypatch.setattr(bot_module, "fetch_recent_update_lines", fake_recent)
+    monkeypatch.setattr(bot_module, "fetch_wikipedia_summary", forbidden)
+    monkeypatch.setattr(bot_module, "fetch_web_search_results", forbidden)
+    monkeypatch.setattr(bot_module, "fetch_web_image_url", forbidden)
+
+    asyncio.run(bot.on_command_error(ctx, bot_module.commands.CommandNotFound(content)))
+
+    assert len(fetch_calls) == 1
+    assert ctx.defer_calls == 0
+    assert len(ctx.sent) == 1
+    args, kwargs = ctx.sent[-1]
+    assert args in ((), (None,))
+    embed = kwargs["embed"]
+    assert embed.title == "최근 업데이트 내용 (Bot UI 7.1)"
+    assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
+    assert not _contains_emoji(embed.description)
+
+
+def test_help_embed_and_readme_document_recent_updates_command():
+    ctx = FakeContext(FakeGuild(122, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    fields = {field.name: field.value for field in embed.fields}
+    assert "?최근업데이트" in fields
+    assert "패치노트" in fields["?최근업데이트"]
+    assert "업데이트내용" in fields["?최근업데이트"]
+    assert "?최근 업데이트 내용" in fields["?최근업데이트"]
+    assert not _contains_emoji("?최근업데이트")
+    assert not _contains_emoji(fields["?최근업데이트"])
+
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    row = next(line for line in readme.splitlines() if line.startswith("| `/최근업데이트`"))
+    for token in ["`?최근업데이트`", "`?패치노트`", "`?업데이트내용`", "`?changelog`", "`?최근 업데이트 내용`"]:
+        assert token in row
+    assert "git log -n 3 --pretty=format:%s" in readme
+
+
+def test_recent_update_names_are_reserved_for_shortcuts():
+    for reserved in ["최근업데이트", "패치노트", "업데이트내용", "changelog"]:
+        display, error = bot_module.validate_shortcut_name(reserved)
+        assert display is None
+        assert "이미 있는 명령어" in error
