@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "8.1"
+DEFAULT_BOT_UI_VERSION = "8.2"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(8.1)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(8.2)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 8.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 8.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟏*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟐*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -522,8 +522,11 @@ PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS = 2.0
 PIPE_YTDLP_BUFFER_SIZE = "64K"
 # 파이프 버퍼도 넉넉히 잡아 폰(Termux)의 순간적인 CPU/IO 지연을 흡수한다
 PIPE_PROCESS_BUFSIZE = 65536
-# ffmpeg 입력 패킷 큐를 키우고, 약간의 타임스탬프 흔들림은 피치 왜곡 없이 펴 준다
-PIPE_FFMPEG_BEFORE_OPTIONS = "-thread_queue_size 1024"
+# stdin 파이프(`-`)에는 before_options를 쓰지 않는다.
+# 최신 Termux ffmpeg는 `-thread_queue_size`를 입력 URL `-`에 적용하면
+# "cannot be applied to input url" 오류로 즉시 종료하므로 완전히 제거했다.
+PIPE_FFMPEG_BEFORE_OPTIONS = None
+# 약간의 타임스탬프 흔들림은 피치 왜곡 없이 펴 준다 (출력 오디오 필터라 파이프에서도 안전)
 PIPE_FFMPEG_OPTIONS = f"{FFMPEG_OPTIONS} -af aresample=async=1:first_pts=0"
 # 파이프를 시도할 유튜브 player_client 순서. None = yt-dlp 기본 자동 선택.
 # 첫 시도(기본)가 403·'봇 확인'·포맷 없음 등으로 실패하면 android → tv → web_safari 순으로 폴백한다.
@@ -703,13 +706,14 @@ class PipedYTDLSource(discord.AudioSource):
         self.process = spawn_ytdlp_pipe_process(self.command)
         self._stderr = PipeStderrDrain(getattr(self.process, "stderr", None))
         try:
-            self.audio = discord.FFmpegPCMAudio(
-                self.process.stdout,
-                executable=executable,
-                pipe=True,
-                before_options=PIPE_FFMPEG_BEFORE_OPTIONS,
-                options=PIPE_FFMPEG_OPTIONS,
-            )
+            ffmpeg_kwargs: Dict[str, object] = {
+                "executable": executable,
+                "pipe": True,
+                "options": PIPE_FFMPEG_OPTIONS,
+            }
+            if PIPE_FFMPEG_BEFORE_OPTIONS:
+                ffmpeg_kwargs["before_options"] = PIPE_FFMPEG_BEFORE_OPTIONS
+            self.audio = discord.FFmpegPCMAudio(self.process.stdout, **ffmpeg_kwargs)
         except Exception:
             self.cleanup()
             raise
@@ -7190,7 +7194,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟏*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟖.𝟐*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
