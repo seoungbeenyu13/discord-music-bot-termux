@@ -7922,8 +7922,11 @@ def _make_owner_update_bot(monkeypatch, tmp_path, owner_id: int = 1):
     return bot
 
 
-def _patch_update_success(monkeypatch, fetch_result=None, commit="2222222 업데이트 명령 추가"):
-    """fetch 성공 + fast-forward merge + 최신 커밋 조회를 기본 성공으로 바꿔 끼운다."""
+def _patch_update_success(monkeypatch, fetch_result=None, subjects=None, prev_head="1111111111111111111111111111111111111111"):
+    """fetch 성공 + fast-forward merge + 새 커밋 제목 조회를 기본 성공으로 바꿔 끼운다."""
+    if subjects is None:
+        subjects = ["업데이트 명령 추가"]
+    seen = {"prev_head": None, "merge_called": False}
 
     async def fake_fetch(on_stderr_line=None, *args, **kwargs):
         if on_stderr_line is not None:
@@ -7935,17 +7938,25 @@ def _patch_update_success(monkeypatch, fetch_result=None, commit="2222222 업데
     async def fake_head_equal(*args, **kwargs):
         return False
 
+    async def fake_head_sha(*args, **kwargs):
+        assert seen["merge_called"] is False, "prev_head 는 merge 전에 읽어야 한다"
+        return prev_head
+
     async def fake_run_git(args, **kwargs):
         assert args == ["merge", "--ff-only", "FETCH_HEAD"]
+        seen["merge_called"] = True
         return 0, "Fast-forward\n", ""
 
-    async def fake_commit(*args, **kwargs):
-        return commit
+    async def fake_subjects(prev, *args, **kwargs):
+        seen["prev_head"] = prev
+        return list(subjects)
 
     monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
     monkeypatch.setattr(bot_module, "is_head_equal_to_fetch_head", fake_head_equal)
     monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
-    monkeypatch.setattr(bot_module, "fetch_git_latest_commit", fake_commit)
+    monkeypatch.setattr(bot_module, "fetch_git_head_sha", fake_head_sha)
+    monkeypatch.setattr(bot_module, "fetch_git_update_subjects", fake_subjects)
+    return seen
 
 
 def test_update_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
@@ -8077,6 +8088,8 @@ def test_handle_update_already_up_to_date_edits_message_without_restart(
         return already_latest_via == "head_equal"
 
     async def fake_run_git(args, **kwargs):
+        if args == ["rev-parse", "HEAD"]:
+            return 0, "1111111111111111111111111111111111111111\n", ""
         assert args == ["merge", "--ff-only", "FETCH_HEAD"]
         return 0, "Already up to date.\n", ""
 
@@ -8150,6 +8163,8 @@ def test_handle_update_merge_failure_reports_error_without_restart(monkeypatch, 
         return False
 
     async def fake_run_git(args, **kwargs):
+        if args == ["rev-parse", "HEAD"]:
+            return 0, "1111111111111111111111111111111111111111\n", ""
         assert args == ["merge", "--ff-only", "FETCH_HEAD"]
         return 1, "", "fatal: Not possible to fast-forward, aborting.\n"
 
@@ -8203,12 +8218,12 @@ def test_handle_update_missing_git_reports_clean_error_without_restart(monkeypat
     assert restarts == []
 
 
-def test_handle_update_success_shows_100_percent_commit_and_restarts(monkeypatch, tmp_path):
+def test_handle_update_success_shows_100_percent_and_clean_notes_then_restarts(monkeypatch, tmp_path):
     bot = _make_owner_update_bot(monkeypatch, tmp_path)
     ctx = FakeEditableContext(FakeGuild(306, FakeVoiceClient()))
     restarts = []
 
-    _patch_update_success(monkeypatch)
+    seen = _patch_update_success(monkeypatch)
     monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
 
     asyncio.run(bot.handle_update(ctx))
@@ -8217,9 +8232,14 @@ def test_handle_update_success_shows_100_percent_commit_and_restarts(monkeypatch
     assert message == (
         "업데이트를 진행합니다.\n"
         "[██████████] 100% (업데이트 완료)\n"
-        "봇을 재시작할게요.\n"
-        "2222222 업데이트 명령 추가"
+        "\n"
+        "업데이트 내용\n"
+        "- 업데이트 명령 추가\n"
+        "\n"
+        "봇을 재시작할게요."
     )
+    assert seen["merge_called"] is True
+    assert seen["prev_head"] == "1" * 40
     assert restarts == ["restart"]
     assert ctx.defer_calls == 1
     # ?상태 가 크래시로 보지 않도록 정상 종료 표시가 남는다
@@ -8233,16 +8253,83 @@ def test_handle_update_success_without_commit_summary_still_restarts(monkeypatch
     ctx = FakeEditableContext(FakeGuild(307, FakeVoiceClient()))
     restarts = []
 
-    _patch_update_success(monkeypatch, commit="")
+    _patch_update_success(monkeypatch, subjects=[])
     monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
 
     asyncio.run(bot.handle_update(ctx))
 
-    assert _last_update_text(ctx) == (
+    message = _last_update_text(ctx)
+    assert message == (
         "업데이트를 진행합니다.\n"
         "[██████████] 100% (업데이트 완료)\n"
         "봇을 재시작할게요."
     )
+    assert "업데이트 내용" not in message
+    assert restarts == ["restart"]
+
+
+def test_handle_update_notes_show_subjects_without_hash_colon_details_or_mentions(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeEditableContext(FakeGuild(313, FakeVoiceClient()))
+    restarts = []
+
+    _patch_update_success(
+        monkeypatch,
+        subjects=[
+            "2adb1f6 ?검색에 구글 링크·DuckDuckGo 웹 검색 결과 추가: 위키·웹 병렬 조회, 위키 미스 시 웹 결과 임베드, 단축 입력은 위키만",
+            "  @everyone 공지 명령 추가  ",
+        ],
+    )
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    message = _last_update_text(ctx)
+    assert message == (
+        "업데이트를 진행합니다.\n"
+        "[██████████] 100% (업데이트 완료)\n"
+        "\n"
+        "업데이트 내용\n"
+        "- ?검색에 구글 링크·DuckDuckGo 웹 검색 결과 추가\n"
+        "- @\u200beveryone 공지 명령 추가\n"
+        "\n"
+        "봇을 재시작할게요."
+    )
+    assert "2adb1f6" not in message  # 커밋 해시는 보여 주지 않는다
+    assert "위키·웹 병렬 조회" not in message  # `요약: 자세한 설명` 의 뒷부분은 뺀다
+    assert "@everyone" not in message  # 멘션 알림이 가지 않게 @를 끊는다
+    assert restarts == ["restart"]
+
+
+def test_handle_update_notes_are_capped_at_five_with_more_count(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeEditableContext(FakeGuild(314, FakeVoiceClient()))
+    restarts = []
+
+    _patch_update_success(
+        monkeypatch,
+        subjects=[f"기능 {i} 추가" for i in range(1, 8)],
+    )
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    message = _last_update_text(ctx)
+    assert message == (
+        "업데이트를 진행합니다.\n"
+        "[██████████] 100% (업데이트 완료)\n"
+        "\n"
+        "업데이트 내용\n"
+        "- 기능 1 추가\n"
+        "- 기능 2 추가\n"
+        "- 기능 3 추가\n"
+        "- 기능 4 추가\n"
+        "- 기능 5 추가\n"
+        "...외 2건\n"
+        "\n"
+        "봇을 재시작할게요."
+    )
+    assert "기능 6 추가" not in message
     assert restarts == ["restart"]
 
 
@@ -8289,13 +8376,18 @@ def test_handle_update_progress_edits_are_throttled_and_ordered(monkeypatch, tmp
         assert args == ["merge", "--ff-only", "FETCH_HEAD"]
         return 0, "Fast-forward\n", ""
 
-    async def fake_commit(*args, **kwargs):
-        return "2222222 업데이트 명령 추가"
+    async def fake_head_sha(*args, **kwargs):
+        return "1" * 40
+
+    async def fake_subjects(prev, *args, **kwargs):
+        assert prev == "1" * 40
+        return ["업데이트 명령 추가"]
 
     monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
     monkeypatch.setattr(bot_module, "is_head_equal_to_fetch_head", fake_head_equal)
     monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
-    monkeypatch.setattr(bot_module, "fetch_git_latest_commit", fake_commit)
+    monkeypatch.setattr(bot_module, "fetch_git_head_sha", fake_head_sha)
+    monkeypatch.setattr(bot_module, "fetch_git_update_subjects", fake_subjects)
     monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
 
     asyncio.run(bot.handle_update(ctx))
@@ -8330,8 +8422,11 @@ def test_handle_update_progress_edits_are_throttled_and_ordered(monkeypatch, tmp
     assert final == (
         "업데이트를 진행합니다.\n"
         "[██████████] 100% (업데이트 완료)\n"
-        "봇을 재시작할게요.\n"
-        "2222222 업데이트 명령 추가"
+        "\n"
+        "업데이트 내용\n"
+        "- 업데이트 명령 추가\n"
+        "\n"
+        "봇을 재시작할게요."
     )
     assert restarts == ["restart"]
 
@@ -8348,8 +8443,15 @@ def test_handle_update_falls_back_to_safe_send_when_status_message_missing(monke
 
     messages = [entry[0][0] for entry in ctx.sent]
     assert messages[0] == "업데이트를 진행합니다.\n[█░░░░░░░░░] 10% (원격 저장소 확인 중)"
-    assert "[██████████] 100% (업데이트 완료)" in messages[-1]
-    assert "2222222 업데이트 명령 추가" in messages[-1]
+    assert messages[-1] == (
+        "업데이트를 진행합니다.\n"
+        "[██████████] 100% (업데이트 완료)\n"
+        "\n"
+        "업데이트 내용\n"
+        "- 업데이트 명령 추가\n"
+        "\n"
+        "봇을 재시작할게요."
+    )
     assert restarts == ["restart"]
 
 
@@ -8502,19 +8604,136 @@ def test_run_git_fetch_with_progress_kills_process_and_raises_on_timeout(monkeyp
     assert proc.waited is True
 
 
-def test_fetch_git_latest_commit_returns_first_line_or_empty(monkeypatch):
+def test_fetch_git_head_sha_reads_rev_parse_head(monkeypatch):
+    calls = []
+
     async def fake_exec(*args, **kwargs):
-        assert args == ("git", "log", "-1", "--oneline")
-        return _FakeGitProcess(stdout="abc1234 업데이트 명령 추가\n".encode("utf-8"))
+        calls.append(args)
+        return _FakeGitProcess(stdout=b"abc1234def5678901234567890abcdef1234567890\n")
 
     monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
-    assert asyncio.run(bot_module.fetch_git_latest_commit()) == "abc1234 업데이트 명령 추가"
+    assert (
+        asyncio.run(bot_module.fetch_git_head_sha())
+        == "abc1234def5678901234567890abcdef1234567890"
+    )
+    assert calls == [("git", "rev-parse", "HEAD")]
 
     async def failing_exec(*args, **kwargs):
         raise FileNotFoundError("git")
 
     monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", failing_exec)
-    assert asyncio.run(bot_module.fetch_git_latest_commit()) == ""
+    assert asyncio.run(bot_module.fetch_git_head_sha()) == ""
+
+
+def test_fetch_git_update_subjects_reads_prev_head_range_without_hashes(monkeypatch):
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        assert args == ("git", "log", "--format=%s", "--no-merges", "aaa1111..HEAD")
+        return _FakeGitProcess(
+            stdout="새 기능 추가\n업데이트 완료 메시지 개선\n".encode("utf-8")
+        )
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
+    subjects = asyncio.run(bot_module.fetch_git_update_subjects("aaa1111"))
+
+    assert subjects == ["새 기능 추가", "업데이트 완료 메시지 개선"]
+    assert calls == [("git", "log", "--format=%s", "--no-merges", "aaa1111..HEAD")]
+    assert "--oneline" not in calls[0]
+
+
+def test_fetch_git_update_subjects_falls_back_to_latest_subject_when_range_empty(monkeypatch):
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        if args[-1] == "aaa1111..HEAD":
+            return _FakeGitProcess(stdout=b"")
+        assert args == ("git", "log", "-1", "--format=%s")
+        return _FakeGitProcess(stdout="업데이트 명령 추가\n".encode("utf-8"))
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
+
+    assert asyncio.run(bot_module.fetch_git_update_subjects("aaa1111")) == ["업데이트 명령 추가"]
+    assert calls == [
+        ("git", "log", "--format=%s", "--no-merges", "aaa1111..HEAD"),
+        ("git", "log", "-1", "--format=%s"),
+    ]
+
+
+def test_fetch_git_update_subjects_falls_back_when_prev_head_missing_or_git_fails(monkeypatch):
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        return _FakeGitProcess(stdout="최신 커밋 제목\n".encode("utf-8"))
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
+    assert asyncio.run(bot_module.fetch_git_update_subjects("")) == ["최신 커밋 제목"]
+    assert calls == [("git", "log", "-1", "--format=%s")]
+
+    async def failing_exec(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", failing_exec)
+    assert asyncio.run(bot_module.fetch_git_update_subjects("aaa1111")) == []
+
+
+def test_fetch_git_update_subjects_falls_back_when_range_errors(monkeypatch):
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        if args[-1] == "bad..HEAD":
+            return _FakeGitProcess(returncode=128, stderr=b"fatal: bad revision\n")
+        assert args == ("git", "log", "-1", "--format=%s")
+        return _FakeGitProcess(stdout="제목\n".encode("utf-8"))
+
+    monkeypatch.setattr(bot_module.asyncio, "create_subprocess_exec", fake_exec)
+    assert asyncio.run(bot_module.fetch_git_update_subjects("bad")) == ["제목"]
+    assert calls[-1] == ("git", "log", "-1", "--format=%s")
+
+
+def test_clean_update_note_line_strips_hash_colon_detail_and_mentions():
+    clean = bot_module.clean_update_note_line
+
+    assert clean(
+        "2adb1f6 ?검색에 구글 링크·DuckDuckGo 웹 검색 결과 추가: 위키·웹 병렬 조회, 위키 미스 시 웹 결과 임베드, 단축 입력은 위키만"
+    ) == "?검색에 구글 링크·DuckDuckGo 웹 검색 결과 추가"
+    # `:` 앞 요약이 너무 짧으면 자르지 않고 그대로 둔다
+    assert clean("fix: 검색 오류 수정") == "fix: 검색 오류 수정"
+    # 앞뒤 공백 정리 + 멘션 알림 차단
+    assert clean("  @everyone 공지 추가  ") == "@\u200beveryone 공지 추가"
+    assert clean("   ") == ""
+    # 70자를 넘으면 말줄임표로 자른다
+    long_line = clean("아주 긴 커밋 제목 " + "가나다라마바사 " * 20)
+    assert long_line.endswith("…")
+    assert len(long_line) <= 70
+
+
+def test_format_update_notes_returns_empty_for_no_subjects():
+    assert bot_module.format_update_notes([]) == []
+    assert bot_module.format_update_notes(["", "   "]) == []
+    assert bot_module.format_update_notes(None) == []
+
+
+def test_format_update_notes_caps_at_five_lines_and_adds_more_count():
+    lines = bot_module.format_update_notes([f"기능 {i} 추가" for i in range(1, 8)])
+    assert lines == [
+        "업데이트 내용",
+        "- 기능 1 추가",
+        "- 기능 2 추가",
+        "- 기능 3 추가",
+        "- 기능 4 추가",
+        "- 기능 5 추가",
+        "...외 2건",
+    ]
+    assert bot_module.format_update_notes(["하나", "둘"]) == [
+        "업데이트 내용",
+        "- 하나",
+        "- 둘",
+    ]
 
 
 def test_is_git_up_to_date_output_detects_english_and_korean():

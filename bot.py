@@ -75,7 +75,9 @@ def resolve_bot_owner_id(environ=None) -> int:
 
 BOT_OWNER_ID = resolve_bot_owner_id()
 UPDATE_TIMEOUT_SECONDS = 30.0          # git fetch/merge 최대 대기 시간(초)
-UPDATE_COMMIT_TIMEOUT_SECONDS = 10.0   # git log -1 --oneline 최대 대기 시간(초)
+UPDATE_COMMIT_TIMEOUT_SECONDS = 10.0   # git log·rev-parse 최대 대기 시간(초)
+UPDATE_NOTES_MAX_LINES = 5            # 업데이트 완료 메시지에 보여 줄 내용 줄 수
+UPDATE_NOTE_MAX_LENGTH = 70           # 업데이트 내용 한 줄 최대 길이
 
 COLOR_PLAYING = 0x5865F2
 COLOR_IDLE = 0x95A5A6
@@ -3734,15 +3736,17 @@ class UpdateProgressReporter:
         self.last_edit_at = self.clock()
         await self._apply_edit(text)
 
-    async def show_complete(self, commit: str = "") -> None:
+    async def show_complete(self, subjects: Optional[List[str]] = None) -> None:
         lines = [
             "업데이트를 진행합니다.",
             f"{format_progress_bar(UPDATE_PROGRESS_DONE)} (업데이트 완료)",
-            "봇을 재시작할게요.",
         ]
-        if commit:
-            # 커밋 메시지에 @everyone 같은 멘션이 있어도 알림이 가지 않게 @를 끊는다.
-            lines.append(safe_plain_text(commit, 120).replace("@", "@\u200b"))
+        note_lines = format_update_notes(subjects)
+        if note_lines:
+            lines.append("")
+            lines.extend(note_lines)
+            lines.append("")
+        lines.append("봇을 재시작할게요.")
         self.percent = UPDATE_PROGRESS_DONE
         self.phase = "done"
         self.last_shown_percent = UPDATE_PROGRESS_DONE
@@ -3924,14 +3928,14 @@ async def _run_git(
     )
 
 
-async def fetch_git_latest_commit(
+async def fetch_git_head_sha(
     directory: str = BASE_DIR,
     timeout: float = UPDATE_COMMIT_TIMEOUT_SECONDS,
 ) -> str:
-    """`git log -1 --oneline` 의 첫 줄을 돌려준다. 실패하면 빈 문자열."""
+    """`git rev-parse HEAD` 로 지금 HEAD 커밋 해시를 읽는다. 실패하면 빈 문자열."""
     try:
         returncode, stdout, _ = await _run_git(
-            ["log", "-1", "--oneline"], directory=directory, timeout=timeout
+            ["rev-parse", "HEAD"], directory=directory, timeout=timeout
         )
     except Exception:
         return ""
@@ -3942,6 +3946,87 @@ async def fetch_git_latest_commit(
         if line:
             return line
     return ""
+
+
+async def fetch_git_update_subjects(
+    prev_head: str = "",
+    directory: str = BASE_DIR,
+    timeout: float = UPDATE_COMMIT_TIMEOUT_SECONDS,
+) -> List[str]:
+    """`prev_head..HEAD` 의 새 커밋 제목(subject)을 커밋 해시 없이 읽는다.
+
+    `git log --format=%s --no-merges {prev_head}..HEAD` 결과(최신 커밋부터)를 돌려주고,
+    prev_head 가 없거나 범위가 비면 `git log -1 --format=%s` 로 폴백한다.
+    실패하면 빈 목록.
+    """
+    lines: List[str] = []
+    if prev_head:
+        try:
+            code, stdout, _ = await _run_git(
+                ["log", "--format=%s", "--no-merges", f"{prev_head}..HEAD"],
+                directory=directory,
+                timeout=timeout,
+            )
+        except Exception:
+            code, stdout = 1, ""
+        if code == 0:
+            lines = [line for line in (stdout or "").splitlines() if line.strip()]
+    if not lines:
+        try:
+            code, stdout, _ = await _run_git(
+                ["log", "-1", "--format=%s"], directory=directory, timeout=timeout
+            )
+        except Exception:
+            return []
+        if code != 0:
+            return []
+        lines = [line for line in (stdout or "").splitlines() if line.strip()]
+    return lines
+
+
+def clean_update_note_line(subject: str, limit: int = UPDATE_NOTE_MAX_LENGTH) -> str:
+    """커밋 제목을 업데이트 내용 한 줄로 다듬는다.
+
+    - 앞뒤 공백을 정리하고, 혹시 섞여 있는 커밋 해시(7~40자 hex)를 떼어 낸다.
+    - `요약: 자세한 설명` 꼴이면 앞의 요약만 쓴다 (요약이 6자 이상일 때).
+    - 너무 길면 limit(기본 70자) 안에서 말줄임표로 자른다.
+    - 마크다운 기호를 이스케이프하고, @everyone 같은 멘션은 알림이 가지 않게 끊는다.
+    """
+    line = " ".join((subject or "").split())
+    if not line:
+        return ""
+    line = re.sub(r"^[0-9a-fA-F]{7,40}\s+", "", line).strip()
+    if ":" in line:
+        summary = line.split(":", 1)[0].strip()
+        if len(summary) >= 6:
+            line = summary
+    if len(line) > limit:
+        cut = line[: limit - 1].rstrip()
+        last_space = cut.rfind(" ")
+        if last_space >= limit // 2:
+            cut = cut[:last_space].rstrip()
+        line = cut + "…"
+    line = discord.utils.escape_markdown(line)
+    return line.replace("@", "@\u200b")
+
+
+def format_update_notes(subjects: Optional[List[str]]) -> List[str]:
+    """새 커밋 제목 목록을 완료 메시지의 `업데이트 내용` 줄로 정리한다.
+
+    최대 UPDATE_NOTES_MAX_LINES줄까지 보여 주고, 나머지는 `...외 N건`으로 줄인다.
+    보여 줄 내용이 없으면 빈 목록을 돌려줘 섹션 자체를 생략한다.
+    """
+    notes = [clean_update_note_line(subject) for subject in (subjects or [])]
+    notes = [note for note in notes if note]
+    if not notes:
+        return []
+    lines = ["업데이트 내용"]
+    for note in notes[:UPDATE_NOTES_MAX_LINES]:
+        lines.append(f"- {note}")
+    extra = len(notes) - UPDATE_NOTES_MAX_LINES
+    if extra > 0:
+        lines.append(f"...외 {extra}건")
+    return lines
 
 
 def is_git_up_to_date_output(output: str) -> bool:
@@ -5762,6 +5847,9 @@ class MusicBot(commands.Bot):
 
         await reporter.show_stage(UPDATE_PROGRESS_APPLYING, "코드 적용 중")
 
+        # merge 전의 HEAD 를 기억해 두었다가 새로 받은 커밋 제목만 골라낸다.
+        prev_head = await fetch_git_head_sha()
+
         try:
             merge_code, merge_stdout, merge_stderr = await _run_git(
                 ["merge", "--ff-only", "FETCH_HEAD"]
@@ -5793,8 +5881,8 @@ class MusicBot(commands.Bot):
             await reporter.show_message(UPDATE_ALREADY_LATEST_MESSAGE)
             return
 
-        commit = await fetch_git_latest_commit()
-        await reporter.show_complete(commit)
+        subjects = await fetch_git_update_subjects(prev_head)
+        await reporter.show_complete(subjects)
 
         try:
             await self.restart_after_update()
