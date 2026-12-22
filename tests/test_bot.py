@@ -2130,7 +2130,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 5.3"
+    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 6.0"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2224,7 +2224,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 5.3"
+    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.0"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     field_names = [field.name for field in embed.fields]
@@ -4030,9 +4030,9 @@ def test_command_not_found_shorthand_falls_back_to_web_search_when_wiki_misses(
     _, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     assert embed.title == "검색 결과: 텐코시부키"
-    assert "[리센느 - 위키백과]" in embed.description
-    assert "example.com/3" in embed.description
-    assert "example.com/4" not in embed.description
+    assert embed.description == "리센느는 대한민국의 걸그룹이다."
+    assert "[리센느 - 위키백과]" not in embed.description
+    assert "example.com" not in embed.description
     fields = _embed_fields(embed)
     assert list(fields) == ["더 보기"]
     links = fields["더 보기"]
@@ -4434,6 +4434,218 @@ def test_fetch_web_search_results_returns_empty_on_failure(monkeypatch, failure)
     assert asyncio.run(bot_module.fetch_web_search_results("리센느")) == []
 
 
+def test_summarize_web_results_cleans_noise_and_caps_at_four_sentences():
+    results = [
+        bot_module.WebSearchResult(
+            title="이나리 - 나무위키",
+            url="https://namu.wiki/w/이나리",
+            snippet=(
+                "3.3. 일본 의 지명 (편집) ... "
+                "이나리 신사(稲荷神社)에서 유래한 지명이다. 자세... ku... "
+                "이나리 신사(稲荷神社)에서 유래한 지명이다."
+            ),
+        ),
+        bot_module.WebSearchResult(
+            title="이나리 신사 - 위키백과",
+            url="https://ko.wikipedia.org/wiki/이나리_신사",
+            snippet=(
+                "[편집] 이나리 신사는 일본 교토에 있는 신사이다. "
+                "이나리 신사는 711년에 세워졌다."
+            ),
+        ),
+        bot_module.WebSearchResult(
+            title="이나리 - 한국민족문화대백과",
+            url="https://encykorea.aks.ac.kr/",
+            snippet=(
+                "이나리는 일본 신화에 등장하는 곡물의 신이다. "
+                "이나리 신앙은 농경과 깊은 관련이 있다. "
+                "이나리 신사는 전국에 퍼져 있다."
+            ),
+        ),
+    ]
+
+    summary = bot_module.summarize_web_results(results, query="이나리", max_sentences=4)
+
+    sentences = [part.strip() for part in summary.split(". ") if part.strip()]
+    assert len(sentences) == 4
+    assert "3.3." not in summary
+    assert "(편집)" not in summary
+    assert "[편집]" not in summary
+    assert "자세..." not in summary
+    assert "ku..." not in summary
+    assert "..." not in summary
+    assert "일본 의 지명" not in summary
+    assert summary.count("이나리 신사(稲荷神社)에서 유래한 지명이다.") == 1
+    assert "이나리 신사는 일본 교토에 있는 신사이다." in summary
+    assert summary.startswith("이나리 신사(稲荷神社)에서 유래한 지명이다.")
+    assert not _contains_emoji(summary)
+
+
+def test_summarize_web_results_prefers_korean_and_dedupes_near_duplicates():
+    results = [
+        bot_module.WebSearchResult(
+            title="Inari - Steam",
+            url="https://store.steampowered.com/app/1",
+            snippet=(
+                "Inari is a relaxing farming game about a fox spirit. "
+                "Wishlist it now on Steam."
+            ),
+        ),
+        bot_module.WebSearchResult(
+            title="이나리 - 나무위키",
+            url="https://namu.wiki/w/이나리",
+            snippet=(
+                "이나리는 일본 신화에 등장하는 곡물의 신이다. "
+                "이나리 신앙은 농경과 깊은 관련이 있다. "
+                "이나리 신사는 일본 전국에 퍼져 있다. "
+                "교토의 후시미이나리타이샤가 대표적이다. "
+                "이나리는 일본 신화에 등장하는 곡물의 신이다!"
+            ),
+        ),
+    ]
+
+    summary = bot_module.summarize_web_results(results, query="이나리", max_sentences=4)
+
+    assert "Inari" not in summary
+    assert "곡물의 신" in summary
+    assert summary.count("곡물의 신") == 1
+    assert summary.startswith("이나리는 일본 신화에 등장하는 곡물의 신이다.")
+    assert len([part for part in summary.split(". ") if part.strip()]) == 4
+
+
+def test_summarize_web_results_fills_with_english_only_when_needed():
+    results = [
+        bot_module.WebSearchResult(
+            title="Inari - Steam",
+            url="https://store.steampowered.com/app/1",
+            snippet="Inari is a relaxing farming game about a fox spirit.",
+        ),
+        bot_module.WebSearchResult(
+            title="이나리 - 나무위키",
+            url="https://namu.wiki/w/이나리",
+            snippet="이나리는 일본 신화에 등장하는 곡물의 신이다.",
+        ),
+    ]
+
+    summary = bot_module.summarize_web_results(results, query="이나리", max_sentences=4)
+
+    assert summary.startswith("이나리는 일본 신화에 등장하는 곡물의 신이다.")
+    assert "Inari is a relaxing farming game about a fox spirit." in summary
+
+
+def test_summarize_web_results_falls_back_to_cleaned_snippet_when_no_sentences():
+    results = [
+        bot_module.WebSearchResult(
+            title="이나리 - 나무위키",
+            url="https://namu.wiki/w/이나리",
+            snippet="3.3. 일본 의 지명 (편집) ... 자세... ku...",
+        )
+    ]
+
+    summary = bot_module.summarize_web_results(results, max_sentences=4)
+
+    assert summary
+    assert "3.3." not in summary
+    assert "(편집)" not in summary
+    assert "..." not in summary
+    assert bot_module.summarize_web_results([]) == ""
+    assert bot_module.summarize_web_results(results, max_sentences=0) == ""
+
+
+def test_build_web_search_embed_renders_clean_summary_and_links_only():
+    results = [
+        bot_module.WebSearchResult(
+            title="이나리 - 나무위키",
+            url="https://namu.wiki/w/이나리",
+            snippet=(
+                "3.3. 일본 의 지명 (편집) ... "
+                "이나리 신사(稲荷神社)에서 유래한 지명이다. 자세... ku..."
+            ),
+        ),
+        bot_module.WebSearchResult(
+            title="이나리 - 게임",
+            url="https://example.com/game",
+            snippet=(
+                "이나리는 일본 신화에 등장하는 곡물의 신이다. "
+                "이나리 신앙은 농경과 깊은 관련이 있다. "
+                "이나리 신사는 일본 전국에 퍼져 있다. "
+                "교토의 후시미이나리타이샤가 대표적이다."
+            ),
+        ),
+    ]
+
+    embed = bot_module.build_web_search_embed("이나리", results)
+
+    assert embed.title == "검색 결과: 이나리"
+    assert "이나리 신사(稲荷神社)에서 유래한 지명이다." in embed.description
+    assert "3.3." not in embed.description
+    assert "(편집)" not in embed.description
+    assert "자세..." not in embed.description
+    assert "ku..." not in embed.description
+    assert "http" not in embed.description
+    assert "namu.wiki" not in embed.description
+    assert embed.description.count(". ") <= 3
+    fields = _embed_fields(embed)
+    assert list(fields) == ["더 보기"]
+    links = fields["더 보기"]
+    assert (
+        f"[나무위키에서 검색]({bot_module.build_namuwiki_search_url('이나리')})"
+        in links
+    )
+    assert (
+        f"[구글에서 검색]({bot_module.build_google_search_url('이나리')})" in links
+    )
+    assert "example.com" not in links
+    assert not _contains_emoji(embed.description)
+    # 결과가 없으면 빈 문구 대신 안내 문구
+    empty = bot_module.build_web_search_embed("이나리", [])
+    assert empty.description == "웹 검색 결과가 없어요."
+
+
+def test_build_web_search_embed_sanitizes_mentions_and_brackets():
+    results = [
+        bot_module.WebSearchResult(
+            title="이나리",
+            url="https://example.com/1",
+            snippet="@everyone [공지] 이나리 신사는 일본 전국에 퍼져 있다.",
+        )
+    ]
+
+    embed = bot_module.build_web_search_embed("이나리", results)
+
+    assert "@everyone" not in embed.description
+    assert "@\u200b" in embed.description
+    assert "[공지]" not in embed.description
+    assert "(공지)" in embed.description
+
+
+def test_build_wiki_embed_limits_summary_to_four_sentences():
+    bot = bot_module.MusicBot()
+    summary = bot_module.WikiSummary(
+        title="리센느",
+        extract=(
+            "리센느는 대한민국의 5인조 걸그룹이다. "
+            "2024년에 데뷔했다. "
+            "멤버는 다섯 명이다. "
+            "대표곡이 여러 곡 있다. "
+            "다섯 번째 문장은 잘려야 한다."
+        ),
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+        thumbnail_url=None,
+    )
+
+    embed = bot.build_wiki_embed(summary)
+
+    assert embed.description.endswith("대표곡이 여러 곡 있다.")
+    assert "다섯 번째 문장" not in embed.description
+    short = bot_module.WikiSummary(
+        title="리센느",
+        extract="리센느는 대한민국의 걸그룹이다.",
+        wikipedia_url="https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90",
+    )
+    assert bot.build_wiki_embed(short).description == "리센느는 대한민국의 걸그룹이다."
+
+
 def test_build_wiki_embed_includes_google_search_link():
     bot = bot_module.MusicBot()
     summary = bot_module.WikiSummary(
@@ -4563,12 +4775,11 @@ def test_handle_search_shows_web_results_when_wiki_not_found(monkeypatch):
     assert args == (None,)
     embed = kwargs["embed"]
     assert embed.title == "검색 결과: 리센느"
-    assert (
-        "[리센느 - 위키백과](https://ko.wikipedia.org/wiki/%EB%A6%AC%EC%84%BC%EB%8A%90)"
-        in embed.description
-    )
-    assert "example.com/3" in embed.description
-    assert "example.com/4" not in embed.description
+    # 원시 링크 목록 대신 깔끔한 요약 문단만 보여 준다
+    assert embed.description == "리센느는 대한민국의 걸그룹이다."
+    assert "example.com" not in embed.description
+    assert "위키백과](" not in embed.description
+    assert "@everyone" not in embed.description
     fields = _embed_fields(embed)
     assert list(fields) == ["더 보기"]
     links = fields["더 보기"]
@@ -8913,18 +9124,18 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_5_3():
+def test_version_file_exists_with_6_0():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "5.3\n"
-    assert bot_module.load_bot_ui_version() == "5.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 5.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "5.3"
+    assert version_path.read_text(encoding="utf-8") == "6.0\n"
+    assert bot_module.load_bot_ui_version() == "6.0"
+    assert bot_module.format_bot_ui_version() == "Bot UI 6.0"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "6.0"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file = tmp_path / "VERSION"
-    version_file.write_text("5.3\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "5.3"
+    version_file.write_text("6.0\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
     version_file.write_text("  6.2  \n\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.2"
@@ -8933,22 +9144,22 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "6.2"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "5.3"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "6.0"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "5.3"
+    assert bot_module.load_bot_ui_version(str(missing)) == "6.0"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
-    assert bot_module._to_bold_digits("5.3") == "𝟓.𝟑"
+    assert bot_module._to_bold_digits("6.0") == "𝟔.𝟎"
     assert bot_module._to_bold_digits("12.34") == "𝟏𝟐.𝟑𝟒"
-    assert bot_module._to_bold_digits("5.3-beta") == "𝟓.𝟑-beta"
+    assert bot_module._to_bold_digits("6.0-beta") == "𝟔.𝟎-beta"
     assert bot_module._to_script_text("Bot UI") == "𝓑𝓸𝓽 𝓤𝓘"
     assert bot_module.BOT_UI_DISPLAY_NAME == "𝓑𝓸𝓽 𝓤𝓘"
-    assert bot_module.format_startup_greeting("5.3") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*"
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
-    # version 생략 시 VERSION 파일(5.3)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*"
+    assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
+    # version 생략 시 VERSION 파일(6.0)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -8994,7 +9205,7 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot._startup_greeting_sent is True
 
 
@@ -9045,7 +9256,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -9116,7 +9327,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 5.3"
+    assert _embed_fields(embed)["버전"] == "Bot UI 6.0"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -9135,7 +9346,10 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "5.3" in readme
+    assert "6.0" in readme
+    assert "5.3" not in readme
+    assert "X.0 → X.1 → X.2 → X.3 → (X+1).0" in readme
+    assert ".3" in readme
     assert "WELCOME_CHANNEL_ID" in readme
     assert "+0.1" in readme
     assert "+1.0" in readme
@@ -9143,3 +9357,4 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
+    assert "*𝟔.𝟎*" in env_example

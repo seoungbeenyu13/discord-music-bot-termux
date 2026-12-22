@@ -7,6 +7,7 @@ Java/Lavalink 없이 한 대의 안드로이드 폰에서 RAM과 배터리를 �
 
 import asyncio
 import copy
+import difflib
 import enum
 import html
 import json
@@ -61,9 +62,9 @@ COOKIES_FILE = (os.getenv("YTDL_COOKIES_FILE") or "").strip()
 # 봇 코드가 있는 폴더 (?업데이트 의 git 작업 디렉토리)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
+# Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "5.3"
+DEFAULT_BOT_UI_VERSION = "6.0"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -96,7 +97,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(5.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(6.0)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -107,13 +108,13 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 5.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 6.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟑*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
@@ -1973,17 +1974,220 @@ def format_web_search_lines(
     return "\n\n".join(items)
 
 
+# ----- 웹 검색 결과 요약 (외부 AI/API 없이 표준 라이브러리만 사용) -----
+WEB_SUMMARY_MAX_SENTENCES = 4          # 요약에 보여 줄 최대 문장 수
+WEB_SUMMARY_MAX_SOURCE_RESULTS = 5     # 요약에 활용할 최대 검색 결과 수
+WEB_SUMMARY_MIN_SENTENCE_CHARS = 12    # 이보다 짧은 조각은 문장으로 보지 않는다
+WEB_SUMMARY_FALLBACK_MAX_CHARS = 160   # 완전한 문장이 없을 때 보여 줄 스니펫 최대 길이
+_WEB_EDIT_MARKERS = ("[편집]", "(편집)", "[편집하기]", "(편집하기)")
+_WEB_SECTION_NUMBER_RE = re.compile(r"^\s*\d+(?:\.\d+)+\.?\s*")
+_WEB_ELLIPSIS_RE = re.compile(r"(?:\.{2,}|…+|⋯+)")
+_WEB_NOISE_PHRASE_RE = re.compile(r"(?:자세히\s*보기|더\s*보기|자세한\s+내용은)")
+_WEB_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])(?:\s+|(?=[가-힣A-Za-z]))")
+_WEB_SENTENCE_END_RE = re.compile(r"[.!?]$")
+_WEB_HANGUL_RE = re.compile(r"[가-힣]")
+_WEB_LETTER_RE = re.compile(r"[가-힣A-Za-z]")
+_WEB_QUERY_SPLIT_RE = re.compile(r"[^0-9A-Za-z가-힣]+")
+_WEB_NORM_RE = re.compile(r"[^0-9A-Za-z가-힣]+")
+
+
+def _clean_web_snippet_text(text: str) -> str:
+    """스니펫에서 편집 표시·안내 문구·섹션 번호를 지우고 공백을 정리한다."""
+    cleaned = clean_web_search_text(text or "")
+    for marker in _WEB_EDIT_MARKERS:
+        cleaned = cleaned.replace(marker, " ")
+    cleaned = _WEB_NOISE_PHRASE_RE.sub(" ", cleaned)
+    cleaned = _WEB_SECTION_NUMBER_RE.sub("", cleaned)
+    return _DDG_SPACE_RE.sub(" ", cleaned).strip()
+
+
+def _split_web_snippet_sentences(text: str) -> List[str]:
+    """스니펫 하나에서 완전한 문장만 추려 낸다.
+
+    `3.3.` 같은 섹션 번호와 `(편집)`·`자세...`·`ku...` 처럼 말줄임표에서 잘린
+    조각은 버리고, 문장 부호로 끝나는 12자 이상의 문장만 남긴다.
+    """
+    cleaned = _clean_web_snippet_text(text)
+    if not cleaned:
+        return []
+    # (조각, 뒤에서 말줄임, 앞에서 단어 중간 잘림) — 말줄임표 양옆 글자로 판단한다.
+    chunks: List[Tuple[str, bool, bool]] = []
+    pos = 0
+    mid_word_start = False
+    for match in _WEB_ELLIPSIS_RE.finditer(cleaned):
+        before = cleaned[match.start() - 1] if match.start() > 0 else " "
+        after = cleaned[match.end()] if match.end() < len(cleaned) else " "
+        chunks.append((cleaned[pos:match.start()], True, mid_word_start))
+        mid_word_start = before.isalnum() and after.isalnum()
+        pos = match.end()
+    chunks.append((cleaned[pos:], False, mid_word_start))
+
+    sentences: List[str] = []
+    for chunk, cut_at_end, starts_mid_word in chunks:
+        chunk = _WEB_SECTION_NUMBER_RE.sub("", chunk).strip()
+        if not chunk:
+            continue
+        pieces = [
+            piece.strip()
+            for piece in _WEB_SENTENCE_SPLIT_RE.split(chunk)
+            if piece.strip()
+        ]
+        if starts_mid_word and pieces:
+            # 말줄임표 바로 뒤가 단어 중간이면 첫 조각은 잘린 조각이다.
+            if not _WEB_SENTENCE_END_RE.search(pieces[0]):
+                pieces = pieces[1:]
+        if cut_at_end and pieces and not _WEB_SENTENCE_END_RE.search(pieces[-1]):
+            # 말줄임표 앞 마지막 조각이 문장으로 끝나지 않았으면 잘린 조각이다.
+            pieces = pieces[:-1]
+        for piece in pieces:
+            piece = piece.strip(" ·-—")
+            if len(piece) < WEB_SUMMARY_MIN_SENTENCE_CHARS:
+                continue
+            if not _WEB_SENTENCE_END_RE.search(piece):
+                continue
+            if _WEB_ELLIPSIS_RE.search(piece):
+                continue
+            if not _WEB_LETTER_RE.search(piece):
+                continue
+            sentences.append(piece)
+    return sentences
+
+
+def _web_query_tokens(query: str) -> List[str]:
+    tokens: List[str] = []
+    for raw in _WEB_QUERY_SPLIT_RE.split(query or ""):
+        token = raw.strip().lower()
+        if len(token) >= 2 and token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def _norm_web_sentence(text: str) -> str:
+    return _WEB_NORM_RE.sub("", text or "").lower()
+
+
+def _is_near_duplicate_sentence(norm: str, seen: Sequence[str]) -> bool:
+    if not norm:
+        return True
+    for other in seen:
+        if norm == other or norm in other or other in norm:
+            return True
+        if abs(len(norm) - len(other)) <= max(4, len(norm) // 5):
+            if difflib.SequenceMatcher(None, norm, other).ratio() >= 0.85:
+                return True
+    return False
+
+
+def _trim_web_summary_fallback(text: str) -> str:
+    """완전한 문장이 없을 때 쓰는 스니펫 다듬기(말줄임표·섹션 번호 제거 후 안전하게 자름)."""
+    fallback = _WEB_ELLIPSIS_RE.sub(" ", text or "")
+    fallback = _WEB_SECTION_NUMBER_RE.sub("", fallback)
+    fallback = _DDG_SPACE_RE.sub(" ", fallback).strip(" ·-—,")
+    if not _WEB_LETTER_RE.search(fallback):
+        return ""
+    if len(fallback) > WEB_SUMMARY_FALLBACK_MAX_CHARS:
+        cut = fallback[:WEB_SUMMARY_FALLBACK_MAX_CHARS].rstrip()
+        space = cut.rfind(" ")
+        if space >= WEB_SUMMARY_FALLBACK_MAX_CHARS // 2:
+            cut = cut[:space]
+        fallback = cut.rstrip(" ,.;:") + "…"
+    return fallback
+
+
+def summarize_web_results(
+    results: Sequence[WebSearchResult],
+    *,
+    query: str = "",
+    max_sentences: int = WEB_SUMMARY_MAX_SENTENCES,
+) -> str:
+    """웹 검색 결과 스니펫에서 깔끔한 문장만 최대 max_sentences개 추려 한 문단으로 잇는다.
+
+    외부 AI/API 없이 표준 라이브러리만으로 동작한다. 한국어 문장이 있으면 한국어를
+    먼저 고르고, 검색어가 들어간 문장을 우선하며, 중복·잘린 조각은 버린다.
+    """
+    if max_sentences <= 0:
+        return ""
+    tokens = _web_query_tokens(query)
+    candidates: List[Tuple[int, str, bool, bool]] = []
+    fallback_snippets: List[str] = []
+    for item in list(results or ())[:WEB_SUMMARY_MAX_SOURCE_RESULTS]:
+        snippet = getattr(item, "snippet", "") or ""
+        cleaned = _clean_web_snippet_text(snippet)
+        if cleaned:
+            fallback_snippets.append(cleaned)
+        for sentence in _split_web_snippet_sentences(snippet):
+            lowered = sentence.lower()
+            relevant = any(token in lowered for token in tokens)
+            is_korean = bool(_WEB_HANGUL_RE.search(sentence))
+            candidates.append((len(candidates), sentence, is_korean, relevant))
+
+    if not candidates:
+        for cleaned in fallback_snippets:
+            fallback = _trim_web_summary_fallback(cleaned)
+            if fallback:
+                return fallback
+        return ""
+
+    # 한국어 문장 → 검색어 관련 문장 → 먼저 나온 문장 순으로 고른다.
+    ordered = sorted(
+        candidates,
+        key=lambda entry: (0 if entry[2] else 1, 0 if entry[3] else 1, entry[0]),
+    )
+    picked: List[str] = []
+    seen: List[str] = []
+    for _index, sentence, _is_korean, _relevant in ordered:
+        norm = _norm_web_sentence(sentence)
+        if _is_near_duplicate_sentence(norm, seen):
+            continue
+        seen.append(norm)
+        picked.append(sentence)
+        if len(picked) >= max_sentences:
+            break
+    return " ".join(picked).strip()
+
+
+def limit_summary_sentences(
+    text: str, *, max_sentences: int = WEB_SUMMARY_MAX_SENTENCES
+) -> str:
+    """요약 글에서 앞쪽 최대 max_sentences개의 문장만 남긴다(이미 짧으면 그대로)."""
+    cleaned = _DDG_SPACE_RE.sub(" ", text or "").strip()
+    if not cleaned:
+        return ""
+    if max_sentences <= 0:
+        return ""
+    pieces = [
+        piece.strip()
+        for piece in _WEB_SENTENCE_SPLIT_RE.split(cleaned)
+        if piece.strip()
+    ]
+    if len(pieces) <= max_sentences:
+        return cleaned
+    return " ".join(pieces[:max_sentences]).strip()
+
+
+def _safe_web_summary(text: str) -> str:
+    """요약 문단을 디스코드 임베드에 안전하게 넣을 수 있게 다듬는다."""
+    summary = _DDG_SPACE_RE.sub(" ", text or "").strip()
+    if not summary:
+        return ""
+    summary = summary.replace("[", "(").replace("]", ")")
+    summary = discord.utils.escape_markdown(summary).replace("@", "@\u200b")
+    return summary
+
+
 def build_web_search_embed(
     query: str, web_results: Sequence[WebSearchResult]
 ) -> discord.Embed:
-    """위키백과 문서가 없을 때 보여 줄 웹 검색 결과 임베드."""
+    """위키백과 문서가 없을 때 보여 줄 웹 검색 결과 임베드(최대 4문장 요약)."""
     cleaned = (query or "").strip()
     title_text = cleaned if len(cleaned) <= 80 else cleaned[:79] + "…"
+    summary = summarize_web_results(
+        web_results, query=cleaned, max_sentences=WEB_SUMMARY_MAX_SENTENCES
+    )
+    description = _safe_web_summary(summary) or "웹 검색 결과가 없어요."
     embed = discord.Embed(
         title=f"검색 결과: {title_text}",
-        description=_clip_embed_value(
-            format_web_search_lines(web_results) or "웹 검색 결과가 없어요.", 4096
-        ),
+        description=_clip_embed_value(description, 4096),
         color=COLOR_PLAYING,
     )
     links = (
@@ -5731,7 +5935,11 @@ class MusicBot(commands.Bot):
         embed = discord.Embed(
             title=safe_plain_text(summary.title, 100),
             url=summary.wikipedia_url or None,
-            description=_clip_embed_value(summary.extract),
+            description=_clip_embed_value(
+                limit_summary_sentences(
+                    summary.extract, max_sentences=WEB_SUMMARY_MAX_SENTENCES
+                )
+            ),
             color=COLOR_PLAYING,
         )
         if summary.thumbnail_url:
