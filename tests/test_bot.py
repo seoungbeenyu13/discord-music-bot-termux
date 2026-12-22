@@ -2130,7 +2130,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "🎵 디스코드 노래봇 사용법"
+    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 5.2"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2224,7 +2224,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "🎵 디스코드 노래봇 사용법"
+    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 5.2"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     field_names = [field.name for field in embed.fields]
@@ -8765,3 +8765,261 @@ def test_readme_and_env_example_document_update_command_and_owner_env():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "BOT_OWNER_ID=" in env_example
+
+
+# ---------------------------------------------------------------------------
+# 11) Bot UI 버전·시작 환영 메시지
+# ---------------------------------------------------------------------------
+def _make_greeting_bot(tmp_path):
+    bot = _make_bot_with_fake_user("리마인")
+    bot.status_file_path = str(tmp_path / ".bot_status.json")
+    bot.briefing_config_path = str(tmp_path / ".briefing_config.json")
+    return bot
+
+
+def _patch_on_ready_deps(monkeypatch, bot, channels):
+    async def fake_change_presence(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot, "change_presence", fake_change_presence)
+
+    def fake_get_channel(channel_id):
+        return channels.get(channel_id)
+
+    async def fake_fetch_channel(channel_id):
+        return channels.get(channel_id)
+
+    monkeypatch.setattr(bot, "get_channel", fake_get_channel)
+    monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
+
+
+def test_version_file_exists_with_5_2():
+    version_path = PROJECT_ROOT / "VERSION"
+    assert version_path.read_text(encoding="utf-8") == "5.2\n"
+    assert bot_module.load_bot_ui_version() == "5.2"
+    assert bot_module.format_bot_ui_version() == "Bot UI 5.2"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "5.2"
+
+
+def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("5.2\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "5.2"
+
+    version_file.write_text("  6.2  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "6.2"
+
+    monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
+    assert bot_module.load_bot_ui_version() == "6.2"
+
+    version_file.write_text("   \n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "5.2"
+
+    missing = tmp_path / "missing" / "VERSION"
+    assert bot_module.load_bot_ui_version(str(missing)) == "5.2"
+
+
+def test_to_bold_digits_and_format_startup_greeting():
+    assert bot_module._to_bold_digits("5.2") == "𝟓.𝟐"
+    assert bot_module._to_bold_digits("12.34") == "𝟏𝟐.𝟑𝟒"
+    assert bot_module._to_bold_digits("5.2-beta") == "𝟓.𝟐-beta"
+    assert bot_module._to_script_text("Bot UI") == "𝓑𝓸𝓽 𝓤𝓘"
+    assert bot_module.BOT_UI_DISPLAY_NAME == "𝓑𝓸𝓽 𝓤𝓘"
+    assert bot_module.format_startup_greeting("5.2") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*"
+    assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
+    # version 생략 시 VERSION 파일(5.2)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*"
+
+
+def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
+    status_path = tmp_path / ".bot_status.json"
+    assert bot_module.save_startup_channel_id(4242, str(status_path)) is True
+    assert bot_module.read_status_record(str(status_path)) == {"startup_channel_id": 4242}
+
+    assert bot_module.write_status_record(str(status_path), last_alive_at=1000.0)
+    assert bot_module.read_status_record(str(status_path)) == {
+        "last_alive_at": 1000.0,
+        "startup_channel_id": 4242,
+    }
+
+    assert bot_module.write_status_record(
+        str(status_path), last_alive_at=1200.0, stopped_at=1200.0
+    )
+    assert bot_module.read_status_record(str(status_path)) == {
+        "last_alive_at": 1200.0,
+        "stopped_at": 1200.0,
+        "startup_channel_id": 4242,
+    }
+
+    assert bot_module.save_startup_channel_id("5555", str(status_path)) is True
+    record = bot_module.read_status_record(str(status_path))
+    assert record["startup_channel_id"] == 5555
+    assert record["last_alive_at"] == 1200.0
+
+    assert bot_module.save_startup_channel_id(0, str(status_path)) is False
+    assert bot_module.save_startup_channel_id("abc", str(status_path)) is False
+    assert bot_module.save_startup_channel_id(None, str(status_path)) is False
+    assert bot_module.read_status_record(str(status_path))["startup_channel_id"] == 5555
+
+
+def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, monkeypatch):
+    monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _make_greeting_bot(tmp_path)
+    channel = FakeChannel(1111)
+    _patch_on_ready_deps(monkeypatch, bot, {1111: channel})
+    monkeypatch.setenv("WELCOME_CHANNEL_ID", "1111")
+
+    asyncio.run(bot.on_ready())
+    asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
+
+    assert len(channel.sent) == 1
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*"
+    assert bot._startup_greeting_sent is True
+
+
+@pytest.mark.parametrize(
+    "welcome_env,saved_startup,briefing_channel,expected",
+    [
+        ("111", 222, 333, 111),  # WELCOME_CHANNEL_ID 최우선
+        (None, 222, 333, 222),   # 저장된 ?업데이트 채널
+        (None, None, 333, 333),  # 브리핑 채널
+        (None, None, None, None),  # 아무 채널도 없으면 조용히 건너뜀
+    ],
+)
+def test_on_ready_startup_greeting_channel_priority(
+    tmp_path, monkeypatch, caplog, welcome_env, saved_startup, briefing_channel, expected
+):
+    monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    if welcome_env is not None:
+        monkeypatch.setenv("WELCOME_CHANNEL_ID", welcome_env)
+    bot = _make_greeting_bot(tmp_path)
+    if saved_startup is not None:
+        bot_module.save_startup_channel_id(saved_startup, bot.status_file_path)
+    if briefing_channel is not None:
+        bot_module.write_briefing_config(
+            {
+                "guilds": {
+                    "42": {"channel_id": briefing_channel, "hour": 7, "minute": 0}
+                },
+                "last_sent": {},
+            },
+            bot.briefing_config_path,
+        )
+    channels = {
+        111: FakeChannel(111),
+        222: FakeChannel(222),
+        333: FakeChannel(333),
+    }
+    _patch_on_ready_deps(monkeypatch, bot, channels)
+
+    with caplog.at_level(logging.DEBUG, logger="music-bot"):
+        asyncio.run(bot.on_ready())
+
+    if expected is None:
+        assert all(not ch.sent for ch in channels.values())
+        assert any(
+            "환영 메시지를 보낼 채널이 없어" in record.getMessage()
+            for record in caplog.records
+        )
+    else:
+        assert channels[expected].sent == [
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*"}
+        ]
+        assert all(
+            not ch.sent for cid, ch in channels.items() if cid != expected
+        )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.Forbidden(FakeHTTPResponse(403, "Forbidden"), "Missing Permissions"),
+        discord.NotFound(
+            FakeHTTPResponse(404, "Not Found"),
+            {"code": 10003, "message": "Unknown Channel"},
+        ),
+        discord.HTTPException(FakeHTTPResponse(500, "Server Error"), "boom"),
+    ],
+)
+def test_on_ready_catches_startup_greeting_send_failure(
+    tmp_path, monkeypatch, caplog, error
+):
+    monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _make_greeting_bot(tmp_path)
+    monkeypatch.setenv("WELCOME_CHANNEL_ID", "444")
+
+    class FailingChannel:
+        id = 444
+
+        async def send(self, *args, **kwargs):
+            raise error
+
+    _patch_on_ready_deps(monkeypatch, bot, {444: FailingChannel()})
+
+    with caplog.at_level(logging.WARNING, logger="music-bot"):
+        asyncio.run(bot.on_ready())
+
+    assert bot._startup_greeting_sent is True
+    assert any(
+        "시작 환영 메시지 전송 실패" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_handle_update_saves_invoked_channel_as_startup_channel_id(
+    monkeypatch, tmp_path
+):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    ctx = FakeEditableContext(
+        FakeGuild(320, FakeVoiceClient()), channel=FakeChannel(4242)
+    )
+    restarts = []
+
+    _patch_update_success(monkeypatch)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    asyncio.run(bot.handle_update(ctx))
+
+    assert restarts == ["restart"]
+    record = bot_module.read_status_record(bot.status_file_path)
+    assert record["startup_channel_id"] == 4242
+    # 정상 종료 표시를 남겨도 startup_channel_id 는 그대로 남는다
+    assert "stopped_at" in record
+
+
+def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
+    bot = _status_bot_with_tmp_file(tmp_path, name="리마인")
+    bot.record_startup_status(now=1000.0)
+    _set_status_fake_metrics(monkeypatch)
+
+    embed = bot.build_status_embed()
+    assert _embed_fields(embed)["버전"] == "Bot UI 5.2"
+
+    # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
+    changed = tmp_path / "VERSION"
+    changed.write_text("6.0\n", encoding="utf-8")
+    monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
+    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 6.0"
+
+    ctx = FakeContext(FakeGuild(99, FakeVoiceClient()))
+    asyncio.run(bot_module.help_command.callback(ctx))
+    help_embed = ctx.sent[-1][1]["embed"]
+    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.0"
+    assert getattr(help_embed.footer, "text", None) in (None, "")
+
+
+def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "VERSION" in readme
+    assert "Bot UI" in readme
+    assert "5.2" in readme
+    assert "WELCOME_CHANNEL_ID" in readme
+    assert "+0.1" in readme
+    assert "+1.0" in readme
+    assert "환영합니다" in readme
+
+    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "WELCOME_CHANNEL_ID=" in env_example

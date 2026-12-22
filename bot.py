@@ -61,6 +61,62 @@ COOKIES_FILE = (os.getenv("YTDL_COOKIES_FILE") or "").strip()
 # 봇 코드가 있는 폴더 (?업데이트 의 git 작업 디렉토리)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
+BOT_UI_NAME = "Bot UI"
+DEFAULT_BOT_UI_VERSION = "5.2"
+VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
+
+
+def _to_script_text(text: str) -> str:
+    """ASCII 영문자를 수학 볼드 스크립트(𝓑𝓸𝓽)로 바꾼다. 한글·공백·기호는 그대로 둔다."""
+    chars: List[str] = []
+    for ch in text or "":
+        if "A" <= ch <= "Z":
+            chars.append(chr(0x1D4D0 + ord(ch) - ord("A")))
+        elif "a" <= ch <= "z":
+            chars.append(chr(0x1D4EA + ord(ch) - ord("a")))
+        else:
+            chars.append(ch)
+    return "".join(chars)
+
+
+def _to_bold_digits(text: str) -> str:
+    """ASCII 숫자 0~9를 수학 볼드 숫자(𝟎~𝟗)로 바꾼다. 점·공백 등은 그대로 둔다."""
+    chars: List[str] = []
+    for ch in text or "":
+        if "0" <= ch <= "9":
+            chars.append(chr(0x1D7CE + ord(ch) - ord("0")))
+        else:
+            chars.append(ch)
+    return "".join(chars)
+
+
+# 환영 메시지용 필기체풍 표기 (𝓑𝓸𝓽 𝓤𝓘) — 바꾸려면 이 한 줄만 고치면 된다.
+BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
+
+
+def load_bot_ui_version(path: Optional[str] = None) -> str:
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(5.2)."""
+    target = path or VERSION_FILE
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            version = fh.read().strip()
+    except (OSError, ValueError, TypeError):
+        return DEFAULT_BOT_UI_VERSION
+    return version or DEFAULT_BOT_UI_VERSION
+
+
+def format_bot_ui_version(version: Optional[str] = None) -> str:
+    """`Bot UI 5.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    ver = (version or "").strip() or load_bot_ui_version()
+    return f"{BOT_UI_NAME} {ver}"
+
+
+def format_startup_greeting(version: Optional[str] = None) -> str:
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟓.𝟐*`"""
+    ver = (version or "").strip() or load_bot_ui_version()
+    return f"환영합니다 {BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
+
 
 def resolve_bot_owner_id(environ=None) -> int:
     """`?업데이트` 를 허용할 디스코드 사용자 ID 를 환경변수 BOT_OWNER_ID 에서 읽는다.
@@ -2138,17 +2194,81 @@ def read_status_record(path: Optional[str] = None) -> Dict[str, object]:
     return data if isinstance(data, dict) else {}
 
 
+def coerce_channel_id(value: object) -> Optional[int]:
+    """양의 정수 채널 ID만 유효한 ID로 본다. (bool·0·음수·문자열 오류는 None)"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        channel_id = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text.isdigit():
+            return None
+        channel_id = int(text)
+    else:
+        return None
+    return channel_id if channel_id > 0 else None
+
+
+def extract_startup_channel_id(record: Dict[str, object]) -> Optional[int]:
+    """`.bot_status.json` 기록에서 마지막 `?업데이트` 채널 ID를 꺼낸다."""
+    if not isinstance(record, dict):
+        return None
+    return coerce_channel_id(record.get("startup_channel_id"))
+
+
+def resolve_welcome_channel_id(environ=None) -> Optional[int]:
+    """`.env` 의 WELCOME_CHANNEL_ID 에서 시작 환영 메시지 채널 ID를 읽는다."""
+    env = os.environ if environ is None else environ
+    return coerce_channel_id(env.get("WELCOME_CHANNEL_ID"))
+
+
 def write_status_record(
     path: Optional[str] = None,
     *,
     last_alive_at: float,
     stopped_at: Optional[float] = None,
+    startup_channel_id: Optional[int] = None,
 ) -> bool:
-    """`.bot_status.json` 에 생존(또는 정상 종료) 시각을 원자적으로 기록한다."""
+    """`.bot_status.json` 에 생존(또는 정상 종료) 시각을 원자적으로 기록한다.
+
+    기존 파일에 `startup_channel_id` 가 있으면 함께 보존한다(스키마 하위 호환).
+    """
     target = path or STATUS_FILE_PATH
+    existing = read_status_record(target)
     payload: Dict[str, object] = {"last_alive_at": float(last_alive_at)}
     if stopped_at is not None:
         payload["stopped_at"] = float(stopped_at)
+    resolved_channel_id = coerce_channel_id(startup_channel_id)
+    if resolved_channel_id is None:
+        resolved_channel_id = extract_startup_channel_id(existing)
+    if resolved_channel_id is not None:
+        payload["startup_channel_id"] = resolved_channel_id
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
+def save_startup_channel_id(channel_id: object, path: Optional[str] = None) -> bool:
+    """`?업데이트` 를 실행한 채널 ID를 `.bot_status.json` 에 저장한다.
+
+    기존 기록(생존·종료 시각 등)은 그대로 두고 `startup_channel_id` 만 갱신한다.
+    """
+    valid = coerce_channel_id(channel_id)
+    if valid is None:
+        return False
+    target = path or STATUS_FILE_PATH
+    payload: Dict[str, object] = dict(read_status_record(target))
+    payload["startup_channel_id"] = valid
     temp_path = f"{target}.tmp"
     try:
         with open(temp_path, "w", encoding="utf-8") as fh:
@@ -4100,6 +4220,8 @@ class MusicBot(commands.Bot):
         # 아침 브리핑 설정 파일 (.briefing_config.json)
         self.briefing_config_path: str = BRIEFING_CONFIG_PATH
         self._briefing_task: Optional[asyncio.Task] = None
+        # 시작 환영 메시지는 프로세스당 한 번만 보낸다 (게이트웨이 재연결 스팸 방지)
+        self._startup_greeting_sent: bool = False
 
     # ----- 시작 -----
     async def setup_hook(self) -> None:
@@ -4133,6 +4255,7 @@ class MusicBot(commands.Bot):
             )
         except Exception:
             logger.exception("상태 메시지 변경 실패")
+        await self.send_startup_greeting()
 
     # ----- 상태 -----
     def get_state(self, guild_id: int) -> GuildState:
@@ -5775,6 +5898,7 @@ class MusicBot(commands.Bot):
         embed.add_field(
             name="환경", value=format_environment_text(), inline=False
         )
+        embed.add_field(name="버전", value=format_bot_ui_version(), inline=False)
         return embed
 
     async def handle_status(self, ctx: commands.Context) -> None:
@@ -5883,6 +6007,11 @@ class MusicBot(commands.Bot):
         subjects = await fetch_git_update_subjects(prev_head)
         await reporter.show_complete(subjects)
 
+        # 재시작 후 시작 환영 메시지를 이 채널로 보내도록 기록한다.
+        channel_id = getattr(getattr(ctx, "channel", None), "id", None)
+        if channel_id is not None:
+            save_startup_channel_id(channel_id, self.status_file_path)
+
         try:
             await self.restart_after_update()
         except Exception as exc:
@@ -5911,7 +6040,7 @@ class MusicBot(commands.Bot):
                 logger.exception("아침 브리핑 스케줄 처리 중 오류")
             await asyncio.sleep(BRIEFING_CHECK_INTERVAL_SECONDS)
 
-    async def _resolve_briefing_channel(self, channel_id: int):
+    async def _resolve_channel_by_id(self, channel_id: int):
         channel = self.get_channel(channel_id)
         if channel is not None:
             return channel
@@ -5920,8 +6049,53 @@ class MusicBot(commands.Bot):
             try:
                 return await fetch_channel(channel_id)
             except Exception as exc:
-                logger.warning("아침 브리핑 채널(%s)을 찾지 못했어요: %s", channel_id, exc)
+                logger.warning("채널(%s)을 찾지 못했어요: %s", channel_id, exc)
         return None
+
+    async def _resolve_briefing_channel(self, channel_id: int):
+        return await self._resolve_channel_by_id(channel_id)
+
+    # ----- 시작 환영 메시지 (Bot UI) -----
+    def resolve_startup_greeting_channel_id(self) -> Optional[int]:
+        """환영 메시지를 보낼 채널을 고른다.
+
+        우선순위: WELCOME_CHANNEL_ID > 마지막 ?업데이트 채널 > 브리핑 채널 > 없음.
+        """
+        welcome = resolve_welcome_channel_id()
+        if welcome is not None:
+            return welcome
+        saved = extract_startup_channel_id(read_status_record(self.status_file_path))
+        if saved is not None:
+            return saved
+        config = read_briefing_config(self.briefing_config_path)
+        for channel_id in configured_briefing_channel_ids(config):
+            valid = coerce_channel_id(channel_id)
+            if valid is not None:
+                return valid
+        return None
+
+    async def send_startup_greeting(self) -> bool:
+        """프로세스 시작 후 한 번만 `환영합니다 Bot UI ...` 메시지를 보낸다.
+
+        게이트웨이 재연결 때 다시 보내지 않도록 `_startup_greeting_sent` 로 막는다.
+        """
+        if self._startup_greeting_sent:
+            return False
+        self._startup_greeting_sent = True
+        channel_id = self.resolve_startup_greeting_channel_id()
+        if channel_id is None:
+            logger.debug("시작 환영 메시지를 보낼 채널이 없어 건너뜁니다.")
+            return False
+        channel = await self._resolve_channel_by_id(channel_id)
+        if channel is None:
+            logger.warning("시작 환영 메시지 채널(%s)을 찾지 못해 건너뜁니다.", channel_id)
+            return False
+        try:
+            await channel.send(format_startup_greeting())
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException) as exc:
+            logger.warning("시작 환영 메시지 전송 실패(%s): %s", channel_id, exc)
+            return False
+        return True
 
     async def run_briefing_tick(self, now: Optional[datetime] = None) -> List[int]:
         """채널별 설정 시각(기본 07:00~07:04 KST 창)이면 그 채널에 하루 한 번만 브리핑을 보낸다."""
@@ -6487,7 +6661,7 @@ async def update_command(ctx: commands.Context) -> None:
 )
 async def help_command(ctx: commands.Context) -> None:
     embed = discord.Embed(
-        title="🎵 디스코드 노래봇 사용법",
+        title=f"🎵 디스코드 노래봇 사용법 · {format_bot_ui_version()}",
         color=COLOR_PLAYING,
     )
     embed.add_field(
