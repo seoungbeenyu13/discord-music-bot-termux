@@ -19,6 +19,7 @@ import random
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -64,7 +65,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "7.2"
+DEFAULT_BOT_UI_VERSION = "7.3"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -97,7 +98,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(7.2)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(7.3)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -108,19 +109,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 7.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 7.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -509,6 +510,132 @@ def build_ffmpeg_before_options(
     if header_options:
         return f"{FFMPEG_BEFORE_OPTIONS} {header_options}"
     return FFMPEG_BEFORE_OPTIONS
+
+
+# yt-dlp 표준출력 → ffmpeg 표준입력 파이프 스트리밍 (임시 파일 없이 바로 재생)
+PIPE_YTDLP_FORMAT = "bestaudio[ext=webm]/bestaudio/best"
+PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS = 2.0
+
+
+def build_ytdlp_pipe_command(webpage_url: str) -> List[str]:
+    """유튜브 영상을 표준출력(`-o -`)으로 바로 흘려보내는 yt-dlp 명령을 만든다.
+
+    `yt-dlp` 실행 파일이 PATH 에 없는 Termux 환경에서도 되도록
+    지금 봇을 돌리는 파이썬으로 `python -m yt_dlp` 를 실행한다.
+    """
+    command = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--no-playlist",
+        "--quiet",
+        "--no-warnings",
+        "--force-ipv4",
+        "-f",
+        PIPE_YTDLP_FORMAT,
+        "-o",
+        "-",
+    ]
+    if COOKIES_FILE:
+        command.extend(["--cookies", os.path.expanduser(COOKIES_FILE)])
+    command.append(webpage_url)
+    return command
+
+
+def spawn_ytdlp_pipe_process(command: Sequence[str]) -> subprocess.Popen:
+    """yt-dlp 파이프 프로세스를 띄운다. (테스트에서 가짜 프로세스로 바꿔 끼우는 지점)"""
+    return subprocess.Popen(
+        list(command),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=0,
+    )
+
+
+class PipedYTDLSource(discord.AudioSource):
+    """yt-dlp 표준출력 → ffmpeg 표준입력 파이프로 디스크 저장 없이 재생하는 소스."""
+
+    def __init__(self, webpage_url: str, *, executable: str = "ffmpeg") -> None:
+        self.webpage_url = webpage_url
+        self.command = build_ytdlp_pipe_command(webpage_url)
+        self.process: Optional[subprocess.Popen] = None
+        self.audio: Optional[discord.FFmpegPCMAudio] = None
+        self._closed = False
+
+        self.process = spawn_ytdlp_pipe_process(self.command)
+        try:
+            self.audio = discord.FFmpegPCMAudio(
+                self.process.stdout,
+                executable=executable,
+                pipe=True,
+                options=FFMPEG_OPTIONS,
+            )
+        except Exception:
+            self.cleanup()
+            raise
+
+    def read(self) -> bytes:
+        if self.audio is None:
+            return b""
+        return self.audio.read()
+
+    def is_opus(self) -> bool:
+        return bool(self.audio is not None and self.audio.is_opus())
+
+    def cleanup(self) -> None:
+        """ffmpeg 와 yt-dlp 프로세스를 모두 정리한다. 여러 번 불려도 안전하다."""
+        if self._closed:
+            return
+        self._closed = True
+        # yt-dlp 를 먼저 끝내서 ffmpeg 표준입력 파이프가 EOF 되게 한 뒤,
+        # discord.py 의 파이프 writer 스레드가 끝나길 기다렸다가 ffmpeg 를 정리한다.
+        # (cleanup 뒤 _stdin 이 MISSING 이 된 상태를 writer 스레드가 만지지 않도록)
+        self._terminate_process()
+        audio = self.audio
+        writer_thread = getattr(audio, "_pipe_writer_thread", None)
+        join = getattr(writer_thread, "join", None)
+        if callable(join):
+            try:
+                join(timeout=PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS)
+            except Exception:
+                pass
+        cleanup = getattr(audio, "cleanup", None)
+        if callable(cleanup):
+            try:
+                cleanup()
+            except Exception:
+                logger.debug("ffmpeg 파이프 정리 중 오류(무시)", exc_info=True)
+
+    def _terminate_process(self) -> None:
+        proc = self.process
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=PIPE_PROCESS_TERMINATE_TIMEOUT_SECONDS)
+                    except subprocess.TimeoutExpired:
+                        logger.warning(
+                            "yt-dlp 파이프 프로세스를 종료하지 못했어요 (pid=%s)",
+                            getattr(proc, "pid", "?"),
+                        )
+        except Exception:
+            logger.debug("yt-dlp 파이프 프로세스 종료 중 오류(무시)", exc_info=True)
+        finally:
+            for name in ("stdout", "stdin", "stderr"):
+                stream = getattr(proc, name, None)
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
 
 
 def is_drm_download_error(exc: Exception) -> bool:
@@ -4130,6 +4257,7 @@ class GuildState:
     guild_id: int
     queue: Deque[Track] = field(default_factory=deque)
     current: Optional[Track] = None
+    current_source: Optional[discord.AudioSource] = None
     repeat: RepeatMode = RepeatMode.OFF
     text_channel: Optional[discord.abc.Messageable] = None
     player_message: Optional[discord.Message] = None
@@ -5052,6 +5180,18 @@ class MusicBot(commands.Bot):
         for track in tracks:
             self._cleanup_track(track)
 
+    @staticmethod
+    def _cleanup_source(source: Optional[discord.AudioSource]) -> None:
+        """재생 중인 오디오 소스(파이프의 yt-dlp·ffmpeg 프로세스 포함)를 정리한다."""
+        if source is None:
+            return
+        cleanup = getattr(source, "cleanup", None)
+        if callable(cleanup):
+            try:
+                cleanup()
+            except Exception:
+                logger.debug("오디오 소스 정리 중 오류(무시)", exc_info=True)
+
     def cleanup_all_temp_files(self) -> None:
         for path in list(self._temp_files):
             remove_local_file(path)
@@ -5060,6 +5200,8 @@ class MusicBot(commands.Bot):
     async def close(self) -> None:
         for state in self.states.values():
             self.cancel_pending_player_update(state)
+            self._cleanup_source(state.current_source)
+            state.current_source = None
         if self._briefing_task is not None and not self._briefing_task.done():
             self._briefing_task.cancel()
         for task in list(self._background_tasks):
@@ -5988,6 +6130,8 @@ class MusicBot(commands.Bot):
         async with state.lock:
             vc = guild.voice_client
             if vc is None or not vc.is_connected():
+                self._cleanup_source(state.current_source)
+                state.current_source = None
                 self._cleanup_track(state.current)
                 state.current = None
                 state.current_started_at = None
@@ -6005,6 +6149,9 @@ class MusicBot(commands.Bot):
             state.skip_requested = False
 
             if finished is not None:
+                # 이전 곡의 파이프(yt-dlp·ffmpeg) 프로세스를 정리한다
+                self._cleanup_source(state.current_source)
+                state.current_source = None
                 failed = self.is_abnormal_stream_end(state, finished, error, skip_requested)
                 if failed:
                     if error is not None:
@@ -6087,6 +6234,9 @@ class MusicBot(commands.Bot):
                             ),
                             options=FFMPEG_OPTIONS,
                         )
+                    elif track.webpage_url:
+                        # 임시 파일 없이 yt-dlp → ffmpeg 파이프로 실시간 스트리밍한다
+                        raw_source = PipedYTDLSource(track.webpage_url)
                     else:
                         raw_source = discord.FFmpegPCMAudio(
                             track.stream_url,
@@ -6098,6 +6248,7 @@ class MusicBot(commands.Bot):
                     state.token += 1
                     token = state.token
                     state.current = track
+                    state.current_source = source
                     vc.play(
                         source,
                         after=lambda e, gid=guild.id, tkn=token: self._after_callback(gid, tkn, e),
@@ -6105,6 +6256,8 @@ class MusicBot(commands.Bot):
                     state.current_started_at = time.monotonic()
                 except discord.opus.OpusNotLoaded:
                     logger.exception("libopus 미로드로 재생 실패")
+                    self._cleanup_source(state.current_source)
+                    state.current_source = None
                     self._cleanup_track(track)
                     state.current = None
                     state.current_started_at = None
@@ -6116,6 +6269,8 @@ class MusicBot(commands.Bot):
                     return
                 except Exception as exc:
                     logger.exception("곡 재생 시작 실패: %s", track.title)
+                    self._cleanup_source(state.current_source)
+                    state.current_source = None
                     self._cleanup_track(track)
                     state.current = None
                     state.current_started_at = None
@@ -6132,6 +6287,7 @@ class MusicBot(commands.Bot):
 
             # 대기열이 비었다
             state.current = None
+            state.current_source = None
             state.current_started_at = None
             state.token += 1
             self.request_player_update(state, create_if_missing=True)
@@ -6209,6 +6365,8 @@ class MusicBot(commands.Bot):
                 title = state.current.title
                 state.skip_requested = True
                 vc.stop()
+                self._cleanup_source(state.current_source)
+                state.current_source = None
 
         if title is None:
             await safe_send(ctx, "⏭️ 지금 재생 중인 곡이 없어요.")
@@ -6269,6 +6427,8 @@ class MusicBot(commands.Bot):
                 state.token += 1
                 # state.lock을 잡은 채 PATCH를 기다리지 않고 백그라운드로 바로 예약한다
                 self.request_player_update(state, create_if_missing=True, force=True)
+            self._cleanup_source(state.current_source)
+            state.current_source = None
             self._cleanup_tracks(removed)
 
         await safe_send(ctx, "⏹️ 재생을 멈추고 대기열을 비웠어요. (봇은 채널에 그대로 있어요)")
@@ -6295,6 +6455,8 @@ class MusicBot(commands.Bot):
             state.current_started_at = None
             state.token += 1  # 나가면서 생기는 콜백은 무시
             await vc.disconnect(force=False)
+            self._cleanup_source(state.current_source)
+            state.current_source = None
             self._cleanup_tracks(removed)
 
         self.cancel_pending_player_update(state)
@@ -6728,7 +6890,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -7682,6 +7844,8 @@ class PlayerView(discord.ui.View):
                 title = state.current.title
                 state.skip_requested = True
                 vc.stop()
+                self.bot._cleanup_source(state.current_source)
+                state.current_source = None
 
         if title is None:
             await safe_interaction_reply(interaction, "지금 재생 중인 곡이 없어요.", ephemeral=True)
@@ -7736,6 +7900,8 @@ class PlayerView(discord.ui.View):
                 state.token += 1
                 # state.lock을 잡은 채 PATCH를 기다리지 않고 백그라운드로 바로 예약한다
                 self.bot.request_player_update(state, create_if_missing=True, force=True)
+            self.bot._cleanup_source(state.current_source)
+            state.current_source = None
             self.bot._cleanup_tracks(removed)
 
         await safe_interaction_reply(

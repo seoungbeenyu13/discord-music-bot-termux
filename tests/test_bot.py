@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import logging
 import os
@@ -136,14 +137,67 @@ class FakeFFmpegPCMAudio(discord.AudioSource):
         options=None,
     ) -> None:
         self.source = source
+        self.executable = executable
+        self.pipe = pipe
+        self.stderr = stderr
         self.before_options = before_options
         self.options = options
+        self.cleanup_calls = 0
 
     def read(self) -> bytes:
         return b""
 
     def is_opus(self) -> bool:
         return False
+
+    def cleanup(self) -> None:
+        self.cleanup_calls += 1
+
+
+class FakePipeProcess:
+    """yt-dlp 파이프 서브프로세스를 대신하는 가짜 프로세스."""
+
+    def __init__(self, command) -> None:
+        self.command = list(command)
+        self.pid = 424242
+        self.stdout = io.BytesIO(b"fake-audio-stream")
+        self.stdin = None
+        self.stderr = None
+        self.returncode = None
+        self.terminate_calls = 0
+        self.kill_calls = 0
+        self.wait_calls = []
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminate_calls += 1
+        self.returncode = -15
+
+    def kill(self) -> None:
+        self.kill_calls += 1
+        self.returncode = -9
+
+    def wait(self, timeout=None):
+        self.wait_calls.append(timeout)
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+
+@pytest.fixture(autouse=True)
+def fake_ytdlp_pipe_process(monkeypatch):
+    """테스트 중 실제 yt-dlp 서브프로세스를 띄우지 않도록 가짜 프로세스로 바꾼다."""
+    processes = []
+
+    def fake_spawn(command):
+        process = FakePipeProcess(command)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(bot_module, "spawn_ytdlp_pipe_process", fake_spawn)
+    return processes
 
 
 class FakeInteractionResponse:
@@ -730,7 +784,9 @@ def test_track_from_info_rejects_upcoming_live():
 # ---------------------------------------------------------------------------
 # advance(): 플레이리스트 지연 스트림 추출 / 로컬 폴백 / 정리
 # ---------------------------------------------------------------------------
-def test_advance_resolves_flat_track_stream_right_before_playback(monkeypatch):
+def test_advance_resolves_flat_track_stream_right_before_playback(
+    monkeypatch, fake_ytdlp_pipe_process
+):
     monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
     calls = []
 
@@ -796,9 +852,12 @@ def test_advance_resolves_flat_track_stream_right_before_playback(monkeypatch):
     assert len(vc.played) == 1
     played = vc.played[0]["source"]
     assert isinstance(played, discord.PCMVolumeTransformer)
-    assert played.original.source == flat_track.stream_url
-    assert "-user_agent" in played.original.before_options
-    assert "RESOLVED-UA" in played.original.before_options
+    assert isinstance(played.original, bot_module.PipedYTDLSource)
+    assert played.original.webpage_url == flat_track.webpage_url
+    assert isinstance(played.original.audio, FakeFFmpegPCMAudio)
+    assert played.original.audio.pipe is True
+    assert played.original.audio.source is fake_ytdlp_pipe_process[0].stdout
+    assert played.original.audio.options == bot_module.FFMPEG_OPTIONS
 
 
 def test_advance_skips_unavailable_flat_track_and_plays_next(monkeypatch):
@@ -850,7 +909,10 @@ def test_advance_skips_unavailable_flat_track_and_plays_next(monkeypatch):
         await asyncio.sleep(0.05)
         assert state.current is good
         assert len(vc.played) == 1
-        assert vc.played[0]["source"].original.source == good.stream_url
+        played_source = vc.played[0]["source"]
+        assert isinstance(played_source.original, bot_module.PipedYTDLSource)
+        assert played_source.original.webpage_url == good.webpage_url
+        assert played_source.original.audio.pipe is True
         assert any("건너뛰었어요" in str(m.get("content")) for m in channel.sent)
         assert any("비공개 곡" in str(m.get("content")) for m in channel.sent)
         bot.cancel_pending_player_update(state)
@@ -862,7 +924,9 @@ def test_advance_skips_unavailable_flat_track_and_plays_next(monkeypatch):
     assert len(calls) == 2
 
 
-def test_advance_retries_with_local_fallback_on_stream_failure(tmp_path, monkeypatch):
+def test_advance_retries_with_local_fallback_on_stream_failure(
+    tmp_path, monkeypatch, fake_ytdlp_pipe_process
+):
     monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
 
     temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}test"
@@ -931,11 +995,13 @@ def test_advance_retries_with_local_fallback_on_stream_failure(tmp_path, monkeyp
         assert len(vc.played) == 2
         next_source = vc.played[1]["source"]
         assert isinstance(next_source, discord.PCMVolumeTransformer)
-        assert next_source.original.source == next_track.stream_url
-        assert "-user_agent" in next_source.original.before_options
-        assert "-headers" in next_source.original.before_options
-        assert shlex.split(next_source.original.before_options)[0] == "-nostdin"
-        assert "c=ANDROID" in next_source.original.source
+        assert isinstance(next_source.original, bot_module.PipedYTDLSource)
+        assert next_source.original.webpage_url == next_track.webpage_url
+        assert isinstance(next_source.original.audio, FakeFFmpegPCMAudio)
+        assert next_source.original.audio.pipe is True
+        assert next_source.original.audio.before_options is None
+        assert next_source.original.audio.options == bot_module.FFMPEG_OPTIONS
+        assert next_source.original.audio.source is fake_ytdlp_pipe_process[-1].stdout
 
     asyncio.run(scenario())
 
@@ -1011,7 +1077,9 @@ def test_advance_moves_on_when_fallback_download_fails(tmp_path, monkeypatch):
     assert called == [streaming_track]
     assert state.current is next_track
     assert len(vc.played) == 1
-    assert vc.played[0]["source"].original.source == next_track.stream_url
+    played_original = vc.played[0]["source"].original
+    assert isinstance(played_original, bot_module.PipedYTDLSource)
+    assert played_original.webpage_url == next_track.webpage_url
     assert state.queue == bot_module.deque()
     assert bot._temp_files == set()
 
@@ -1416,8 +1484,10 @@ def test_advance_wraps_source_in_volume_transformer_and_keeps_volume_for_next_tr
         await bot.advance(guild, state)
         assert state.current is first
         assert isinstance(vc.source, discord.PCMVolumeTransformer)
-        assert isinstance(vc.source.original, FakeFFmpegPCMAudio)
-        assert vc.source.original.source == first.stream_url
+        assert isinstance(vc.source.original, bot_module.PipedYTDLSource)
+        assert vc.source.original.webpage_url == first.webpage_url
+        assert isinstance(vc.source.original.audio, FakeFFmpegPCMAudio)
+        assert vc.source.original.audio.pipe is True
         assert vc.source.volume == pytest.approx(0.4)
 
         # 다음 곡으로 넘어가도 저장된 볼륨이 그대로 유지된다
@@ -1430,7 +1500,8 @@ def test_advance_wraps_source_in_volume_transformer_and_keeps_volume_for_next_tr
         assert len(vc.played) == 2
         next_source = vc.played[1]["source"]
         assert isinstance(next_source, discord.PCMVolumeTransformer)
-        assert next_source.original.source == second.stream_url
+        assert isinstance(next_source.original, bot_module.PipedYTDLSource)
+        assert next_source.original.webpage_url == second.webpage_url
         assert next_source.volume == pytest.approx(0.4)
         assert vc.source.volume == pytest.approx(0.4)
 
@@ -1950,7 +2021,7 @@ def test_advance_does_not_fallback_for_short_video_normal_end(monkeypatch):
     assert calls == []
     assert state.current is next_track
     assert len(vc.played) == 1
-    assert vc.played[0]["source"].original.source == next_track.stream_url
+    assert vc.played[0]["source"].original.webpage_url == next_track.webpage_url
 
 
 def test_advance_does_not_fallback_when_skip_requested_early(monkeypatch):
@@ -1989,6 +2060,233 @@ def test_advance_does_not_fallback_for_live_stream_end(monkeypatch):
     asyncio.run(bot.advance(guild, state, finished_token=15, error=None))
 
     assert calls == []
+    assert state.current is None
+
+
+# ---------------------------------------------------------------------------
+# 3-2) yt-dlp → ffmpeg 파이프 실시간 스트리밍 (Bot UI 7.3)
+# ---------------------------------------------------------------------------
+def test_build_ytdlp_pipe_command_uses_module_ytdlp_stdout_and_ipv4():
+    url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    cmd = bot_module.build_ytdlp_pipe_command(url)
+
+    assert cmd[:3] == [sys.executable, "-m", "yt_dlp"]
+    assert "--no-playlist" in cmd
+    assert "--quiet" in cmd
+    assert "--no-warnings" in cmd
+    assert "--force-ipv4" in cmd
+    assert cmd[cmd.index("-f") + 1] == "bestaudio[ext=webm]/bestaudio/best"
+    assert cmd[cmd.index("-o") + 1] == "-"
+    assert cmd[-1] == url
+
+
+def test_piped_ytdl_source_cleanup_terminates_process_and_closes_stdout(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    url = "https://www.youtube.com/watch?v=pipe123"
+
+    source = bot_module.PipedYTDLSource(url)
+
+    assert len(fake_ytdlp_pipe_process) == 1
+    proc = fake_ytdlp_pipe_process[0]
+    assert proc.command == bot_module.build_ytdlp_pipe_command(url)
+    assert isinstance(source.audio, FakeFFmpegPCMAudio)
+    assert source.audio.source is proc.stdout
+    assert source.audio.pipe is True
+    assert source.audio.before_options is None
+    assert source.audio.options == bot_module.FFMPEG_OPTIONS
+    assert source.read() == b""
+    assert source.is_opus() is False
+
+    source.cleanup()
+    source.cleanup()  # 여러 번 불러도 안전하다
+
+    assert source._closed is True
+    assert proc.terminate_calls == 1
+    assert proc.kill_calls == 0
+    assert proc.wait_calls
+    assert source.audio.cleanup_calls == 1
+    assert proc.stdout.closed
+
+
+def test_advance_plays_stream_track_through_ytdlp_pipe_without_temp_file(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(66, vc)
+    state = bot.get_state(66)
+    channel = FakeChannel()
+    state.text_channel = channel
+    track = make_track(title="파이프 곡")
+    state.queue.append(track)
+    download_calls = []
+    monkeypatch.setattr(
+        bot, "_download_track_sync", lambda t: download_calls.append(t) or None
+    )
+
+    async def scenario():
+        await bot.advance(guild, state)
+        await asyncio.sleep(0.05)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+    assert download_calls == []
+    assert bot._temp_files == set()
+    assert len(fake_ytdlp_pipe_process) == 1
+    proc = fake_ytdlp_pipe_process[0]
+    assert proc.command[:3] == [sys.executable, "-m", "yt_dlp"]
+    assert proc.command[proc.command.index("-o") + 1] == "-"
+    assert proc.command[-1] == track.webpage_url
+    assert track.stream_url not in proc.command
+
+    assert len(vc.played) == 1
+    played = vc.played[0]["source"]
+    assert isinstance(played, discord.PCMVolumeTransformer)
+    assert played.volume == pytest.approx(1.0)
+    assert isinstance(played.original, bot_module.PipedYTDLSource)
+    assert played.original.webpage_url == track.webpage_url
+    assert isinstance(played.original.audio, FakeFFmpegPCMAudio)
+    assert played.original.audio.pipe is True
+    assert played.original.audio.source is proc.stdout
+    assert played.original.audio.options == bot_module.FFMPEG_OPTIONS
+    assert not any("임시로 내려받아" in str(m.get("content")) for m in channel.sent)
+    assert not any("스트리밍 재생에 실패" in str(m.get("content")) for m in channel.sent)
+
+
+def test_advance_falls_back_to_temp_download_once_when_pipe_stream_ends_early(
+    tmp_path, monkeypatch, fake_ytdlp_pipe_process
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    temp_dir = tmp_path / f"{bot_module.TEMP_AUDIO_PREFIX}pipefail"
+    local_file = make_temp_audio(temp_dir, "audio.webm")
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(67, vc)
+    state = bot.get_state(67)
+    channel = FakeChannel()
+    state.text_channel = channel
+    track = make_track(title="파이프 실패 곡", duration=213.0)
+    state.queue.append(track)
+    download_calls = []
+    monkeypatch.setattr(
+        bot, "_download_track_sync", lambda t: download_calls.append(t) or str(local_file)
+    )
+
+    async def scenario():
+        await bot.advance(guild, state)
+        await asyncio.sleep(0.05)
+        assert state.current is track
+        pipe_source = vc.played[0]["source"].original
+        proc = fake_ytdlp_pipe_process[0]
+
+        # 곡 시작 직후 파이프 스트림이 비정상 종료(error=None)된 상황
+        state.current_started_at = time.monotonic()
+        vc.playing = False
+        await bot.advance(guild, state, finished_token=state.token, error=None)
+        await asyncio.sleep(0.02)
+
+        assert download_calls == [track]
+        assert state.current is not None
+        assert state.current.local_path == str(local_file)
+        assert state.current.retried_download is True
+        assert len(vc.played) == 2
+        fallback_source = vc.played[1]["source"]
+        assert isinstance(fallback_source.original, FakeFFmpegPCMAudio)
+        assert fallback_source.original.source == str(local_file)
+        assert fallback_source.original.before_options == bot_module.FFMPEG_LOCAL_BEFORE_OPTIONS
+        # 파이프 소스와 yt-dlp 프로세스는 정리된다
+        assert pipe_source._closed is True
+        assert proc.terminate_calls == 1
+        assert proc.stdout.closed
+        assert sum(
+            1 for m in channel.sent if "임시로 내려받아" in str(m.get("content"))
+        ) == 1
+
+        # 폴백으로 내려받은 곡도 비정상 종료되면 두 번 다시 내려받지 않는다
+        vc.playing = False
+        state.current_started_at = time.monotonic()
+        await bot.advance(
+            guild,
+            state,
+            finished_token=state.token,
+            error=discord.FFmpegProcessError("FFmpeg exited with code 8"),
+        )
+        assert len(download_calls) == 1
+        assert state.current is None
+        assert not local_file.exists()
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_skip_kills_pipe_process_without_fallback(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(68, vc)
+    ctx = FakeContext(guild)
+    state = bot.get_state(68)
+    state.queue.append(make_track(title="건너뛸 파이프 곡", duration=213.0))
+    calls = []
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: calls.append(t) or None)
+
+    async def scenario():
+        await bot.advance(guild, state)
+        proc = fake_ytdlp_pipe_process[0]
+        await bot.handle_skip(ctx)
+        # discord.py 에서는 vc.stop() 뒤 after 콜백이 advance 를 부른다
+        await bot.advance(guild, state, finished_token=state.token, error=None)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+    assert calls == []
+    assert fake_ytdlp_pipe_process[0].terminate_calls == 1
+    assert fake_ytdlp_pipe_process[0].stdout.closed
+    assert state.current is None
+
+
+def test_stop_kills_pipe_process_without_fallback(
+    monkeypatch, fake_ytdlp_pipe_process
+):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(69, vc)
+    ctx = FakeContext(guild)
+    state = bot.get_state(69)
+    state.queue.append(make_track(title="멈출 파이프 곡", duration=213.0))
+    calls = []
+    monkeypatch.setattr(bot, "_download_track_sync", lambda t: calls.append(t) or None)
+
+    async def scenario():
+        await bot.advance(guild, state)
+        token = state.token
+        proc = fake_ytdlp_pipe_process[0]
+        await bot.handle_stop(ctx)
+        # discord.py 에서는 vc.stop() 뒤 after 콜백이 advance 를 부른다
+        await bot.advance(guild, state, finished_token=token, error=None)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+
+    asyncio.run(scenario())
+
+    assert calls == []
+    assert fake_ytdlp_pipe_process[0].terminate_calls == 1
+    assert fake_ytdlp_pipe_process[0].stdout.closed
     assert state.current is None
 
 
@@ -2138,7 +2436,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 7.2"
+    assert lines[1] == "음악 명령어 · Bot UI 7.3"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2232,7 +2530,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 7.2"
+    assert embed.title == "음악 명령어 · Bot UI 7.3"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -2245,7 +2543,7 @@ def test_help_embed_uses_question_mark_prefix():
 
 
 # ---------------------------------------------------------------------------
-# 5-2) 도움말 음악·기능 탭 분리 (Bot UI 7.2)
+# 5-2) 도움말 음악·기능 탭 분리 (Bot UI 7.3)
 # ---------------------------------------------------------------------------
 HELP_MUSIC_FIELDS = {
     "?재생 <검색어 또는 URL>",
@@ -2274,22 +2572,22 @@ HELP_FEATURE_FIELDS = {
 }
 
 
-def test_bot_ui_7_2_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "7.2"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.2"
-    assert bot_module.load_bot_ui_version() == "7.2"
-    assert bot_module.format_bot_ui_version() == "Bot UI 7.2"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
+def test_bot_ui_7_3_version_file_default_greeting_and_version_command():
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "7.3"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.3"
+    assert bot_module.load_bot_ui_version() == "7.3"
+    assert bot_module.format_bot_ui_version() == "Bot UI 7.3"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 7.2"
+    assert embed.title == "음악 명령어 · Bot UI 7.3"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -2313,7 +2611,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 7.2"
+    assert embed.title == "기능 명령어 · Bot UI 7.3"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -2347,7 +2645,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 7.2"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 7.3"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -2358,24 +2656,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 7.2"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 7.3"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 7.2", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 7.2", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 7.3", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 7.3", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 7.3", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 7.3", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 7.3", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 7.3", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 7.3", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 7.3", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 7.3", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 7.3", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 7.3", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -9588,12 +9886,12 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_7_2():
+def test_version_file_exists_with_7_3():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "7.2\n"
-    assert bot_module.load_bot_ui_version() == "7.2"
-    assert bot_module.format_bot_ui_version() == "Bot UI 7.2"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.2"
+    assert version_path.read_text(encoding="utf-8") == "7.3\n"
+    assert bot_module.load_bot_ui_version() == "7.3"
+    assert bot_module.format_bot_ui_version() == "Bot UI 7.3"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "7.3"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -9608,10 +9906,10 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "8.0"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "7.2"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "7.3"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "7.2"
+    assert bot_module.load_bot_ui_version(str(missing)) == "7.3"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -9623,14 +9921,14 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(7.2)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
-    assert bot_module.format_startup_greeting("7.2") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
+    # version 생략 시 VERSION 파일(7.3)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*"
+    assert bot_module.format_startup_greeting("7.3") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
-    assert bot_module.format_bot_ui_brand("7.2") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*"
+    assert bot_module.format_bot_ui_brand("7.3") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
 
@@ -9682,7 +9980,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -9721,7 +10019,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -9767,8 +10065,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*"
     assert bot._startup_greeting_sent is True
 
 
@@ -9819,7 +10117,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟐*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟑*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -9890,7 +10188,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 7.2"
+    assert _embed_fields(embed)["버전"] == "Bot UI 7.3"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -9909,7 +10207,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "7.2" in readme
+    assert "7.3" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -9923,7 +10221,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟕.𝟐*" in env_example
+    assert "*𝟕.𝟑*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -10987,7 +11285,7 @@ def test_send_admin_private_direct_content_and_embed():
 
 
 # ---------------------------------------------------------------------------
-# 14) 최근 업데이트 내용 (?최근 업데이트 내용 · Bot UI 7.2)
+# 14) 최근 업데이트 내용 (?최근 업데이트 내용 · Bot UI 7.3)
 # ---------------------------------------------------------------------------
 def _async_value(value):
     async def _coro():
@@ -11079,14 +11377,14 @@ def test_fetch_recent_update_lines_respects_custom_limit(monkeypatch):
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 7.2)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 7.3)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 7.2)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 7.3)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -11132,7 +11430,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 7.2)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 7.3)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -11178,7 +11476,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 7.2)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 7.3)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
