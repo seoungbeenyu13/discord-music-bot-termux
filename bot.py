@@ -317,6 +317,65 @@ async def safe_interaction_reply(
             )
 
 
+async def send_admin_private(
+    ctx: commands.Context,
+    *,
+    content: Optional[str] = None,
+    embed: Optional[discord.Embed] = None,
+) -> None:
+    """관리자 단축어 제어 결과를 관리자 본인에게만 보낸다.
+
+    - 슬래시 명령(`/단축어`): 인터랙션 응답을 ephemeral(나만 보기)로 보낸다.
+      이미 응답했으면 followup 으로 ephemeral 전송한다.
+    - 접두사 명령(`?단축어`): 작성자에게 DM 으로 보낸다.
+      DM 이 막혀 있거나(Forbidden·HTTPException) 보낼 수 없으면 채널에 대신
+      올리지 않고 조용히 넘어간다.
+    - 모든 전송에 allowed_mentions=none 을 붙여 대상 사용자에게 알림이 가지 않게 한다.
+    """
+    payload: Dict[str, object] = {"allowed_mentions": discord.AllowedMentions.none()}
+    if embed is not None:
+        payload["embed"] = embed
+
+    interaction = getattr(ctx, "interaction", None)
+    if interaction is not None:
+        response = getattr(interaction, "response", None)
+        is_done = getattr(response, "is_done", None)
+        done = bool(is_done()) if callable(is_done) else False
+
+        async def _send_followup() -> None:
+            followup = getattr(interaction, "followup", None)
+            followup_send = getattr(followup, "send", None)
+            if callable(followup_send):
+                await followup_send(content, ephemeral=True, **payload)
+
+        try:
+            if not done and response is not None:
+                send_message = getattr(response, "send_message", None)
+                if callable(send_message):
+                    await send_message(content, ephemeral=True, **payload)
+                    return
+            await _send_followup()
+        except discord.InteractionResponded:
+            try:
+                await _send_followup()
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                logger.warning("관리자 단축어 비공개 후속 응답 실패: %s", exc)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            logger.warning("관리자 단축어 비공개 응답 실패: %s", exc)
+        return
+
+    author = getattr(ctx, "author", None)
+    if author is None:
+        author = getattr(getattr(ctx, "message", None), "author", None)
+    author_send = getattr(author, "send", None)
+    if not callable(author_send):
+        return
+    try:
+        await author_send(content=content, **payload)
+    except (discord.Forbidden, discord.HTTPException) as exc:
+        logger.warning("관리자 단축어 DM 전송 실패 — 채널에 올리지 않고 무시: %s", exc)
+
+
 # ---------------------------------------------------------------------------
 # 유틸리티
 # ---------------------------------------------------------------------------
@@ -7118,6 +7177,27 @@ class MusicBot(commands.Bot):
         )
         return embed
 
+    async def _reply_shortcut(
+        self,
+        ctx: commands.Context,
+        target_user_id: Optional[str],
+        *,
+        content: Optional[str] = None,
+        embed: Optional[discord.Embed] = None,
+    ) -> None:
+        """단축어 응답을 보낸다.
+
+        다른 사람 대상(관리자 제어)이면 관리자 본인에게만(DM·ephemeral) 보내고,
+        내 단축어 대상이면 기존처럼 채널에 보낸다.
+        """
+        if target_user_id is None:
+            if embed is not None:
+                await safe_send(ctx, embed=embed)
+            else:
+                await safe_send(ctx, content)
+            return
+        await send_admin_private(ctx, content=content, embed=embed)
+
     async def _send_shortcut_list(
         self,
         ctx: commands.Context,
@@ -7128,12 +7208,19 @@ class MusicBot(commands.Bot):
     ) -> None:
         if not entries:
             if with_usage:
-                await safe_send(ctx, f"{SHORTCUT_EMPTY_MESSAGE}\n{SHORTCUT_USAGE_LINES}")
+                await self._reply_shortcut(
+                    ctx,
+                    target_user_id,
+                    content=f"{SHORTCUT_EMPTY_MESSAGE}\n{SHORTCUT_USAGE_LINES}",
+                )
             else:
-                await safe_send(ctx, SHORTCUT_EMPTY_MESSAGE)
+                await self._reply_shortcut(
+                    ctx, target_user_id, content=SHORTCUT_EMPTY_MESSAGE
+                )
             return
-        await safe_send(
+        await self._reply_shortcut(
             ctx,
+            target_user_id,
             embed=self.build_shortcut_list_embed(
                 ctx, entries, with_usage=with_usage, target_user_id=target_user_id
             ),
@@ -7147,12 +7234,8 @@ class MusicBot(commands.Bot):
             await safe_send(ctx, content)
             return
         label = self._shortcut_target_label(ctx, target_user_id)
-        # 다른 사람을 지정한 응답이 멘션 알림을 보내지 않도록 멘션을 끈다.
-        await safe_send(
-            ctx,
-            f"{label}님의 {content}",
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        # 다른 사람을 지정한 응답은 관리자 본인에게만 보내고 멘션 알림도 끈다.
+        await send_admin_private(ctx, content=f"{label}님의 {content}")
 
     async def _save_shortcut(
         self,
@@ -7169,13 +7252,16 @@ class MusicBot(commands.Bot):
         query = parts[1].strip() if len(parts) > 1 else ""
         display, error = validate_shortcut_name(raw_name)
         if error:
-            await safe_send(ctx, error)
+            await self._reply_shortcut(ctx, target_user_id, content=error)
             return
         if not query:
-            await safe_send(
+            await self._reply_shortcut(
                 ctx,
-                f"검색어나 URL을 함께 입력해 주세요. "
-                f"예: `{BOT_PREFIX}단축어 설정 {display} 엔믹스 노래`",
+                target_user_id,
+                content=(
+                    f"검색어나 URL을 함께 입력해 주세요. "
+                    f"예: `{BOT_PREFIX}단축어 설정 {display} 엔믹스 노래`"
+                ),
             )
             return
 
@@ -7187,7 +7273,11 @@ class MusicBot(commands.Bot):
             data["users"] = users
         users[user_id] = entries
         if not write_shortcuts(data, self.shortcuts_path):
-            await safe_send(ctx, "단축어를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.")
+            await self._reply_shortcut(
+                ctx,
+                target_user_id,
+                content="단축어를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.",
+            )
             return
         await self._send_shortcut_action_reply(
             ctx,
@@ -7207,17 +7297,22 @@ class MusicBot(commands.Bot):
     ) -> None:
         key = normalize_shortcut_name(target)
         if not key:
-            await safe_send(
+            await self._reply_shortcut(
                 ctx,
-                f"삭제할 단축어 이름을 입력해 주세요. 예: `{BOT_PREFIX}단축어 삭제 N`",
+                target_user_id,
+                content=f"삭제할 단축어 이름을 입력해 주세요. 예: `{BOT_PREFIX}단축어 삭제 N`",
             )
             return
         if key not in entries:
             if not entries:
-                await safe_send(ctx, SHORTCUT_EMPTY_MESSAGE)
+                await self._reply_shortcut(
+                    ctx, target_user_id, content=SHORTCUT_EMPTY_MESSAGE
+                )
             else:
-                await safe_send(
-                    ctx, f"`{strip_shortcut_prefix(target)}` 단축어를 찾지 못했어요."
+                await self._reply_shortcut(
+                    ctx,
+                    target_user_id,
+                    content=f"`{strip_shortcut_prefix(target)}` 단축어를 찾지 못했어요.",
                 )
             return
 
@@ -7232,7 +7327,11 @@ class MusicBot(commands.Bot):
         else:
             users.pop(user_id, None)
         if not write_shortcuts(data, self.shortcuts_path):
-            await safe_send(ctx, "단축어를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.")
+            await self._reply_shortcut(
+                ctx,
+                target_user_id,
+                content="단축어를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.",
+            )
             return
         await self._send_shortcut_action_reply(
             ctx,
@@ -7277,9 +7376,11 @@ class MusicBot(commands.Bot):
                 get_user_shortcuts(data, raw_id) for raw_id in users
             )
             if not has_any:
-                await safe_send(ctx, SHORTCUT_EMPTY_MESSAGE)
+                await send_admin_private(ctx, content=SHORTCUT_EMPTY_MESSAGE)
                 return
-            await safe_send(ctx, embed=self.build_all_shortcuts_embed(ctx, data))
+            await send_admin_private(
+                ctx, embed=self.build_all_shortcuts_embed(ctx, data)
+            )
             return
 
         if not text:

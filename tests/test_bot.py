@@ -31,6 +31,14 @@ class FakeUser:
     def __init__(self, name: str = "tester") -> None:
         self.id = 1
         self.display_name = name
+        self.dm_sent = []
+        self.dm_error = None
+
+    async def send(self, content=None, **kwargs):
+        if self.dm_error is not None:
+            raise self.dm_error
+        self.dm_sent.append({"content": content, **kwargs})
+        return None
 
 
 class FakeVoiceClient:
@@ -10285,6 +10293,9 @@ def test_readme_and_gitignore_document_shortcuts():
     assert "<@유저|ID>" in readme
     assert "관리자만 사용할 수 있어요." in readme
     assert "관리자만 다른 사람의 단축어를 관리할 수 있어요." in readme
+    assert "관리자 본인에게만" in readme
+    assert "ephemeral" in readme
+    assert "DM" in readme
 
     gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert ".shortcuts.json" in gitignore
@@ -10293,6 +10304,14 @@ def test_readme_and_gitignore_document_shortcuts():
 # ---------------------------------------------------------------------------
 # 13) 관리자·봇 주인 단축어 제어 (Bot UI 7.0)
 # ---------------------------------------------------------------------------
+def _is_allowed_mentions_none(allowed_mentions) -> bool:
+    """AllowedMentions.none() 과 같은지 확인한다 (인스턴스 동등 비교가 없어 to_dict 로 본다)."""
+    return (
+        isinstance(allowed_mentions, discord.AllowedMentions)
+        and allowed_mentions.to_dict() == {"parse": []}
+    )
+
+
 def _make_admin_shortcut_context(
     user_id: int,
     display_name: str = "관리자",
@@ -10301,11 +10320,12 @@ def _make_admin_shortcut_context(
     administrator: bool = False,
     manage_guild: bool = False,
     members: dict | None = None,
+    interaction=None,
 ):
     guild = FakeGuild(guild_id, FakeVoiceClient())
     if members is not None:
         guild.get_member = lambda uid: members.get(uid)
-    ctx = FakeContext(guild, channel=FakeChannel())
+    ctx = FakeContext(guild, channel=FakeChannel(), interaction=interaction)
     ctx.author = FakeUser(display_name)
     ctx.author.id = user_id
     ctx.author.guild_permissions = types.SimpleNamespace(
@@ -10439,7 +10459,10 @@ def test_handle_shortcut_admin_all_lists_all_users_with_name_or_mention(
     )
 
     asyncio.run(bot.handle_shortcut(admin, "전체"))
-    embed = admin.sent[-1][1]["embed"]
+    assert admin.sent == []
+    dm = admin.author.dm_sent[-1]
+    assert _is_allowed_mentions_none(dm["allowed_mentions"])
+    embed = dm["embed"]
     assert embed.title == "전체 단축어"
     description = embed.description
     assert "**성빈**" in description
@@ -10451,7 +10474,8 @@ def test_handle_shortcut_admin_all_lists_all_users_with_name_or_mention(
 
     # 별칭 all 도 같다
     asyncio.run(bot.handle_shortcut(admin, "all"))
-    assert admin.sent[-1][1]["embed"].title == "전체 단축어"
+    assert admin.sent == []
+    assert admin.author.dm_sent[-1]["embed"].title == "전체 단축어"
 
     # 일반 사용자는 관리자 전용 안내
     asyncio.run(bot.handle_shortcut(seongbin, "전체"))
@@ -10463,7 +10487,10 @@ def test_handle_shortcut_admin_all_when_empty(tmp_path, monkeypatch):
     bot = _make_shortcut_bot(tmp_path)
     admin = _make_admin_shortcut_context(900, "관리자", administrator=True)
     asyncio.run(bot.handle_shortcut(admin, "전체"))
-    assert admin.sent[-1] == (("저장된 단축어가 없어요.",), {})
+    assert admin.sent == []
+    dm = admin.author.dm_sent[-1]
+    assert dm["content"] == "저장된 단축어가 없어요."
+    assert _is_allowed_mentions_none(dm["allowed_mentions"])
 
 
 def test_handle_shortcut_admin_can_view_set_and_delete_other_user_shortcuts(
@@ -10476,11 +10503,12 @@ def test_handle_shortcut_admin_can_view_set_and_delete_other_user_shortcuts(
         900, "관리자", administrator=True, members=members
     )
 
-    # 멘션으로 다른 사용자 단축어 설정 (설정 · 추가 · <@!ID>)
+    # 멘션으로 다른 사용자 단축어 설정 (설정 · 추가 · <@!ID>) — 결과는 관리자 DM 으로만 간다
     asyncio.run(bot.handle_shortcut(admin, "설정 <@202> N 엔믹스 노래"))
-    args, kwargs = admin.sent[-1]
-    assert args == ("윤재님의 단축어 ?N -> 엔믹스 노래 저장했어요.",)
-    assert "allowed_mentions" in kwargs
+    assert admin.sent == []
+    dm = admin.author.dm_sent[-1]
+    assert dm["content"] == "윤재님의 단축어 ?N -> 엔믹스 노래 저장했어요."
+    assert _is_allowed_mentions_none(dm["allowed_mentions"])
     data = bot_module.read_shortcuts(bot.shortcuts_path)
     assert data == {
         "users": {"202": {"n": {"name": "N", "query": "엔믹스 노래"}}}
@@ -10488,26 +10516,31 @@ def test_handle_shortcut_admin_can_view_set_and_delete_other_user_shortcuts(
     assert bot_module.get_user_shortcuts(data, "900") == {}
 
     asyncio.run(bot.handle_shortcut(admin, "추가 <@!202> K 아이유 좋은날"))
-    assert admin.sent[-1][0][0] == "윤재님의 단축어 ?K -> 아이유 좋은날 저장했어요."
+    assert admin.sent == []
+    assert admin.author.dm_sent[-1]["content"] == "윤재님의 단축어 ?K -> 아이유 좋은날 저장했어요."
 
     # 관리자가 다른 사용자의 목록 보기
     asyncio.run(bot.handle_shortcut(admin, "목록 <@202>"))
-    embed = admin.sent[-1][1]["embed"]
+    assert admin.sent == []
+    embed = admin.author.dm_sent[-1]["embed"]
     assert embed.title == "윤재님의 단축어"
     assert "`?N` -> 엔믹스 노래" in embed.description
     assert "`?K` -> 아이유 좋은날" in embed.description
 
     # 대상만 지정한 설정 → 그 사용자 목록 + 사용법
     asyncio.run(bot.handle_shortcut(admin, "설정 <@202>"))
-    embed = admin.sent[-1][1]["embed"]
+    assert admin.sent == []
+    embed = admin.author.dm_sent[-1]["embed"]
     assert embed.title == "윤재님의 단축어"
     assert "사용법" in _embed_fields(embed)
 
     # 관리자가 다른 사용자의 단축어 삭제 (삭제 · 설정 삭제)
     asyncio.run(bot.handle_shortcut(admin, "삭제 <@202> N"))
-    assert admin.sent[-1][0][0] == "윤재님의 단축어 ?N 삭제했어요."
+    assert admin.sent == []
+    assert admin.author.dm_sent[-1]["content"] == "윤재님의 단축어 ?N 삭제했어요."
     asyncio.run(bot.handle_shortcut(admin, "설정 삭제 <@202> K"))
-    assert admin.sent[-1][0][0] == "윤재님의 단축어 ?K 삭제했어요."
+    assert admin.sent == []
+    assert admin.author.dm_sent[-1]["content"] == "윤재님의 단축어 ?K 삭제했어요."
     assert bot_module.read_shortcuts(bot.shortcuts_path) == {"users": {}}
 
 
@@ -10520,21 +10553,24 @@ def test_handle_shortcut_numeric_snowflake_target_and_short_numbers_are_names(
     target_id = "123456789012345678"
 
     asyncio.run(bot.handle_shortcut(admin, f"설정 {target_id} N 엔믹스 노래"))
+    assert admin.sent == []
     assert (
-        admin.sent[-1][0][0]
+        admin.author.dm_sent[-1]["content"]
         == f"<@{target_id}>님의 단축어 ?N -> 엔믹스 노래 저장했어요."
     )
     data = bot_module.read_shortcuts(bot.shortcuts_path)
     assert data["users"][target_id]["n"] == {"name": "N", "query": "엔믹스 노래"}
 
     asyncio.run(bot.handle_shortcut(admin, f"목록 {target_id}"))
-    embed = admin.sent[-1][1]["embed"]
+    assert admin.sent == []
+    embed = admin.author.dm_sent[-1]["embed"]
     assert embed.title == f"<@{target_id}>님의 단축어"
     assert "`?N` -> 엔믹스 노래" in embed.description
 
     asyncio.run(bot.handle_shortcut(admin, f"삭제 {target_id} N"))
+    assert admin.sent == []
     assert (
-        admin.sent[-1][0][0]
+        admin.author.dm_sent[-1]["content"]
         == f"<@{target_id}>님의 단축어 ?N 삭제했어요."
     )
     assert bot_module.read_shortcuts(bot.shortcuts_path) == {"users": {}}
@@ -10591,3 +10627,165 @@ def test_handle_shortcut_regular_user_denied_admin_all_and_targeting_others(
     embed = regular.sent[-1][1]["embed"]
     assert embed.title == "성빈님의 단축어"
     assert "`?M` -> 뉴진스 하입보이" in embed.description
+
+
+def test_handle_shortcut_admin_slash_interaction_is_ephemeral_and_followup(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_shortcut_bot(tmp_path)
+    seongbin = _make_shortcut_context(101, "성빈")
+    asyncio.run(bot.handle_shortcut(seongbin, "설정 N 엔믹스 노래"))
+
+    guild = FakeGuild(95, FakeVoiceClient())
+    members = {101: types.SimpleNamespace(display_name="성빈")}
+    guild.get_member = lambda uid: members.get(uid)
+
+    # 슬래시 명령 — 아직 응답 전이면 interaction.response.send_message(ephemeral=True)
+    interaction = FakeInteraction(guild)
+    admin = _make_admin_shortcut_context(
+        900, "관리자", administrator=True, members=members, interaction=interaction
+    )
+    asyncio.run(bot.handle_shortcut(admin, "전체"))
+    assert admin.sent == []
+    assert admin.author.dm_sent == []
+    assert len(interaction.response.messages) == 1
+    args, kwargs = interaction.response.messages[-1]
+    assert args == (None,)
+    assert kwargs["ephemeral"] is True
+    assert _is_allowed_mentions_none(kwargs["allowed_mentions"])
+    assert kwargs["embed"].title == "전체 단축어"
+
+    # 이미 응답한 인터랙션이면 followup.send(ephemeral=True)
+    interaction_done = FakeInteraction(guild)
+    interaction_done.response._done = True
+    admin_done = _make_admin_shortcut_context(
+        900,
+        "관리자",
+        administrator=True,
+        members=members,
+        interaction=interaction_done,
+    )
+    asyncio.run(bot.handle_shortcut(admin_done, "목록 <@101>"))
+    assert admin_done.sent == []
+    assert admin_done.author.dm_sent == []
+    assert len(interaction_done.response.messages) == 1
+    args, kwargs = interaction_done.response.messages[-1]
+    assert kwargs["ephemeral"] is True
+    assert _is_allowed_mentions_none(kwargs["allowed_mentions"])
+    assert kwargs["embed"].title == "성빈님의 단축어"
+
+    # 관리자 대상 오류도 슬래시에서는 ephemeral 로만 닷는다
+    interaction_err = FakeInteraction(guild)
+    admin_err = _make_admin_shortcut_context(
+        900,
+        "관리자",
+        administrator=True,
+        members=members,
+        interaction=interaction_err,
+    )
+    asyncio.run(bot.handle_shortcut(admin_err, "삭제 <@101> 없는이름"))
+    assert admin_err.sent == []
+    assert admin_err.author.dm_sent == []
+    args, kwargs = interaction_err.response.messages[-1]
+    assert args == ("`없는이름` 단축어를 찾지 못했어요.",)
+    assert kwargs["ephemeral"] is True
+    assert _is_allowed_mentions_none(kwargs["allowed_mentions"])
+
+
+def test_handle_shortcut_admin_prefix_sends_dm_only_including_errors(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_shortcut_bot(tmp_path)
+    members = {202: types.SimpleNamespace(display_name="윤재")}
+    admin = _make_admin_shortcut_context(
+        900, "관리자", administrator=True, members=members
+    )
+
+    # 이름 검증 오류도 채널이 아니라 DM 으로만
+    asyncio.run(bot.handle_shortcut(admin, "설정 <@202> 재생 아이유"))
+    assert admin.sent == []
+    assert "이미 있는 명령어" in admin.author.dm_sent[-1]["content"]
+    assert _is_allowed_mentions_none(admin.author.dm_sent[-1]["allowed_mentions"])
+
+    # 대상에게 저장된 단축어가 없을 때(목록·삭제·설정)도 DM 으로만
+    asyncio.run(bot.handle_shortcut(admin, "목록 <@202>"))
+    assert admin.sent == []
+    assert admin.author.dm_sent[-1]["content"] == "저장된 단축어가 없어요."
+    asyncio.run(bot.handle_shortcut(admin, "삭제 <@202> N"))
+    assert admin.sent == []
+    assert admin.author.dm_sent[-1]["content"] == "저장된 단축어가 없어요."
+    asyncio.run(bot.handle_shortcut(admin, "삭제 <@202>"))
+    assert admin.sent == []
+    assert "삭제할 단축어 이름을 입력해 주세요" in admin.author.dm_sent[-1]["content"]
+
+    # 저장·삭제 성공도 DM 으로만
+    asyncio.run(bot.handle_shortcut(admin, "설정 <@202> N 엔믹스 노래"))
+    assert admin.sent == []
+    assert admin.author.dm_sent[-1]["content"] == "윤재님의 단축어 ?N -> 엔믹스 노래 저장했어요."
+    asyncio.run(bot.handle_shortcut(admin, "삭제 <@202> N"))
+    assert admin.sent == []
+    assert admin.author.dm_sent[-1]["content"] == "윤재님의 단축어 ?N 삭제했어요."
+    assert bot_module.read_shortcuts(bot.shortcuts_path) == {"users": {}}
+
+
+def test_handle_shortcut_admin_prefix_dm_failure_is_silent_and_never_posts(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot = _make_shortcut_bot(tmp_path)
+    members = {202: types.SimpleNamespace(display_name="윤재")}
+    admin = _make_admin_shortcut_context(
+        900, "관리자", administrator=True, members=members
+    )
+    admin.author.dm_error = discord.Forbidden(
+        FakeHTTPResponse(403, "Forbidden"), "Cannot send messages to this user"
+    )
+
+    # DM 이 막혀 있어도 저장 자체는 반응 그대로 되고, 채널에는 아무것도 올리지 않는다
+    asyncio.run(bot.handle_shortcut(admin, "설정 <@202> N 엔믹스 노래"))
+    assert admin.sent == []
+    assert admin.author.dm_sent == []
+    data = bot_module.read_shortcuts(bot.shortcuts_path)
+    assert data["users"]["202"]["n"] == {"name": "N", "query": "엔믹스 노래"}
+
+    asyncio.run(bot.handle_shortcut(admin, "전체"))
+    assert admin.sent == []
+    assert admin.author.dm_sent == []
+
+    asyncio.run(bot.handle_shortcut(admin, "삭제 <@202> N"))
+    assert admin.sent == []
+    assert admin.author.dm_sent == []
+    assert bot_module.read_shortcuts(bot.shortcuts_path) == {"users": {}}
+
+    # author 에 send 가 없어도 조용히 넘어간다
+    admin_no_send = _make_admin_shortcut_context(
+        900, "관리자", administrator=True, members=members
+    )
+    admin_no_send.author = types.SimpleNamespace(
+        id=900,
+        display_name="관리자",
+        guild_permissions=types.SimpleNamespace(
+            administrator=True, manage_guild=False
+        ),
+    )
+    asyncio.run(bot.handle_shortcut(admin_no_send, "전체"))
+    assert admin_no_send.sent == []
+
+
+def test_send_admin_private_direct_content_and_embed():
+    ctx = types.SimpleNamespace(
+        interaction=None,
+        author=FakeUser("관리자"),
+    )
+    ctx.author.dm_sent.clear()
+
+    asyncio.run(bot_module.send_admin_private(ctx, content="비공개 내용"))
+    assert ctx.author.dm_sent[-1]["content"] == "비공개 내용"
+    assert _is_allowed_mentions_none(ctx.author.dm_sent[-1]["allowed_mentions"])
+
+    embed = discord.Embed(title="전체 단축어")
+    asyncio.run(bot_module.send_admin_private(ctx, embed=embed))
+    assert ctx.author.dm_sent[-1]["embed"] is embed
+    assert _is_allowed_mentions_none(ctx.author.dm_sent[-1]["allowed_mentions"])
