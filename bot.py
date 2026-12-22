@@ -64,7 +64,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.3까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "6.1"
+DEFAULT_BOT_UI_VERSION = "6.2"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -97,7 +97,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(6.1)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(6.2)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -108,15 +108,21 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 6.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 6.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
-def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*`"""
+def format_bot_ui_brand(version: Optional[str] = None) -> str:
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
-    return f"환영합니다 {BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
+    return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
+
+
+def format_startup_greeting(version: Optional[str] = None) -> str:
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*`"""
+    ver = (version or "").strip() or load_bot_ui_version()
+    return f"환영합니다 {format_bot_ui_brand(ver)}"
 
 
 def resolve_bot_owner_id(environ=None) -> int:
@@ -6321,6 +6327,10 @@ class MusicBot(commands.Bot):
     async def handle_status(self, ctx: commands.Context) -> None:
         await safe_send(ctx, embed=self.build_status_embed())
 
+    async def handle_version(self, ctx: commands.Context) -> None:
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*`처럼 담백하게 보여준다."""
+        await safe_send(ctx, content=format_bot_ui_brand())
+
     # ----- 봇 주인 전용 업데이트 (?업데이트) -----
     async def is_bot_owner(self, user) -> bool:
         """BOT_OWNER_ID 가 있으면 그 ID 로, 없으면 봇 토큰 계정의 주인인지 확인한다."""
@@ -7017,6 +7027,15 @@ async def status_command(ctx: commands.Context) -> None:
 
 
 @bot.hybrid_command(
+    name="버전",
+    aliases=["version", "ver"],
+    description="현재 Bot UI 버전을 보여줍니다.",
+)
+async def version_command(ctx: commands.Context) -> None:
+    await bot.handle_version(ctx)
+
+
+@bot.hybrid_command(
     name="급식",
     aliases=["점심", "메뉴"],
     description="강원중학교 오늘의 급식 메뉴만 확인합니다.",
@@ -7111,6 +7130,11 @@ async def help_command(ctx: commands.Context) -> None:
     embed.add_field(
         name=f"{BOT_PREFIX}상태",
         value="봇 핑 · 업타임 · 폰 상태 확인 (핑, status)",
+        inline=True,
+    )
+    embed.add_field(
+        name=f"{BOT_PREFIX}버전",
+        value="현재 Bot UI 버전 확인 (version, ver)",
         inline=True,
     )
     embed.add_field(

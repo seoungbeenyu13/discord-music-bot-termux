@@ -2130,7 +2130,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 6.1"
+    assert lines[1] == "🎵 디스코드 노래봇 사용법 · Bot UI 6.2"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -2224,7 +2224,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.1"
+    assert embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.2"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     field_names = [field.name for field in embed.fields]
@@ -9385,12 +9385,12 @@ def _patch_on_ready_deps(monkeypatch, bot, channels):
     monkeypatch.setattr(bot, "fetch_channel", fake_fetch_channel)
 
 
-def test_version_file_exists_with_6_1():
+def test_version_file_exists_with_6_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "6.1\n"
-    assert bot_module.load_bot_ui_version() == "6.1"
-    assert bot_module.format_bot_ui_version() == "Bot UI 6.1"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "6.1"
+    assert version_path.read_text(encoding="utf-8") == "6.2\n"
+    assert bot_module.load_bot_ui_version() == "6.2"
+    assert bot_module.format_bot_ui_version() == "Bot UI 6.2"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "6.2"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -9405,10 +9405,10 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "6.2"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "6.1"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "6.2"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "6.1"
+    assert bot_module.load_bot_ui_version(str(missing)) == "6.2"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -9420,8 +9420,103 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(6.1)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
+    # version 생략 시 VERSION 파일(6.2)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*"
+
+
+def test_format_bot_ui_brand_matches_welcome_style():
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*"
+    assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
+    assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
+
+
+def test_version_command_registered_as_hybrid_with_aliases(registered_bot, monkeypatch):
+    command = registered_bot.get_command("버전")
+
+    assert command is not None
+    assert command.name == "버전"
+    assert set(command.aliases) == {"version", "ver"}
+    assert isinstance(command, discord.ext.commands.HybridCommand)
+    assert command.app_command is not None
+    assert command.app_command.name == "버전"
+    assert list(command.app_command.parameters) == []
+    assert registered_bot.tree.get_command("버전") is not None
+
+    # `v` 는 볼륨 별칭 그대로 두고 버전 별칭과 겹치지 않는다
+    volume = registered_bot.get_command("볼륨")
+    assert volume is not None
+    assert "v" in volume.aliases
+    assert "v" not in command.aliases
+    assert "version" not in volume.aliases
+    assert "ver" not in volume.aliases
+
+    called = []
+
+    async def fake_handle_version(context):
+        called.append(context)
+
+    monkeypatch.setattr(registered_bot, "handle_version", fake_handle_version)
+
+    for content in ["?버전", "?version", "?ver"]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "버전"
+        assert ctx.invoked_with == content[1:]
+        asyncio.run(registered_bot.invoke(ctx))
+        assert called[-1] is ctx
+    assert len(called) == 3
+
+    ctx = asyncio.run(registered_bot.get_context(_make_prefix_message("?v 30")))
+    assert ctx.valid
+    assert ctx.command.name == "볼륨"
+
+
+def test_version_command_replies_with_styled_bot_ui_version_only():
+    ctx = FakeContext(FakeGuild(95, FakeVoiceClient()), channel=FakeChannel())
+
+    asyncio.run(bot_module.version_command.callback(ctx))
+
+    args, kwargs = ctx.sent[-1]
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*",)
+    assert kwargs == {}
+    assert not _contains_emoji(args[0])
+
+
+def test_version_command_reflects_changed_version_file(tmp_path, monkeypatch):
+    changed = tmp_path / "VERSION"
+    changed.write_text("6.3\n", encoding="utf-8")
+    monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
+    ctx = FakeContext(FakeGuild(96, FakeVoiceClient()), channel=FakeChannel())
+
+    asyncio.run(bot_module.version_command.callback(ctx))
+
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟑*",), {})
+
+
+def test_help_embed_lists_version_command_without_description_or_footer():
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()))
+
+    asyncio.run(bot_module.help_command.callback(ctx))
+
+    embed = ctx.sent[-1][1]["embed"]
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["?버전"] == "현재 Bot UI 버전 확인 (version, ver)"
+    assert embed.description is None
+    assert getattr(embed.footer, "text", None) in (None, "")
+    assert not _contains_emoji("?버전")
+    assert not _contains_emoji(fields["?버전"])
+    assert all(name.startswith("?") for name in fields)
+
+
+def test_readme_documents_version_command():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    version_row = next(
+        line for line in readme.splitlines() if line.startswith("| `/버전`")
+    )
+    assert "`?버전`" in version_row
+    assert "`?version`" in version_row
+    assert "`?ver`" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -9467,7 +9562,7 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*"
     assert bot._startup_greeting_sent is True
 
 
@@ -9518,7 +9613,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟐*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -9589,18 +9684,18 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 6.1"
+    assert _embed_fields(embed)["버전"] == "Bot UI 6.2"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
-    changed.write_text("6.1\n", encoding="utf-8")
+    changed.write_text("6.3\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
-    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 6.1"
+    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 6.3"
 
     ctx = FakeContext(FakeGuild(99, FakeVoiceClient()))
     asyncio.run(bot_module.help_command.callback(ctx))
     help_embed = ctx.sent[-1][1]["embed"]
-    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.1"
+    assert help_embed.title == "🎵 디스코드 노래봇 사용법 · Bot UI 6.3"
     assert getattr(help_embed.footer, "text", None) in (None, "")
 
 
@@ -9608,7 +9703,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "6.1" in readme
+    assert "6.2" in readme
     assert "5.3" not in readme
     assert "X.0 → X.1 → X.2 → X.3 → (X+1).0" in readme
     assert ".3" in readme
@@ -9619,4 +9714,4 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟔.𝟏*" in env_example
+    assert "*𝟔.𝟐*" in env_example
