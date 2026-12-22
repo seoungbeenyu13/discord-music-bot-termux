@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "9.2"
+DEFAULT_BOT_UI_VERSION = "9.3"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.2)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.3)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 9.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 9.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟑*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -5513,6 +5513,7 @@ WORDCHAIN_PHASE_LOBBY = "lobby"
 WORDCHAIN_PHASE_PLAYING = "playing"
 WORDCHAIN_LOBBY_SECONDS = 5
 WORDCHAIN_TURN_SECONDS = 8
+WORDCHAIN_MAX_STRIKES = 3
 WORDCHAIN_BOT_NAME = "봇"
 WORDCHAIN_WORD_RE = re.compile(r"^[가-힣]{2,}$")
 WORDCHAIN_START_ALIASES = {"시작", "start", "멀티", "multi", "함께", "여럿"}
@@ -5727,6 +5728,7 @@ class WordChainGame:
     last_player_name: str = ""
     chain_count: int = 0
     used_words: Set[str] = field(default_factory=set)
+    strikes: Dict[int, int] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
     turn_task: Optional[asyncio.Task] = field(default=None, repr=False, compare=False)
 
@@ -6019,10 +6021,18 @@ def normalize_wordchain_option(option: Optional[str]) -> Tuple[str, Optional[str
     return "unknown", None
 
 
+def wordchain_turn_rule_text() -> str:
+    """매 턴 시간 제한과 무효 단어 기회(기본 3번)를 안내하는 한 줄."""
+    return (
+        f"매 턴 {WORDCHAIN_TURN_SECONDS}초 제한! 시간 초과하면 탈락, "
+        f"무효 단어는 기회 {WORDCHAIN_MAX_STRIKES}번까지 계속할 수 있어요."
+    )
+
+
 def build_wordchain_start_embed(game: WordChainGame) -> discord.Embed:
     mode_label = WORDCHAIN_MODE_LABELS.get(game.mode, game.mode)
     embed = discord.Embed(title=f"끝말잇기 시작 · {mode_label}", color=COLOR_PLAYING)
-    turn_rule = f"매 턴 {WORDCHAIN_TURN_SECONDS}초 제한! 시간 초과하거나 한 번 틀리면 탈락해요.\n"
+    turn_rule = wordchain_turn_rule_text() + "\n"
     if game.mode == WORDCHAIN_MODE_BOT:
         embed.description = (
             "2글자 이상 한글 단어를 치면 봇이 바로 답해요.\n"
@@ -6074,6 +6084,18 @@ def build_wordchain_status_embed(game: WordChainGame) -> discord.Embed:
         value=(
             f"{len(game.participants)}명 · 참여: `{BOT_PREFIX}참가` / "
             f"`{BOT_PREFIX}끝말잇기 참여`"
+        ),
+        inline=False,
+    )
+    chances_text = " · ".join(
+        f"{game.participant_label(uid)} "
+        f"{max(WORDCHAIN_MAX_STRIKES - game.strikes.get(uid, 0), 0)}/{WORDCHAIN_MAX_STRIKES}"
+        for uid in sorted(game.participants)
+    ) or "없음"
+    embed.add_field(
+        name="남은 기회",
+        value=(
+            f"무효 단어는 기회 {WORDCHAIN_MAX_STRIKES}번까지 · {chances_text}"
         ),
         inline=False,
     )
@@ -8022,7 +8044,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟐*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟑*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -8984,7 +9006,7 @@ class MusicBot(commands.Bot):
         user_id: int,
         user_name: str,
     ) -> None:
-        """무효 단어를 낸 참가자를 탈락시킨다 (한 번 틀리면 땡!)."""
+        """기회를 모두 쓴 참가자를 탈락시킨다 (기회 3번 다 쓰면 탈락!)."""
         if game.mode == WORDCHAIN_MODE_BOT:
             self._remove_wordchain_game(channel_id)
             await self._send_wordchain_channel(
@@ -9020,6 +9042,32 @@ class MusicBot(commands.Bot):
             channel,
             f"{user_name} 님 탈락! (남은 참가자 {len(remaining)}명)",
         )
+
+    async def _apply_wordchain_strike(
+        self,
+        channel_id: int,
+        channel,
+        game: WordChainGame,
+        user_id: int,
+        user_name: str,
+        reason: str,
+    ) -> int:
+        """무효 단어 한 번에 기회를 1씩 깎고, 남은 기회를 알려 준다.
+
+        남은 기회가 있으면 턴 타이머는 그대로 두고(연속 오답으로 시간 벌이 방지),
+        0이 되면 기존 탈락 로직으로 내보낸다. 남은 기회를 돌려준다.
+        """
+        strikes = game.strikes.get(user_id, 0) + 1
+        game.strikes[user_id] = strikes
+        remaining = max(WORDCHAIN_MAX_STRIKES - strikes, 0)
+        await self._send_wordchain_channel(
+            channel, f"{reason} (남은 기회 {remaining}/{WORDCHAIN_MAX_STRIKES})"
+        )
+        if remaining <= 0:
+            await self._eliminate_wordchain_player(
+                channel_id, channel, game, user_id, user_name
+            )
+        return remaining
 
     async def handle_wordchain(
         self, ctx: commands.Context, mode: Optional[str] = None
@@ -9105,7 +9153,7 @@ class MusicBot(commands.Bot):
             ctx,
             f"끝말잇기 모집 중! {WORDCHAIN_LOBBY_SECONDS}초 안에 `{BOT_PREFIX}참가`를 입력해 주세요. "
             f"(현재 {len(game.participants)}명)\n"
-            f"매 턴 {WORDCHAIN_TURN_SECONDS}초 제한! 한 번 틀리면 탈락해요.\n"
+            f"{wordchain_turn_rule_text()}\n"
             f"`{BOT_PREFIX}끝말잇기 참여`도 같은 명령이에요. · "
             f"끝내려면 `{BOT_PREFIX}끝말잇기 종료`",
         )
@@ -9131,7 +9179,7 @@ class MusicBot(commands.Bot):
                     game.current_word = opening
                 game.phase = WORDCHAIN_PHASE_PLAYING
                 names = [game.participant_label(uid) for uid in sorted(game.participants)]
-                turn_rule = f"매 턴 {WORDCHAIN_TURN_SECONDS}초 제한! 시간 초과하거나 한 번 틀리면 탈락해요."
+                turn_rule = wordchain_turn_rule_text()
                 if opening:
                     starts_text = format_wordchain_starts(game.required_starts())
                     await self._send_wordchain_channel(
@@ -9271,12 +9319,14 @@ class MusicBot(commands.Bot):
             check = check_wordchain_turn(game, user_id, word)
             if not check.ok:
                 await self._react_wordchain(message, "❌")
-                await self._send_wordchain_channel(channel, check.message)
-                # 한 번 틀리면 땡! (연속 입력·차례 위반은 탈락시키지 않고 안내만 한다)
                 if check.code in ("duplicate", "wrong_start"):
-                    await self._eliminate_wordchain_player(
-                        channel_id, channel, game, user_id, user_name
+                    # 무효 단어는 기회를 1번 깎고, 남은 기회가 0이면 탈락한다
+                    await self._apply_wordchain_strike(
+                        channel_id, channel, game, user_id, user_name, check.message
                     )
+                else:
+                    # 연속 입력(차례 위반)은 기회를 깎지 않고 안내만 한다
+                    await self._send_wordchain_channel(channel, check.message)
                 return True
             try:
                 valid = await is_valid_wordchain_word(word)
@@ -9287,9 +9337,13 @@ class MusicBot(commands.Bot):
                 return True
             if not valid:
                 await self._react_wordchain(message, "❌")
-                await self._send_wordchain_channel(channel, f"사전에 없는 단어 같아요: {word}")
-                await self._eliminate_wordchain_player(
-                    channel_id, channel, game, user_id, user_name
+                await self._apply_wordchain_strike(
+                    channel_id,
+                    channel,
+                    game,
+                    user_id,
+                    user_name,
+                    f"사전에 없는 단어 같아요: {word}",
                 )
                 return True
             await self._react_wordchain(message, "✅")
@@ -9560,7 +9614,7 @@ HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
         "끝말잇기 [봇|상태|종료]",
         (
             "한글 끝말잇기 미니 게임 (빼면 멀티·5초 모집 뒤 `{p}참가`로 참여 · "
-            "봇 1:1 · 두음법칙 허용 · 매 턴 8초 제한 · 한 번 틀리면 탈락 · 별칭: 끝말, wordchain)"
+            "봇 1:1 · 두음법칙 허용 · 매 턴 8초 제한 · 기회 3번 (3번 틀리면 탈락) · 별칭: 끝말, wordchain)"
         ),
         True,
     ),
