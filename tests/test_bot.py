@@ -13,7 +13,7 @@ import time
 import types
 import urllib.parse
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import aiohttp
@@ -3485,7 +3485,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 9.4"
+    assert lines[1] == "음악 명령어 · Bot UI 9.5"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3579,7 +3579,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 9.4"
+    assert embed.title == "음악 명령어 · Bot UI 9.5"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3622,22 +3622,22 @@ HELP_FEATURE_FIELDS = {
 }
 
 
-def test_bot_ui_9_4_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "9.4"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.4"
-    assert bot_module.load_bot_ui_version() == "9.4"
-    assert bot_module.format_bot_ui_version() == "Bot UI 9.4"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*"
+def test_bot_ui_9_5_version_file_default_greeting_and_version_command():
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "9.5"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.5"
+    assert bot_module.load_bot_ui_version() == "9.5"
+    assert bot_module.format_bot_ui_version() == "Bot UI 9.5"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 9.4"
+    assert embed.title == "음악 명령어 · Bot UI 9.5"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3661,7 +3661,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 9.4"
+    assert embed.title == "기능 명령어 · Bot UI 9.5"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3695,7 +3695,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 9.4"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 9.5"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3706,24 +3706,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 9.4"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 9.5"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 9.4", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 9.4", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 9.4", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 9.4", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 9.4", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 9.4", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 9.4", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 9.4", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 9.4", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 9.4", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 9.4", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 9.5", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 9.5", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 9.5", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 9.5", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 9.5", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 9.5", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 9.5", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 9.5", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 9.5", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 9.5", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 9.5", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -9516,7 +9516,7 @@ def test_readme_documents_dedicated_meal_command_separately_from_briefing():
 
 
 # ---------------------------------------------------------------------------
-# 11) 시간표 (?시간표 / /시간표) — 강원중학교 오늘·내일 시간표
+# 11) 시간표 (?시간표 / /시간표) — 강원중학교 오늘·어제·내일 시간표
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "content,expected_with",
@@ -9524,6 +9524,7 @@ def test_readme_documents_dedicated_meal_command_separately_from_briefing():
         ("?시간표", "시간표"),
         ("?수업", "수업"),
         ("?시간표 내일", "시간표"),
+        ("?시간표 어제", "시간표"),
     ],
 )
 def test_timetable_prefix_commands_are_recognized(registered_bot, content, expected_with):
@@ -9560,13 +9561,35 @@ def test_timetable_command_registered_as_hybrid_with_aliases(registered_bot, mon
         ("?시간표", ""),
         ("?수업", ""),
         ("?시간표 내일", "내일"),
+        ("?시간표 어제", "어제"),
     ]:
         ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
         assert ctx.valid
         assert ctx.command.name == "시간표"
         asyncio.run(registered_bot.invoke(ctx))
         assert called[-1] == expected_option
-    assert len(called) == 3
+    assert len(called) == 4
+
+
+@pytest.mark.parametrize(
+    "option,expected_offset",
+    [
+        (None, 0),
+        ("", 0),
+        ("   ", 0),
+        ("오늘", 0),
+        ("어제", -1),
+        (" 어제 ", -1),
+        ("시간표 어제", -1),
+        ("내일", 1),
+        (" 내일 ", 1),
+        ("어제 내일", 1),
+    ],
+)
+def test_parse_timetable_day_offset_handles_today_yesterday_and_tomorrow(
+    option, expected_offset
+):
+    assert bot_module.parse_timetable_day_offset(option) == expected_offset
 
 
 def test_build_timetable_url_uses_env_defaults_and_overrides(monkeypatch):
@@ -9980,6 +10003,101 @@ def test_handle_timetable_sends_tomorrow_timetable_for_naeil(monkeypatch):
     assert embed.fields == []
 
 
+def test_handle_timetable_sends_yesterday_timetable_for_eoje(monkeypatch):
+    fixed = datetime(2026, 12, 22, 8, 0, tzinfo=bot_module.KST)
+    _patch_fixed_kst(monkeypatch, fixed)
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+    seen = []
+
+    async def fake_fetch(moment=None, **kwargs):
+        seen.append(moment)
+        return [(1, "수학"), (2, "국어")]
+
+    monkeypatch.setattr(bot_module, "fetch_timetable", fake_fetch)
+
+    asyncio.run(bot.handle_timetable(ctx, "어제"))
+
+    assert ctx.defer_calls == 1
+    assert seen and seen[0].date().isoformat() == "2026-12-21"
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "2026년 12월 21일 (월요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "1교시 수학\n2교시 국어"
+    assert embed.fields == []
+
+
+def test_handle_timetable_yesterday_crosses_month_boundary(monkeypatch):
+    fixed = datetime(2027, 1, 1, 8, 0, tzinfo=bot_module.KST)
+    _patch_fixed_kst(monkeypatch, fixed)
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+    seen = []
+
+    async def fake_fetch(moment=None, **kwargs):
+        seen.append(moment)
+        return [(1, "체육")]
+
+    monkeypatch.setattr(bot_module, "fetch_timetable", fake_fetch)
+
+    asyncio.run(bot.handle_timetable(ctx, "어제"))
+
+    assert seen and seen[0].date().isoformat() == "2026-12-31"
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "2026년 12월 31일 (목요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "1교시 체육"
+
+
+def test_handle_timetable_sends_today_timetable_for_oneul_option(monkeypatch):
+    fixed = datetime(2026, 12, 22, 8, 0, tzinfo=bot_module.KST)
+    _patch_fixed_kst(monkeypatch, fixed)
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+    seen = []
+
+    async def fake_fetch(moment=None, **kwargs):
+        seen.append(moment)
+        return [(1, "수학")]
+
+    monkeypatch.setattr(bot_module, "fetch_timetable", fake_fetch)
+
+    asyncio.run(bot.handle_timetable(ctx, "오늘"))
+
+    assert seen and seen[0].date().isoformat() == "2026-12-22"
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "2026년 12월 22일 (화요일) 강원중학교 1학년 2반 시간표"
+
+
+def test_build_timetable_embed_yesterday_shows_previous_date_and_weekday(monkeypatch):
+    monkeypatch.setattr(bot_module, "SCHOOL_NAME", "강원중학교")
+    monkeypatch.setattr(bot_module, "SCHOOL_GRADE", "1")
+    monkeypatch.setattr(bot_module, "SCHOOL_CLASS", "2")
+    today = datetime(2026, 12, 22, 8, 0, tzinfo=bot_module.KST)
+    yesterday = today - timedelta(days=1)
+
+    embed = bot_module.build_timetable_embed([(1, "수학")], yesterday)
+
+    assert embed.title == "2026년 12월 21일 (월요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "1교시 수학"
+
+
+def test_handle_timetable_error_embed_uses_yesterday_date_for_eoje(monkeypatch):
+    fixed = datetime(2026, 12, 22, 8, 0, tzinfo=bot_module.KST)
+    _patch_fixed_kst(monkeypatch, fixed)
+    bot = _make_bot_with_fake_user("리마인")
+    ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
+
+    async def broken_fetch(moment=None, **kwargs):
+        raise bot_module.TimetableError(bot_module.TIMETABLE_ERROR_MESSAGE)
+
+    monkeypatch.setattr(bot_module, "fetch_timetable", broken_fetch)
+
+    asyncio.run(bot.handle_timetable(ctx, "어제"))
+
+    embed = ctx.sent[-1][1]["embed"]
+    assert embed.title == "2026년 12월 21일 (월요일) 강원중학교 1학년 2반 시간표"
+    assert embed.description == "시간표를 불러오지 못했어요."
+
+
 def test_handle_timetable_sends_empty_message_for_holiday(monkeypatch):
     fixed = datetime(2026, 12, 20, 8, 0, tzinfo=bot_module.KST)
     _patch_fixed_kst(monkeypatch, fixed)
@@ -10124,7 +10242,7 @@ def test_help_embed_lists_timetable_command_without_description_or_footer():
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
-    assert fields["?시간표"] == "강원중학교 오늘·내일 시간표 확인 (수업)"
+    assert fields["?시간표"] == "강원중학교 오늘·어제·내일 시간표 확인 (수업)"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     assert all(name.startswith("?") for name in fields)
@@ -10140,6 +10258,7 @@ def test_readme_and_env_example_document_timetable_command_and_env():
     assert "`/시간표" in timetable_row
     assert "`?시간표" in timetable_row
     assert "`?수업`" in timetable_row
+    assert "어제" in timetable_row
     assert "내일" in timetable_row
     assert "시간표" in readme
     for key in ("SCHOOL_GRADE", "SCHOOL_CLASS", "NEIS_API_KEY"):
@@ -11240,12 +11359,12 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
     assert 'yt-dlp[default]' in script
 
 
-def test_version_file_exists_with_9_4():
+def test_version_file_exists_with_9_5():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "9.4\n"
-    assert bot_module.load_bot_ui_version() == "9.4"
-    assert bot_module.format_bot_ui_version() == "Bot UI 9.4"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.4"
+    assert version_path.read_text(encoding="utf-8") == "9.5\n"
+    assert bot_module.load_bot_ui_version() == "9.5"
+    assert bot_module.format_bot_ui_version() == "Bot UI 9.5"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "9.5"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -11253,17 +11372,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  9.4  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "9.4"
+    version_file.write_text("  9.5  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "9.5"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "9.4"
+    assert bot_module.load_bot_ui_version() == "9.5"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "9.4"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "9.5"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "9.4"
+    assert bot_module.load_bot_ui_version(str(missing)) == "9.5"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -11275,13 +11394,13 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(9.4)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*"
+    # version 생략 시 VERSION 파일(9.5)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -11334,20 +11453,20 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
 
 def test_version_command_reflects_changed_version_file(tmp_path, monkeypatch):
     changed = tmp_path / "VERSION"
-    changed.write_text("9.5\n", encoding="utf-8")
+    changed.write_text("9.6\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
     ctx = FakeContext(FakeGuild(96, FakeVoiceClient()), channel=FakeChannel())
 
     asyncio.run(bot_module.version_command.callback(ctx))
 
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟔*",), {})
 
 
 def test_help_embed_lists_version_command_without_description_or_footer():
@@ -11373,7 +11492,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -11419,8 +11538,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*"
     assert bot._startup_greeting_sent is True
 
 
@@ -11471,7 +11590,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -11542,18 +11661,18 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 9.4"
+    assert _embed_fields(embed)["버전"] == "Bot UI 9.5"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
-    changed.write_text("9.5\n", encoding="utf-8")
+    changed.write_text("9.6\n", encoding="utf-8")
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(changed))
-    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 9.5"
+    assert _embed_fields(bot.build_status_embed())["버전"] == "Bot UI 9.6"
 
     ctx = FakeContext(FakeGuild(99, FakeVoiceClient()))
     asyncio.run(bot_module.help_command.callback(ctx))
     help_embed = ctx.sent[-1][1]["embed"]
-    assert help_embed.title == "음악 명령어 · Bot UI 9.5"
+    assert help_embed.title == "음악 명령어 · Bot UI 9.6"
     assert getattr(help_embed.footer, "text", None) in (None, "")
 
 
@@ -11561,7 +11680,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "9.4" in readme
+    assert "9.5" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -11575,7 +11694,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟗.𝟒*" in env_example
+    assert "*𝟗.𝟓*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -12806,14 +12925,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 9.4)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 9.5)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 9.4)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 9.5)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -12859,7 +12978,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 9.4)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 9.5)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -12905,7 +13024,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 9.4)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 9.5)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -12939,7 +13058,7 @@ def test_recent_update_names_are_reserved_for_shortcuts():
 
 
 # ---------------------------------------------------------------------------
-# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 9.4)
+# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 9.5)
 # ---------------------------------------------------------------------------
 class FakeWordChainUser:
     def __init__(self, user_id: int, display_name: str = "tester", bot: bool = False):

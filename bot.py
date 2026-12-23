@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "9.4"
+DEFAULT_BOT_UI_VERSION = "9.5"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.4)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(9.5)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 9.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 9.5` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -4401,7 +4401,7 @@ def build_meal_embed(
 
 
 # ---------------------------------------------------------------------------
-# 시간표 (?시간표 · /시간표) — 강원중학교 오늘·내일 시간표
+# 시간표 (?시간표 · /시간표) — 강원중학교 오늘·어제·내일 시간표
 # ---------------------------------------------------------------------------
 # kschoolinfo(1순위) → NEIS(대체) 순서로 조회한다. 둘 다 키 없이 동작하지만
 # NEIS 는 키가 없으면 한 번에 5교시까지만 돌려주므로 kschoolinfo 를 먼저 쓴다.
@@ -4572,6 +4572,19 @@ def format_timetable_lines(entries: Optional[Iterable[object]]) -> str:
             line += f" ({classroom_text})"
         lines.append(line)
     return "\n".join(lines)
+
+
+def parse_timetable_day_offset(option: Optional[str]) -> int:
+    """`?시간표` 옵션에서 날짜 오프셋을 정한다. (내일=+1, 어제=-1, 오늘·빈 값=0)
+
+    `내일`과 `어제`가 섞여 들어오면 기존 규칙대로 `내일`을 먼저 본다.
+    """
+    text = (option or "").strip()
+    if "내일" in text:
+        return 1
+    if "어제" in text:
+        return -1
+    return 0
 
 
 async def fetch_timetable(
@@ -8585,7 +8598,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟒*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟓*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -8849,11 +8862,10 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=build_meal_embed(menu, moment))
 
     async def handle_timetable(self, ctx: commands.Context, option: str = "") -> None:
-        """오늘 또는 내일(옵션: 내일)의 시간표를 조회해 임베드로 보낸다 (?시간표 / /시간표)."""
+        """오늘·어제·내일(옵션: 어제/내일)의 시간표를 조회해 임베드로 보낸다 (?시간표 / /시간표)."""
         await safe_defer(ctx)
         kst_now = to_kst()
-        text = (option or "").strip()
-        day_offset = 1 if "내일" in text else 0
+        day_offset = parse_timetable_day_offset(option)
         target = kst_now + timedelta(days=day_offset)
         try:
             entries = await fetch_timetable(target)
@@ -10189,7 +10201,7 @@ HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
         True,
     ),
     ("급식", "강원중학교 오늘 급식만 확인 (점심, 메뉴)", True),
-    ("시간표", "강원중학교 오늘·내일 시간표 확인 (수업)", True),
+    ("시간표", "강원중학교 오늘·어제·내일 시간표 확인 (수업)", True),
     (
         "업데이트",
         "봇 주인 전용: 깃허브 최신 코드 받아 재시작 (업뎃, update)",
@@ -10491,9 +10503,9 @@ async def meal_command(ctx: commands.Context) -> None:
 @bot.hybrid_command(
     name="시간표",
     aliases=["수업"],
-    description="강원중학교 오늘·내일 시간표를 확인합니다.",
+    description="강원중학교 오늘·어제·내일 시간표를 확인합니다.",
 )
-@app_commands.describe(option="비우면 오늘 · `내일`을 넣으면 내일 시간표")
+@app_commands.describe(option="비우면 오늘 · `어제`는 어제 · `내일`은 내일 시간표")
 async def timetable_command(ctx: commands.Context, *, option: str = "") -> None:
     await bot.handle_timetable(ctx, option)
 
