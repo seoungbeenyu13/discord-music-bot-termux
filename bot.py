@@ -587,6 +587,14 @@ DIRECT_STREAM_PLAYER_CLIENT_SEQUENCE: Tuple[Optional[str], ...] = (
 )
 # 쿠키 파일(YTDL_COOKIES_FILE)로 로그인해 추출할 때 yt-dlp 가 지원하지 않아 건너뛰는 클라이언트
 DIRECT_STREAM_COOKIE_UNSUPPORTED_CLIENTS: Tuple[str, ...] = ("visionos", "ios_producer")
+# 직통 스트림이 ffmpeg 시작 단계(선버퍼 0프레임, 예: HTTP 403)에서 실패했을 때
+# 다른 player_client 로 다시 시도할 최대 횟수. 곡 시작이 20~30초로 늘어나지 않도록
+# 2회(처음 클라이언트 포함 최대 3개 클라이언트)로 제한한다.
+DIRECT_STREAM_START_FAILURE_MAX_RETRIES = 2
+# 직통 스트림 시작 실패 후 재시도에서 건너뛸 클라이언트.
+# tv_samsung 은 tcl 플레이어 JS 챌린지 때문에 resolve 에 20~30초가 걸리고,
+# None 은 yt-dlp 기본 자동 선택이라 실패 클라이언트를 피하는 재시도에 쓰기 어렵다.
+DIRECT_STREAM_RETRY_SKIP_CLIENTS: Tuple[Optional[str], ...] = ("tv_samsung", None)
 # 파이프·임시 다운로드 폴백에서 차례로 시도할 클라이언트(기본 자동 선택 제외)
 PIPE_FALLBACK_PLAYER_CLIENTS: Tuple[str, ...] = tuple(
     client for client in PIPE_PLAYER_CLIENT_SEQUENCE if client
@@ -645,6 +653,21 @@ def reset_player_client_memory() -> None:
     remember_working_player_client(None)
 
 
+def forget_working_player_client(client: Optional[str]) -> bool:
+    """실패한 player_client 가 기억 중일 때만 기억을 비운다.
+
+    예) visionos URL 이 ffmpeg 에서 403 을 내 시작에 실패했으면 visionos 를 기억에서 지워
+    다음 곡(또는 같은 곡의 재시도)이 실패한 클라이언트로 고정되지 않게 한다.
+    """
+    global _LAST_WORKING_PLAYER_CLIENT
+    normalized = (client or "").strip() or None
+    with _PLAYER_CLIENT_MEMORY_LOCK:
+        if _LAST_WORKING_PLAYER_CLIENT is None or _LAST_WORKING_PLAYER_CLIENT != normalized:
+            return False
+        _LAST_WORKING_PLAYER_CLIENT = None
+        return True
+
+
 def direct_stream_player_client_sequence() -> Tuple[Optional[str], ...]:
     """직통 스트림 추출에 쓸 클라이언트 순서.
 
@@ -662,15 +685,44 @@ def direct_stream_player_client_sequence() -> Tuple[Optional[str], ...]:
     return DIRECT_STREAM_PLAYER_CLIENT_SEQUENCE
 
 
-def ordered_player_clients() -> Tuple[Optional[str], ...]:
-    """직통 스트림 클라이언트 순서에서 마지막으로 성공한 클라이언트를 맨 앞으로 올린 순서."""
+def ordered_player_clients(
+    exclude_clients: Iterable[Optional[str]] = (),
+) -> Tuple[Optional[str], ...]:
+    """직통 스트림 클라이언트 순서에서 마지막으로 성공한 클라이언트를 맨 앞으로 올린 순서.
+
+    exclude_clients 에 넣은 클라이언트(시작에 실패한 클라이언트 등)는 순서에서 뺀다.
+    """
+    excluded = tuple(exclude_clients or ())
     sequence = direct_stream_player_client_sequence()
     remembered = get_last_working_player_client()
-    if not remembered:
-        return sequence
-    return (remembered,) + tuple(
-        client for client in sequence if client != remembered
-    )
+    if remembered and remembered not in excluded:
+        ordered = (remembered,) + tuple(
+            client for client in sequence if client != remembered
+        )
+    else:
+        ordered = sequence
+    if not excluded:
+        return ordered
+    return tuple(client for client in ordered if client not in excluded)
+
+
+def direct_stream_retry_skip_clients(
+    failed_clients: Iterable[Optional[str]] = (),
+) -> Tuple[Optional[str], ...]:
+    """직통 스트림 시작 실패(403·선버퍼 0프레임) 뒤 재시도에서 제외할 클라이언트 목록."""
+    skip: List[Optional[str]] = []
+    for client in list(DIRECT_STREAM_RETRY_SKIP_CLIENTS) + list(failed_clients or ()):
+        if client not in skip:
+            skip.append(client)
+    return tuple(skip)
+
+
+def direct_stream_retry_clients(
+    failed_clients: Iterable[Optional[str]] = (),
+) -> Tuple[Optional[str], ...]:
+    """시작에 실패한 클라이언트를 건너뛰었을 때 남는 직통 스트림 재시도 클라이언트 순서."""
+    skip = set(direct_stream_retry_skip_clients(failed_clients))
+    return tuple(c for c in direct_stream_player_client_sequence() if c not in skip)
 
 
 def detect_ytdlp_js_runtime() -> Optional[str]:
@@ -4961,6 +5013,10 @@ class Track:
     stream_from_cache: bool = False
     # 캐시된 URL 이 시작에 실패해 캐시를 버리고 새로 추출한 적이 있는지 (1회만 재시도)
     cache_refresh_attempted: bool = False
+    # 직통 스트림 시작(선버퍼 0프레임, 예: 403)에 실패한 player_client 목록 (재시도에서 건너뛴다)
+    direct_failed_clients: List[Optional[str]] = field(default_factory=list)
+    # 직통 스트림 시작 실패 후 다른 클라이언트로 재시도한 횟수
+    direct_retry_count: int = 0
     # 직통 스트림 재생을 이미 시도해 실패했는지 (True 면 파이프 경로로 바로 간다)
     direct_attempted: bool = False
     # 검색 결과처럼 extract_flat으로 받은 트랙: 스트림 URL을 미리 풀지 않고
@@ -6726,7 +6782,11 @@ class MusicBot(commands.Bot):
         )
 
     def _extract_direct_stream_sync(
-        self, webpage_url: str, *, use_cache: bool = True
+        self,
+        webpage_url: str,
+        *,
+        use_cache: bool = True,
+        exclude_clients: Iterable[Optional[str]] = (),
     ) -> Optional[DirectStreamResult]:
         """in-process yt_dlp.YoutubeDL 로 직통 HTTPS 스트림 URL 을 뽑는다.
 
@@ -6735,14 +6795,20 @@ class MusicBot(commands.Bot):
         없으면 기억해 둔 player_client(ordered_player_clients)부터 시도하고, 클라이언트 오류면
         다음 클라이언트로 넘어간다. 성공한 결과는 캐시에 저장하고 클라이언트를 기억해
         다음 곡에 먼저 쓴다.
+        exclude_clients 는 직통 시작 실패(403·0프레임) 뒤 재시도에서 건너뛸 클라이언트다.
         """
+        excluded = tuple(exclude_clients or ())
         if use_cache:
             cached = get_cached_direct_stream_result(webpage_url)
             if cached is not None:
-                return cached
+                if cached.player_client in excluded:
+                    # 실패한 클라이언트로 캐시된 URL 은 버리고 다시 뽑는다
+                    invalidate_cached_direct_stream_result(webpage_url)
+                else:
+                    return cached
         last_error: Optional[Exception] = None
         attempts = 0
-        for client in ordered_player_clients():
+        for client in ordered_player_clients(exclude_clients=excluded):
             attempts += 1
             options = build_direct_url_ytdl_options(player_client=client)
             try:
@@ -6753,6 +6819,7 @@ class MusicBot(commands.Bot):
                 logger.warning(
                     "직통 스트림 추출 실패(%s 클라이언트): %s", client or "default", exc
                 )
+                forget_working_player_client(client)
                 if not is_youtube_client_fallback_error(exc):
                     return None
                 continue
@@ -7966,11 +8033,24 @@ class MusicBot(commands.Bot):
                         ):
                             # 검색·플레이리스트 지연 트랙: 이미 읽어 둔 in-process yt_dlp 로 직통 URL 을 뽑는다
                             resolve_started = time.monotonic()
+                            direct_extract_kwargs: Dict[str, object] = {}
+                            if (
+                                track.direct_retry_count > 0
+                                and track.direct_failed_clients
+                            ):
+                                # 시작에 실패한 클라이언트(예: 403 visionos)를 건너뛰고
+                                # 느린 tv_samsung·None 도 빼고 다시 뽑는다
+                                direct_extract_kwargs["exclude_clients"] = (
+                                    direct_stream_retry_skip_clients(
+                                        track.direct_failed_clients
+                                    )
+                                )
                             try:
                                 async with self._extract_semaphore:
                                     direct_result = await asyncio.to_thread(
                                         self._extract_direct_stream_sync,
                                         track.webpage_url,
+                                        **direct_extract_kwargs,
                                     )
                             except Exception:
                                 logger.debug(
@@ -8035,6 +8115,17 @@ class MusicBot(commands.Bot):
                                         invalidate_cached_direct_stream_result(
                                             track.webpage_url
                                         )
+                                    # 시작에 실패한 클라이언트(예: 403 visionos)는 기억에서 지우고
+                                    # 재시도에서 건너뛴다 — 실패 클라이언트로 고정되지 않게 한다
+                                    forget_working_player_client(direct_client)
+                                    if (
+                                        direct_client is not None
+                                        and direct_client
+                                        not in track.direct_failed_clients
+                                    ):
+                                        track.direct_failed_clients.append(
+                                            direct_client
+                                        )
                                     if (
                                         track.stream_from_cache
                                         and not track.cache_refresh_attempted
@@ -8050,6 +8141,34 @@ class MusicBot(commands.Bot):
                                         logger.warning(
                                             "캐시된 직통 스트림 URL 시작 실패(선버퍼 0프레임) — "
                                             "캐시를 버리고 새로 추출: %s",
+                                            track.title,
+                                        )
+                                        continue
+                                    retry_clients = direct_stream_retry_clients(
+                                        track.direct_failed_clients
+                                    )
+                                    if (
+                                        track.webpage_url
+                                        and track.stream_player_client is not None
+                                        and retry_clients
+                                        and track.direct_retry_count
+                                        < DIRECT_STREAM_START_FAILURE_MAX_RETRIES
+                                    ):
+                                        # 바로 파이프로 폴백하지 않고 실패 클라이언트를 건너뛰어
+                                        # 다음 직통 클라이언트로 1~2회만 재시도한다
+                                        track.direct_retry_count += 1
+                                        track.stream_url = ""
+                                        track.http_headers = {}
+                                        track.stream_player_client = None
+                                        track.stream_from_cache = False
+                                        state.queue.appendleft(track)
+                                        logger.warning(
+                                            "직통 스트림 시작 실패(선버퍼 0프레임, client=%s) — "
+                                            "%s 클라이언트로 재시도(%d/%d): %s",
+                                            direct_client or "default",
+                                            retry_clients[0] or "default",
+                                            track.direct_retry_count,
+                                            DIRECT_STREAM_START_FAILURE_MAX_RETRIES,
                                             track.title,
                                         )
                                         continue

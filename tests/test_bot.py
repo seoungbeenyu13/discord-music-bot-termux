@@ -15539,3 +15539,304 @@ def test_download_fallback_remembers_working_player_client(monkeypatch):
     assert len(calls) == 2
     assert bot_module.get_last_working_player_client() == "android"
     bot_module.remove_local_file(path)
+
+
+# ---------------------------------------------------------------------------
+# 17) 직통 스트림 403(선버퍼 0프레임) 시 실패 클라이언트 건너뛰고 재시도
+# ---------------------------------------------------------------------------
+def test_direct_stream_retry_helpers_skip_failed_and_slow_clients(monkeypatch):
+    monkeypatch.setattr(bot_module, "COOKIES_FILE", "")
+    # tv_samsung(느린 JS 챌린지)과 None(기본 자동 선택)은 재시도에서 뺀다
+    assert bot_module.DIRECT_STREAM_START_FAILURE_MAX_RETRIES == 2
+    assert bot_module.direct_stream_retry_skip_clients() == ("tv_samsung", None)
+    assert bot_module.direct_stream_retry_clients() == (
+        "visionos",
+        "ios_producer",
+        "android",
+        "web_embedded",
+        "web_safari",
+    )
+    # 실패한 클라이언트(예: visionos)는 재시도 순서에서 빠진다
+    assert bot_module.direct_stream_retry_clients(["visionos"]) == (
+        "ios_producer",
+        "android",
+        "web_embedded",
+        "web_safari",
+    )
+    assert bot_module.direct_stream_retry_skip_clients(["visionos"]) == (
+        "tv_samsung",
+        None,
+        "visionos",
+    )
+    assert bot_module.direct_stream_retry_clients(
+        ["visionos", "ios_producer"]
+    ) == ("android", "web_embedded", "web_safari")
+
+    # 쿠키 모드에서는 쿠키를 지원하지 않는 클라이언트가 순서에 아예 없다
+    monkeypatch.setattr(bot_module, "COOKIES_FILE", "/sdcard/Download/cookies.txt")
+    assert bot_module.direct_stream_retry_clients() == (
+        "android",
+        "web_embedded",
+        "web_safari",
+    )
+
+
+def test_forget_working_player_client_only_clears_matching_failed_client():
+    bot_module.remember_working_player_client("visionos")
+    # 다른 클라이언트 실패로는 기억 중인 visionos 를 지우지 않는다
+    assert bot_module.forget_working_player_client("android") is False
+    assert bot_module.get_last_working_player_client() == "visionos"
+    assert bot_module.forget_working_player_client("visionos") is True
+    assert bot_module.get_last_working_player_client() is None
+    assert bot_module.forget_working_player_client("visionos") is False
+
+
+def test_extract_direct_stream_sync_exclude_clients_skips_cached_failed_client(
+    monkeypatch,
+):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        client = params["extractor_args"]["youtube"]["player_client"][0]
+        return {
+            "title": "재추출 곡",
+            "webpage_url": target,
+            "url": f"https://rr1.googlevideo.com/videoplayback?itag=251&c={client.upper()}&expire=9999999999",
+            "http_headers": {"User-Agent": "UA"},
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot = bot_module.MusicBot()
+    url = "https://www.youtube.com/watch?v=exclude1"
+
+    first = bot._extract_direct_stream_sync(url)
+    assert first is not None
+    assert first.player_client == "visionos"
+    assert len(calls) == 1
+    assert bot_module.get_last_working_player_client() == "visionos"
+
+    # visionos 를 제외하고 다시 뽑으면 캐시된 visionos URL 을 버리고 ios_producer 로 뽑는다
+    second = bot._extract_direct_stream_sync(
+        url, exclude_clients=bot_module.direct_stream_retry_skip_clients(["visionos"])
+    )
+    assert second is not None
+    assert second.from_cache is False
+    assert second.player_client == "ios_producer"
+    assert second.attempts == 1
+    assert "c=IOS_PRODUCER" in second.url
+    assert len(calls) == 2
+    assert calls[1]["extractor_args"] == {
+        "youtube": {"player_client": ["ios_producer"]}
+    }
+    assert bot_module.get_last_working_player_client() == "ios_producer"
+    cached = bot_module.get_cached_direct_stream_result(url)
+    assert cached is not None
+    assert cached.player_client == "ios_producer"
+    assert "c=IOS_PRODUCER" in cached.url
+
+
+def test_extract_direct_stream_sync_clears_remembered_client_when_every_client_fails(
+    monkeypatch,
+):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        raise bot_module.yt_dlp.utils.DownloadError(
+            "ERROR: [youtube] abc: Requested format is not available. "
+            "Use --list-formats for a list of available formats"
+        )
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot_module.remember_working_player_client("visionos")
+    bot = bot_module.MusicBot()
+
+    assert (
+        bot._extract_direct_stream_sync("https://www.youtube.com/watch?v=allfail")
+        is None
+    )
+    # 실패한 visionos 가 기억에 남지 않는다
+    assert bot_module.get_last_working_player_client() is None
+    clients = [
+        (call.get("extractor_args") or {})
+        .get("youtube", {})
+        .get("player_client", [None])[0]
+        for call in calls
+    ]
+    assert clients == [
+        "visionos",
+        "ios_producer",
+        "tv_samsung",
+        "android",
+        "web_embedded",
+        "web_safari",
+        None,
+    ]
+
+
+def test_advance_direct_stream_zero_frame_retries_next_client_skipping_failed_visionos(
+    monkeypatch, fake_ytdlp_pipe_process, caplog
+):
+    audio_sources = []
+
+    class Visionos403ThenOkFFmpeg(FakeFFmpegPCMAudio):
+        def __init__(self, source, **kwargs):
+            # 첫 직통 소스(visionos, 403)만 즉시 EOF 0프레임, 재시도(ios_producer)는 정상
+            frames = [] if len(audio_sources) == 0 else None
+            super().__init__(source, frames=frames, **kwargs)
+            audio_sources.append(self)
+
+    monkeypatch.setattr(
+        bot_module.discord, "FFmpegPCMAudio", Visionos403ThenOkFFmpeg
+    )
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        client = params["extractor_args"]["youtube"]["player_client"][0]
+        return {
+            "title": "403 곡",
+            "webpage_url": target,
+            "url": f"https://rr4---sn-n3cgv5qc5oq-bh2sr.googlevideo.com/videoplayback?itag=251&c={client.upper()}&expire=9999999999",
+            "http_headers": {"User-Agent": f"{client.upper()}-UA"},
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(150, vc)
+    state = bot.get_state(150)
+    url = "https://www.youtube.com/watch?v=visionos-403"
+    track = make_track(
+        title="403 곡",
+        stream_url="",
+        http_headers={},
+        webpage_url=url,
+        deferred_to_pipe=True,
+    )
+    state.queue.append(track)
+
+    with caplog.at_level(logging.INFO, logger="music-bot"):
+        asyncio.run(bot.advance(guild, state))
+    bot.cancel_pending_player_update(state)
+    for task in list(bot._background_tasks):
+        task.cancel()
+
+    # visionos 추출 → 직통 시작 실패(0프레임) → 파이프가 아니라 ios_producer 로 바로 재시도
+    assert [
+        call["extractor_args"]["youtube"]["player_client"] for call in calls
+    ] == [["visionos"], ["ios_producer"]]
+    assert len(audio_sources) == 2
+    assert audio_sources[0].pipe is False
+    assert audio_sources[0].frames == deque()
+    assert audio_sources[1].pipe is False
+    assert "c=IOS_PRODUCER" in audio_sources[1].source
+    assert fake_ytdlp_pipe_process == []
+    played = vc.played[0]["source"].original
+    assert isinstance(played, bot_module.DirectStreamAudioSource)
+    assert played.player_client == "ios_producer"
+    assert "c=IOS_PRODUCER" in played.stream_url
+    assert track.direct_attempted is False
+    assert track.direct_retry_count == 1
+    # 실패한 visionos 는 기억에서 지워지고 성공한 ios_producer 가 남는다
+    assert bot_module.get_last_working_player_client() == "ios_producer"
+    # 실패한 visionos URL 은 캐시에 남지 않고 새 URL 이 캐시된다
+    cached = bot_module.get_cached_direct_stream_result(url)
+    assert cached is not None
+    assert cached.player_client == "ios_producer"
+    assert "c=IOS_PRODUCER" in cached.url
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "직통 스트림 시작 실패(선버퍼 0프레임, client=visionos)" in m
+        and "ios_producer 클라이언트로 재시도(1/2)" in m
+        for m in messages
+    )
+    assert not any("yt-dlp 파이프로 폴백" in m for m in messages)
+    timing = [m for m in messages if "[timing]" in m]
+    assert len(timing) == 1
+    assert "mode=direct client=ios_producer cache=miss tries=1" in timing[0]
+
+
+def test_advance_direct_stream_retries_at_most_twice_then_falls_back_to_pipe(
+    monkeypatch, fake_ytdlp_pipe_process, caplog
+):
+    audio_sources = []
+
+    class DirectAlways403PipeOkFFmpeg(FakeFFmpegPCMAudio):
+        def __init__(self, source, **kwargs):
+            # 파이프 소스(pipe=True)만 정상, 직통 소스는 모두 즉시 EOF 0프레임(403)
+            pipe = kwargs.get("pipe", False)
+            frames = None if pipe else []
+            super().__init__(source, frames=frames, **kwargs)
+            audio_sources.append(self)
+
+    monkeypatch.setattr(
+        bot_module.discord, "FFmpegPCMAudio", DirectAlways403PipeOkFFmpeg
+    )
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        client = params["extractor_args"]["youtube"]["player_client"][0]
+        return {
+            "title": "403 반복 곡",
+            "webpage_url": target,
+            "url": f"https://rr4---sn-n3cgv5qc5oq-bh2sr.googlevideo.com/videoplayback?itag=251&c={client.upper()}&expire=9999999999",
+            "http_headers": {"User-Agent": "UA"},
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(151, vc)
+    state = bot.get_state(151)
+    url = "https://www.youtube.com/watch?v=visionos-all-403"
+    track = make_track(
+        title="403 반복 곡",
+        stream_url="",
+        http_headers={},
+        webpage_url=url,
+        deferred_to_pipe=True,
+    )
+    state.queue.append(track)
+
+    with caplog.at_level(logging.WARNING, logger="music-bot"):
+        asyncio.run(bot.advance(guild, state))
+    bot.cancel_pending_player_update(state)
+    for task in list(bot._background_tasks):
+        task.cancel()
+
+    # visionos → ios_producer → android 까지만 시도하고(tv_samsung·None 건너뜀)
+    # 2회 재시도가 모두 실패하자 파이프로 폴백한다
+    assert [
+        call["extractor_args"]["youtube"]["player_client"] for call in calls
+    ] == [["visionos"], ["ios_producer"], ["android"]]
+    assert len(audio_sources) == 4
+    assert [src.pipe for src in audio_sources] == [False, False, False, True]
+    assert len(fake_ytdlp_pipe_process) == 1
+    played = vc.played[0]["source"].original
+    assert isinstance(played, bot_module.PipedYTDLSource)
+    assert track.direct_attempted is True
+    assert track.direct_retry_count == 2
+    assert track.direct_failed_clients == ["visionos", "ios_producer", "android"]
+    # 마지막 실패 클라이언트 android 도 기억에 남지 않는다
+    assert bot_module.get_last_working_player_client() is None
+    # 403 난 URL 은 캐시에 남지 않는다
+    assert bot_module.get_cached_direct_stream_result(url) is None
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "client=visionos)" in m and "ios_producer 클라이언트로 재시도(1/2)" in m
+        for m in messages
+    )
+    assert any(
+        "client=ios_producer)" in m and "android 클라이언트로 재시도(2/2)" in m
+        for m in messages
+    )
+    assert any("yt-dlp 파이프로 폴백" in m for m in messages)
