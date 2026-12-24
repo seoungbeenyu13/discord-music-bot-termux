@@ -240,10 +240,12 @@ def fake_ytdlp_pipe_process(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def reset_player_client_memory():
-    """기억해 둔 player_client 모듈 상태가 테스트 사이에 새지 않도록 초기화한다."""
+    """기억해 둔 player_client·직통 스트림 캐시 모듈 상태가 테스트 사이에 새지 않도록 초기화한다."""
     bot_module.reset_player_client_memory()
+    bot_module.clear_direct_stream_cache()
     yield
     bot_module.reset_player_client_memory()
+    bot_module.clear_direct_stream_cache()
 
 
 class FakeInteractionResponse:
@@ -650,6 +652,10 @@ def test_advance_search_track_resolves_direct_stream_in_process_and_skips_pipe_s
         assert params["extract_flat"] is False
         assert params["noplaylist"] is True
         assert params["format"] == bot_module.PIPE_YTDLP_FORMAT
+        # 직통 추출은 JS 챌린지 없는 visionos 클라이언트를 먼저 시도한다
+        assert params["extractor_args"] == {
+            "youtube": {"player_client": ["visionos"]}
+        }
         return {
             "title": "좋은 날",
             "webpage_url": "https://www.youtube.com/watch?v=V6WWJNpIJN4",
@@ -685,7 +691,7 @@ def test_advance_search_track_resolves_direct_stream_in_process_and_skips_pipe_s
     original = played.original
     assert isinstance(original, bot_module.DirectStreamAudioSource)
     assert original.stream_url == "https://rr1.googlevideo.com/videoplayback?itag=251"
-    assert original.player_client is None
+    assert original.player_client == "visionos"
     assert isinstance(original.audio, FakeFFmpegPCMAudio)
     assert original.audio.pipe is False
     assert original.audio.source == original.stream_url
@@ -14726,39 +14732,99 @@ def test_help_and_readme_document_wordchain_command():
 # 16) ?재생 시작 지연 단축 — 직통 스트림 빠른 경로·클라이언트 기억·타이밍 로그
 # ---------------------------------------------------------------------------
 def test_ordered_player_clients_promotes_last_working_client_without_duplicates():
-    assert bot_module.ordered_player_clients() == bot_module.PIPE_PLAYER_CLIENT_SEQUENCE
+    # 직통 스트림은 JS 챌린지가 없는 visionos·ios_producer 를 먼저, 기존 default 는 맨 뒤에 둔다
+    assert bot_module.DIRECT_STREAM_PLAYER_CLIENT_SEQUENCE == (
+        "visionos",
+        "ios_producer",
+        "tv_samsung",
+        "android",
+        "web_embedded",
+        "web_safari",
+        None,
+    )
+    assert (
+        bot_module.ordered_player_clients()
+        == bot_module.DIRECT_STREAM_PLAYER_CLIENT_SEQUENCE
+    )
     assert bot_module.get_last_working_player_client() is None
 
     bot_module.remember_working_player_client("web_embedded")
     assert bot_module.get_last_working_player_client() == "web_embedded"
     assert bot_module.ordered_player_clients() == (
         "web_embedded",
-        None,
+        "visionos",
+        "ios_producer",
+        "tv_samsung",
         "android",
         "web_safari",
+        None,
     )
 
-    bot_module.remember_working_player_client("android")
+    bot_module.remember_working_player_client("visionos")
     assert bot_module.ordered_player_clients() == (
+        "visionos",
+        "ios_producer",
+        "tv_samsung",
         "android",
-        None,
         "web_embedded",
         "web_safari",
+        None,
     )
 
     # None(기본 자동 선택)이 성공하면 기억을 비우고 기본 순서로 돌아간다
     bot_module.remember_working_player_client(None)
-    assert bot_module.ordered_player_clients() == bot_module.PIPE_PLAYER_CLIENT_SEQUENCE
+    assert (
+        bot_module.ordered_player_clients()
+        == bot_module.DIRECT_STREAM_PLAYER_CLIENT_SEQUENCE
+    )
 
     # 기본 순서 밖의 클라이언트도 성공했으면 맨 앞에 둔다
     bot_module.remember_working_player_client("tv")
     assert bot_module.ordered_player_clients() == (
         "tv",
-        None,
+        "visionos",
+        "ios_producer",
+        "tv_samsung",
         "android",
         "web_embedded",
         "web_safari",
+        None,
     )
+
+
+def test_direct_stream_client_sequence_skips_cookie_unsupported_clients_when_cookies_configured(
+    monkeypatch,
+):
+    monkeypatch.setattr(bot_module, "COOKIES_FILE", "")
+    assert bot_module.direct_stream_player_client_sequence() == (
+        "visionos",
+        "ios_producer",
+        "tv_samsung",
+        "android",
+        "web_embedded",
+        "web_safari",
+        None,
+    )
+
+    # 쿠키 파일을 쓰면 쿠키를 지원하지 않는 visionos·ios_producer 는 yt-dlp 가 건너뛴다
+    monkeypatch.setattr(bot_module, "COOKIES_FILE", "/sdcard/Download/cookies.txt")
+    assert bot_module.direct_stream_player_client_sequence() == (
+        "tv_samsung",
+        "android",
+        "web_embedded",
+        "web_safari",
+        None,
+    )
+    assert bot_module.ordered_player_clients()[0] == "tv_samsung"
+
+
+def test_direct_stream_client_names_exist_in_installed_ytdlp():
+    from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
+
+    for client in bot_module.DIRECT_STREAM_PLAYER_CLIENT_SEQUENCE:
+        if client is None:
+            continue
+        assert client in INNERTUBE_CLIENTS
 
 
 def test_build_direct_ffmpeg_before_options_uses_reconnect_and_formats_headers():
@@ -14831,16 +14897,12 @@ def test_extract_direct_stream_sync_promotes_working_client_and_tries_it_first_n
         assert params["format"] == bot_module.PIPE_YTDLP_FORMAT
         assert params["extract_flat"] is False
         assert params["noplaylist"] is True
-        if call_no == 1:
-            # 기본 클라이언트가 403·봇 확인으로 실패 → android 로 폴백
+        if call_no <= 2:
+            # JS 챌린지 없는 visionos·ios_producer 가 실패 → tv_samsung 으로 폴백
             raise bot_module.yt_dlp.utils.DownloadError(
-                "ERROR: [youtube] abc: Sign in to confirm you're not a bot. "
-                "HTTP Error 403: Forbidden"
+                "ERROR: [youtube] abc: Requested format is not available. "
+                "Use --list-formats for a list of available formats"
             )
-        # android 시도(첫 곡 폴백 + 다음 곡 첫 시도)
-        assert params["extractor_args"] == {
-            "youtube": {"player_client": ["android"]}
-        }
         return {
             "title": "직통 곡",
             "webpage_url": target,
@@ -14857,18 +14919,25 @@ def test_extract_direct_stream_sync_promotes_working_client_and_tries_it_first_n
     assert isinstance(first, bot_module.DirectStreamResult)
     assert first.url == "https://rr1.googlevideo.com/videoplayback?itag=251"
     assert first.http_headers == {"User-Agent": "GOOG-VIDEO-UA", "Cookie": "C=1"}
-    assert first.player_client == "android"
-    assert bot_module.get_last_working_player_client() == "android"
-    assert len(calls) == 2
+    assert first.player_client == "tv_samsung"
+    assert first.attempts == 3
+    assert first.from_cache is False
+    assert bot_module.get_last_working_player_client() == "tv_samsung"
+    assert len(calls) == 3
+    assert [
+        call["extractor_args"]["youtube"]["player_client"] for call in calls
+    ] == [["visionos"], ["ios_producer"], ["tv_samsung"]]
 
     second = bot._extract_direct_stream_sync("https://www.youtube.com/watch?v=def")
     assert second is not None
-    assert second.player_client == "android"
-    # 두 번째 곡은 기본(None)을 건너뛰고 기억한 android 를 맨 처음 시도한다
-    assert len(calls) == 3
-    assert calls[2]["extractor_args"] == {
-        "youtube": {"player_client": ["android"]}
+    assert second.player_client == "tv_samsung"
+    assert second.from_cache is False
+    # 두 번째 곡은 기억한 tv_samsung 을 맨 처음 시도한다 (visionos 로 되돌아가지 않음)
+    assert len(calls) == 4
+    assert calls[3]["extractor_args"] == {
+        "youtube": {"player_client": ["tv_samsung"]}
     }
+    assert second.attempts == 1
 
 
 def test_extract_direct_stream_sync_returns_none_for_non_http_url_or_non_client_error(
@@ -14920,6 +14989,338 @@ def test_format_play_timing_log_has_fixed_fields_and_escapes_title():
     assert bot_module.format_play_timing_log("곡", mode="direct").endswith(
         "mode=direct client=default"
     )
+    # 캐시 히트·시도 횟수는 해당될 때만 뒤에 덧붙는다
+    assert bot_module.format_play_timing_log(
+        "곡",
+        resolve=1.5,
+        mode="direct",
+        client="visionos",
+        cache="hit",
+        tries=0,
+    ).endswith("mode=direct client=visionos cache=hit tries=0")
+    assert bot_module.format_play_timing_log(
+        "곡",
+        resolve=1.5,
+        mode="direct",
+        client="visionos",
+        cache="miss",
+        tries=1,
+    ).endswith("mode=direct client=visionos cache=miss tries=1")
+
+
+def test_direct_stream_cache_hits_same_webpage_url_without_reextracting(monkeypatch):
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        return {
+            "title": "캐시 곡",
+            "webpage_url": target,
+            "url": "https://rr1.googlevideo.com/videoplayback?itag=251",
+            "http_headers": {"User-Agent": "UA"},
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot = bot_module.MusicBot()
+    url = "https://www.youtube.com/watch?v=cache1"
+
+    first = bot._extract_direct_stream_sync(url)
+    assert first is not None
+    assert first.from_cache is False
+    assert first.player_client == "visionos"
+    assert first.attempts == 1
+    assert len(calls) == 1
+
+    # 같은 영상 주소를 다시 resolve 하면 캐시에서 추출 0회로 즉시 돌려준다
+    second = bot._extract_direct_stream_sync(url)
+    assert second is not None
+    assert second.from_cache is True
+    assert second.attempts == 0
+    assert second.url == first.url
+    assert second.http_headers == first.http_headers
+    assert second.player_client == "visionos"
+    assert len(calls) == 1
+
+    # 반환한 헤더를 바꿔도 캐시 원본은 그대로고, 폐기한 뒤에야 다시 추출한다
+    second.http_headers["User-Agent"] = "changed"
+    third = bot._extract_direct_stream_sync(url)
+    assert third.http_headers == {"User-Agent": "UA"}
+    assert len(calls) == 1
+    assert bot_module.invalidate_cached_direct_stream_result(url) is True
+    assert bot_module.invalidate_cached_direct_stream_result(url) is False
+    fourth = bot._extract_direct_stream_sync(url)
+    assert fourth is not None
+    assert fourth.from_cache is False
+    assert len(calls) == 2
+
+
+def test_direct_stream_cache_uses_expire_minus_60s_and_default_ttl():
+    url_with_expire = "https://www.youtube.com/watch?v=exp1"
+    result = bot_module.DirectStreamResult(
+        url="https://rr1.googlevideo.com/videoplayback?itag=251&expire=1300",
+        http_headers={"User-Agent": "UA"},
+        player_client="visionos",
+    )
+    assert bot_module.cache_direct_stream_result(url_with_expire, result, now=1000) is True
+    # expire 1300 - 60초 여유 → 1240 미만까지만 유효
+    cached = bot_module.get_cached_direct_stream_result(url_with_expire, now=1239.9)
+    assert cached is not None
+    assert cached.from_cache is True
+    assert (
+        bot_module.get_cached_direct_stream_result(url_with_expire, now=1240) is None
+    )
+
+    url_no_expire = "https://www.youtube.com/watch?v=noexp"
+    result2 = bot_module.DirectStreamResult(
+        url="https://rr1.googlevideo.com/videoplayback?itag=251",
+        http_headers={},
+        player_client="visionos",
+    )
+    assert bot_module.DIRECT_STREAM_CACHE_DEFAULT_TTL_SECONDS == 15 * 60
+    ttl = bot_module.DIRECT_STREAM_CACHE_DEFAULT_TTL_SECONDS
+    assert bot_module.cache_direct_stream_result(url_no_expire, result2, now=2000) is True
+    assert (
+        bot_module.get_cached_direct_stream_result(url_no_expire, now=2000 + ttl - 0.1)
+        is not None
+    )
+    assert (
+        bot_module.get_cached_direct_stream_result(url_no_expire, now=2000 + ttl)
+        is None
+    )
+
+    # 이미 만료(60초 여유 안)인 URL 은 캐시하지 않는다
+    expired = bot_module.DirectStreamResult(
+        url="https://rr1.googlevideo.com/videoplayback?itag=251&expire=1050",
+        http_headers={},
+        player_client="visionos",
+    )
+    assert (
+        bot_module.cache_direct_stream_result(
+            "https://www.youtube.com/watch?v=old", expired, now=1000
+        )
+        is False
+    )
+    assert (
+        bot_module.get_cached_direct_stream_result(
+            "https://www.youtube.com/watch?v=old", now=1000
+        )
+        is None
+    )
+
+
+def test_direct_stream_cache_evicts_oldest_entry_over_max_entries():
+    max_entries = bot_module.DIRECT_STREAM_CACHE_MAX_ENTRIES
+    assert max_entries >= 1
+    for index in range(max_entries):
+        result = bot_module.DirectStreamResult(
+            url=f"https://rr1.googlevideo.com/videoplayback?itag=251&expire=9999999999&n={index}",
+            player_client="visionos",
+        )
+        assert (
+            bot_module.cache_direct_stream_result(
+                f"https://www.youtube.com/watch?v=k{index}", result, now=1000
+            )
+            is True
+        )
+    # 가장 오래된 k0 을 조회하면 최신으로 올라가므로 이번에 밀려나는 건 그다음(k1)이다
+    assert (
+        bot_module.get_cached_direct_stream_result(
+            "https://www.youtube.com/watch?v=k0", now=1001
+        )
+        is not None
+    )
+    extra = bot_module.DirectStreamResult(
+        url="https://rr1.googlevideo.com/videoplayback?itag=251&expire=9999999999&n=extra",
+        player_client="visionos",
+    )
+    assert (
+        bot_module.cache_direct_stream_result(
+            "https://www.youtube.com/watch?v=extra", extra, now=1002
+        )
+        is True
+    )
+    assert (
+        bot_module.get_cached_direct_stream_result(
+            "https://www.youtube.com/watch?v=k0", now=1003
+        )
+        is not None
+    )
+    assert (
+        bot_module.get_cached_direct_stream_result(
+            "https://www.youtube.com/watch?v=k1", now=1003
+        )
+        is None
+    )
+    assert (
+        bot_module.get_cached_direct_stream_result(
+            "https://www.youtube.com/watch?v=extra", now=1003
+        )
+        is not None
+    )
+
+
+def test_advance_logs_direct_cache_miss_then_hit_for_same_track(monkeypatch, caplog):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    calls = []
+
+    def behavior(params, call_no, target, download):
+        return {
+            "title": "검색 캐시 곡",
+            "webpage_url": target,
+            "url": "https://rr1.googlevideo.com/videoplayback?itag=251&expire=9999999999",
+            "http_headers": {"User-Agent": "UA"},
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot = bot_module.MusicBot()
+    url = "https://www.youtube.com/watch?v=deferred-cache"
+
+    def play_once(guild_id: int):
+        vc = FakeVoiceClient()
+        guild = FakeGuild(guild_id, vc)
+        state = bot.get_state(guild_id)
+        track = make_track(
+            title="검색 캐시 곡",
+            stream_url="",
+            http_headers={},
+            webpage_url=url,
+            deferred_to_pipe=True,
+        )
+        state.queue.append(track)
+        asyncio.run(bot.advance(guild, state))
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+        return vc
+
+    with caplog.at_level(logging.INFO, logger="music-bot"):
+        first_vc = play_once(130)
+        first_timing = [
+            r.getMessage() for r in caplog.records if "[timing]" in r.getMessage()
+        ]
+        assert len(first_timing) == 1
+        assert (
+            "mode=direct client=visionos cache=miss tries=1" in first_timing[0]
+        )
+        assert len(calls) == 1
+        first_played = first_vc.played[0]["source"].original
+        assert isinstance(first_played, bot_module.DirectStreamAudioSource)
+
+        caplog.clear()
+        second_vc = play_once(131)
+        second_timing = [
+            r.getMessage() for r in caplog.records if "[timing]" in r.getMessage()
+        ]
+        assert len(second_timing) == 1
+        # 같은 곡 재재생은 캐시 히트로 resolve 0.00s, yt-dlp 추출 0회
+        assert "resolve=0.00s" in second_timing[0]
+        assert (
+            "mode=direct client=visionos cache=hit tries=0" in second_timing[0]
+        )
+        assert len(calls) == 1
+        second_played = second_vc.played[0]["source"].original
+        assert isinstance(second_played, bot_module.DirectStreamAudioSource)
+        assert second_played.stream_url == first_played.stream_url
+
+
+def test_advance_cached_direct_stream_zero_frame_failure_invalidates_and_reextracts_once(
+    monkeypatch, fake_ytdlp_pipe_process, caplog
+):
+    calls = []
+    urls = [
+        "https://rr1.googlevideo.com/videoplayback?itag=251&expire=9999999999&v=1",
+        "https://rr1.googlevideo.com/videoplayback?itag=251&expire=9999999999&v=2",
+    ]
+
+    def behavior(params, call_no, target, download):
+        return {
+            "title": "캐시 무효화 곡",
+            "webpage_url": target,
+            "url": urls[min(call_no - 1, len(urls) - 1)],
+            "http_headers": {"User-Agent": "UA"},
+        }
+
+    monkeypatch.setattr(
+        bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
+    )
+    bot = bot_module.MusicBot()
+    url = "https://www.youtube.com/watch?v=cache-fail"
+
+    # 1차 재생: 캐시에 URL(v=1)을 채운다
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+    vc1 = FakeVoiceClient()
+    state1 = bot.get_state(140)
+    state1.queue.append(
+        make_track(
+            title="캐시 무효화 곡",
+            stream_url="",
+            http_headers={},
+            webpage_url=url,
+            deferred_to_pipe=True,
+        )
+    )
+    asyncio.run(bot.advance(FakeGuild(140, vc1), state1))
+    bot.cancel_pending_player_update(state1)
+    for task in list(bot._background_tasks):
+        task.cancel()
+    assert len(calls) == 1
+    assert vc1.played[0]["source"].original.stream_url == urls[0]
+
+    # 2차 재생: 캐시된 URL(v=1) 직통 소스만 0프레임 실패 → 캐시 폐기 후 새로 추출(v=2)해 성공
+    audio_sources = []
+
+    class FailFirstThenOkFFmpeg(FakeFFmpegPCMAudio):
+        def __init__(self, source, **kwargs):
+            frames = [] if len(audio_sources) == 0 else None
+            super().__init__(source, frames=frames, **kwargs)
+            audio_sources.append(self)
+
+    monkeypatch.setattr(
+        bot_module.discord, "FFmpegPCMAudio", FailFirstThenOkFFmpeg
+    )
+    vc2 = FakeVoiceClient()
+    state2 = bot.get_state(141)
+    track2 = make_track(
+        title="캐시 무효화 곡",
+        stream_url="",
+        http_headers={},
+        webpage_url=url,
+        deferred_to_pipe=True,
+    )
+    state2.queue.append(track2)
+
+    with caplog.at_level(logging.INFO, logger="music-bot"):
+        asyncio.run(bot.advance(FakeGuild(141, vc2), state2))
+    bot.cancel_pending_player_update(state2)
+    for task in list(bot._background_tasks):
+        task.cancel()
+
+    # 캐시 히트(v=1) 시도 1회 + 새 추출 1회 = yt-dlp 추출은 총 2회
+    assert len(calls) == 2
+    assert len(audio_sources) == 2
+    assert audio_sources[0].source == urls[0]
+    assert audio_sources[0].frames == deque()
+    assert audio_sources[1].source == urls[1]
+    assert fake_ytdlp_pipe_process == []
+    assert track2.direct_attempted is False
+    assert track2.cache_refresh_attempted is True
+    assert track2.stream_from_cache is False
+    assert track2.stream_url == urls[1]
+    played = vc2.played[0]["source"].original
+    assert isinstance(played, bot_module.DirectStreamAudioSource)
+    assert played.stream_url == urls[1]
+    assert any(
+        "캐시된 직통 스트림 URL 시작 실패(선버퍼 0프레임)" in r.getMessage()
+        for r in caplog.records
+    )
+    timing = [r.getMessage() for r in caplog.records if "[timing]" in r.getMessage()]
+    assert len(timing) == 1
+    assert "mode=direct client=visionos cache=miss tries=1" in timing[0]
+    cached = bot_module.get_cached_direct_stream_result(url)
+    assert cached is not None and cached.url == urls[1]
 
 
 def test_advance_direct_stream_plays_without_pipe_subprocess_and_logs_timing(

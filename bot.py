@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Deque, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -570,6 +570,23 @@ PIPE_PLAYER_CLIENT_SEQUENCE: Tuple[Optional[str], ...] = (
     "web_embedded",
     "web_safari",
 )
+# 직통 스트림(재생 직전 in-process yt_dlp.YoutubeDL)에서 시도할 youtube player_client 순서.
+# 2026-12 yt-dlp 기본 클라이언트 tv_samsung 은 tcl 변종 플레이어 JS(n/sig 챌린지)를 Node/Deno 로
+# 풀어야 해서 폰(Termux) CPU 로는 resolve 하나에 23~30초가 걸렸다.
+# visionos·ios_producer 는 JS 챌린지도 PO 토큰도 없이 동작해 가장 빠르므로 먼저 시도하고,
+# 실패하면 tv_samsung → android → web_embedded → web_safari → 기본(None) 순으로 안전하게 폴백한다.
+# (맨 끝 None 은 yt-dlp 기본 자동 선택으로, 예전 동작을 그대로 보장하는 안전망이다)
+DIRECT_STREAM_PLAYER_CLIENT_SEQUENCE: Tuple[Optional[str], ...] = (
+    "visionos",
+    "ios_producer",
+    "tv_samsung",
+    "android",
+    "web_embedded",
+    "web_safari",
+    None,
+)
+# 쿠키 파일(YTDL_COOKIES_FILE)로 로그인해 추출할 때 yt-dlp 가 지원하지 않아 건너뛰는 클라이언트
+DIRECT_STREAM_COOKIE_UNSUPPORTED_CLIENTS: Tuple[str, ...] = ("visionos", "ios_producer")
 # 파이프·임시 다운로드 폴백에서 차례로 시도할 클라이언트(기본 자동 선택 제외)
 PIPE_FALLBACK_PLAYER_CLIENTS: Tuple[str, ...] = tuple(
     client for client in PIPE_PLAYER_CLIENT_SEQUENCE if client
@@ -628,13 +645,31 @@ def reset_player_client_memory() -> None:
     remember_working_player_client(None)
 
 
+def direct_stream_player_client_sequence() -> Tuple[Optional[str], ...]:
+    """직통 스트림 추출에 쓸 클라이언트 순서.
+
+    쿠키 파일로 로그인해 추출하면 yt-dlp 가 쿠키를 지원하지 않는 visionos·ios_producer 를
+    건너뛰므로, 그때는 해당 클라이언트를 빼고 순서를 만든다.
+    """
+    if COOKIES_FILE:
+        filtered = tuple(
+            client
+            for client in DIRECT_STREAM_PLAYER_CLIENT_SEQUENCE
+            if client not in DIRECT_STREAM_COOKIE_UNSUPPORTED_CLIENTS
+        )
+        if filtered:
+            return filtered
+    return DIRECT_STREAM_PLAYER_CLIENT_SEQUENCE
+
+
 def ordered_player_clients() -> Tuple[Optional[str], ...]:
-    """PIPE_PLAYER_CLIENT_SEQUENCE 에서 마지막으로 성공한 클라이언트를 맨 앞으로 올린 순서."""
+    """직통 스트림 클라이언트 순서에서 마지막으로 성공한 클라이언트를 맨 앞으로 올린 순서."""
+    sequence = direct_stream_player_client_sequence()
     remembered = get_last_working_player_client()
     if not remembered:
-        return PIPE_PLAYER_CLIENT_SEQUENCE
+        return sequence
     return (remembered,) + tuple(
-        client for client in PIPE_PLAYER_CLIENT_SEQUENCE if client != remembered
+        client for client in sequence if client != remembered
     )
 
 
@@ -698,6 +733,111 @@ class DirectStreamResult:
     url: str
     http_headers: Dict[str, str] = field(default_factory=dict)
     player_client: Optional[str] = None
+    # 캐시에서 바로 꺼낸 결과인지 / 이번 추출에서 시도한 클라이언트 수 ([timing] 로그용)
+    from_cache: bool = False
+    attempts: int = 0
+
+
+# webpage_url → (DirectStreamResult, 만료 시각 epoch) 인메모리 TTL 캐시.
+# 같은 곡을 다시 틀거나 반복 재생할 때도 매번 23~30초씩 resolve 하던 것을 바로 재사용한다.
+# googlevideo URL 의 expire= 쿼리(있으면 expire-60초, 없으면 기본 15분)까지 유효한 항목만 보관한다.
+DIRECT_STREAM_CACHE_DEFAULT_TTL_SECONDS = 15 * 60
+DIRECT_STREAM_CACHE_EXPIRY_MARGIN_SECONDS = 60
+DIRECT_STREAM_CACHE_MAX_ENTRIES = 48
+_DIRECT_STREAM_CACHE: "OrderedDict[str, Tuple[DirectStreamResult, float]]" = OrderedDict()
+_DIRECT_STREAM_CACHE_LOCK = threading.Lock()
+
+
+def _direct_stream_cache_ttl(
+    result: DirectStreamResult, now: Optional[float] = None
+) -> float:
+    """직통 스트림 URL 의 남은 유효 시간(초). expire= 가 있으면 expire-60초, 없으면 기본 TTL."""
+    now_ts = time.time() if now is None else float(now)
+    try:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(result.url).query)
+    except ValueError:
+        query = {}
+    expire_raw = (query.get("expire") or [""])[0].strip()
+    if expire_raw:
+        try:
+            expire_ts = float(expire_raw)
+        except (TypeError, ValueError):
+            expire_ts = 0.0
+        if expire_ts > 0:
+            return max(
+                0.0,
+                expire_ts - DIRECT_STREAM_CACHE_EXPIRY_MARGIN_SECONDS - now_ts,
+            )
+    return float(DIRECT_STREAM_CACHE_DEFAULT_TTL_SECONDS)
+
+
+def _copy_direct_stream_result(
+    result: DirectStreamResult, *, from_cache: bool, attempts: int
+) -> DirectStreamResult:
+    return DirectStreamResult(
+        url=result.url,
+        http_headers=dict(result.http_headers or {}),
+        player_client=result.player_client,
+        from_cache=from_cache,
+        attempts=attempts,
+    )
+
+
+def cache_direct_stream_result(
+    webpage_url: str, result: DirectStreamResult, *, now: Optional[float] = None
+) -> bool:
+    """직통 스트림 결과를 webpage_url 키로 TTL 캐시에 저장한다. TTL 이 0 이하면 저장하지 않는다."""
+    key = (webpage_url or "").strip()
+    if not key or result is None or not is_http_stream_url(result.url):
+        return False
+    now_ts = time.time() if now is None else float(now)
+    ttl = _direct_stream_cache_ttl(result, now_ts)
+    if ttl <= 0:
+        return False
+    stored = _copy_direct_stream_result(
+        result, from_cache=False, attempts=result.attempts
+    )
+    with _DIRECT_STREAM_CACHE_LOCK:
+        _DIRECT_STREAM_CACHE.pop(key, None)
+        _DIRECT_STREAM_CACHE[key] = (stored, now_ts + ttl)
+        while len(_DIRECT_STREAM_CACHE) > DIRECT_STREAM_CACHE_MAX_ENTRIES:
+            _DIRECT_STREAM_CACHE.popitem(last=False)
+    return True
+
+
+def get_cached_direct_stream_result(
+    webpage_url: str, *, now: Optional[float] = None
+) -> Optional[DirectStreamResult]:
+    """캐시에 있고 아직 유효한 직통 스트림 결과를 돌려준다 (from_cache=True)."""
+    key = (webpage_url or "").strip()
+    if not key:
+        return None
+    now_ts = time.time() if now is None else float(now)
+    with _DIRECT_STREAM_CACHE_LOCK:
+        entry = _DIRECT_STREAM_CACHE.get(key)
+        if entry is None:
+            return None
+        result, expires_at = entry
+        if now_ts >= expires_at:
+            _DIRECT_STREAM_CACHE.pop(key, None)
+            return None
+        _DIRECT_STREAM_CACHE.move_to_end(key)
+        return _copy_direct_stream_result(result, from_cache=True, attempts=0)
+
+
+def invalidate_cached_direct_stream_result(webpage_url: str) -> bool:
+    """캐시에서 webpage_url 항목을 지운다. 지웠으면 True."""
+    key = (webpage_url or "").strip()
+    if not key:
+        return False
+    with _DIRECT_STREAM_CACHE_LOCK:
+        return _DIRECT_STREAM_CACHE.pop(key, None) is not None
+
+
+def clear_direct_stream_cache() -> None:
+    """테스트용: 직통 스트림 URL 캐시를 비운다."""
+    with _DIRECT_STREAM_CACHE_LOCK:
+        _DIRECT_STREAM_CACHE.clear()
 
 
 def is_http_stream_url(url: Optional[str]) -> bool:
@@ -780,10 +920,12 @@ def format_play_timing_log(
     total: float = 0.0,
     mode: str = "pipe",
     client: Optional[str] = None,
+    cache: Optional[str] = None,
+    tries: Optional[int] = None,
 ) -> str:
     title = " ".join(str(track or "제목 없음").split()).replace('"', "'")[:60]
     client_name = (client or "").strip() or "default"
-    return (
+    line = (
         f'[timing] track="{title}" '
         f"search={max(0.0, float(search)):.2f}s "
         f"resolve={max(0.0, float(resolve)):.2f}s "
@@ -791,6 +933,11 @@ def format_play_timing_log(
         f"total={max(0.0, float(total)):.2f}s "
         f"mode={mode} client={client_name}"
     )
+    if cache:
+        line += f" cache={cache}"
+    if tries is not None:
+        line += f" tries={max(0, int(tries))}"
+    return line
 
 
 def spawn_ytdlp_pipe_process(command: Sequence[str]) -> subprocess.Popen:
@@ -4810,6 +4957,10 @@ class Track:
     pipe_player_client: Optional[str] = None
     # 직통 URL 을 뽑아 준 youtube player_client (타이밍 로그·기억용)
     stream_player_client: Optional[str] = None
+    # 직통 스트림 URL 을 인메모리 캐시에서 꺼냈는지 (0프레임 실패 시 캐시를 버리고 재추출)
+    stream_from_cache: bool = False
+    # 캐시된 URL 이 시작에 실패해 캐시를 버리고 새로 추출한 적이 있는지 (1회만 재시도)
+    cache_refresh_attempted: bool = False
     # 직통 스트림 재생을 이미 시도해 실패했는지 (True 면 파이프 경로로 바로 간다)
     direct_attempted: bool = False
     # 검색 결과처럼 extract_flat으로 받은 트랙: 스트림 URL을 미리 풀지 않고
@@ -6575,16 +6726,24 @@ class MusicBot(commands.Bot):
         )
 
     def _extract_direct_stream_sync(
-        self, webpage_url: str
+        self, webpage_url: str, *, use_cache: bool = True
     ) -> Optional[DirectStreamResult]:
         """in-process yt_dlp.YoutubeDL 로 직통 HTTPS 스트림 URL 을 뽑는다.
 
         매 곡 `python -m yt_dlp` 서브프로세스를 새로 띄우는 콜드 스타트가 없다.
-        기억해 둔 player_client(ordered_player_clients)부터 시도하고, 클라이언트 오류면
-        다음 클라이언트로 넘어간다. 성공한 클라이언트는 기억해 다음 곡에 먼저 쓴다.
+        같은 webpage_url 로 뽑아 둔 URL 이 TTL 안이면 캐시에서 바로 돌려준다(from_cache=True).
+        없으면 기억해 둔 player_client(ordered_player_clients)부터 시도하고, 클라이언트 오류면
+        다음 클라이언트로 넘어간다. 성공한 결과는 캐시에 저장하고 클라이언트를 기억해
+        다음 곡에 먼저 쓴다.
         """
+        if use_cache:
+            cached = get_cached_direct_stream_result(webpage_url)
+            if cached is not None:
+                return cached
         last_error: Optional[Exception] = None
+        attempts = 0
         for client in ordered_player_clients():
+            attempts += 1
             options = build_direct_url_ytdl_options(player_client=client)
             try:
                 with yt_dlp.YoutubeDL(options) as ydl:
@@ -6613,7 +6772,10 @@ class MusicBot(commands.Bot):
                     webpage_url,
                 )
                 return None
+            result.attempts = attempts
+            result.from_cache = False
             remember_working_player_client(client)
+            cache_direct_stream_result(webpage_url, result)
             return result
         if last_error is not None:
             logger.warning("직통 스트림 추출 실패 — 파이프로 폴백: %s", last_error)
@@ -7748,6 +7910,8 @@ class MusicBot(commands.Bot):
                 track = state.queue.popleft()
                 resolve_seconds = 0.0
                 prebuffer_seconds = 0.0
+                resolve_cache: Optional[str] = None
+                resolve_tries: Optional[int] = None
                 mode = "download"
                 client_name: Optional[str] = None
                 if track.needs_stream_resolution:
@@ -7815,12 +7979,17 @@ class MusicBot(commands.Bot):
                                 direct_result = None
                             resolve_seconds += time.monotonic() - resolve_started
                             if direct_result is not None:
+                                resolve_cache = (
+                                    "hit" if direct_result.from_cache else "miss"
+                                )
+                                resolve_tries = direct_result.attempts
                                 stream_url = direct_result.url
                                 direct_headers = direct_result.http_headers
                                 direct_client = direct_result.player_client
                                 track.stream_url = stream_url
                                 track.http_headers = direct_headers
                                 track.stream_player_client = direct_client
+                                track.stream_from_cache = direct_result.from_cache
                         if not track.direct_attempted and is_http_stream_url(stream_url):
                             direct_source: Optional[DirectStreamAudioSource] = None
                             try:
@@ -7862,6 +8031,28 @@ class MusicBot(commands.Bot):
                                     remember_working_player_client(direct_client)
                                 else:
                                     direct_source.cleanup()
+                                    if track.webpage_url:
+                                        invalidate_cached_direct_stream_result(
+                                            track.webpage_url
+                                        )
+                                    if (
+                                        track.stream_from_cache
+                                        and not track.cache_refresh_attempted
+                                        and track.webpage_url
+                                    ):
+                                        # 캐시된 URL 이 시작에 실패 → 캐시를 버리고 새로 추출해 1회 재시도
+                                        track.cache_refresh_attempted = True
+                                        track.stream_url = ""
+                                        track.http_headers = {}
+                                        track.stream_player_client = None
+                                        track.stream_from_cache = False
+                                        state.queue.appendleft(track)
+                                        logger.warning(
+                                            "캐시된 직통 스트림 URL 시작 실패(선버퍼 0프레임) — "
+                                            "캐시를 버리고 새로 추출: %s",
+                                            track.title,
+                                        )
+                                        continue
                                     track.direct_attempted = True
                                     logger.warning(
                                         "직통 스트림 시작 실패(선버퍼 0프레임) — "
@@ -7872,7 +8063,13 @@ class MusicBot(commands.Bot):
                         if raw_source is None and track.webpage_url:
                             used_client = track.pipe_player_client
                             if used_client is None:
-                                used_client = ordered_player_clients()[0]
+                                # 파이프는 기존 폴백 순서(android → web_embedded → web_safari)를 쓰므로
+                                # 그 순서에 없는 직통 전용 클라이언트(visionos 등)는 맨 앞에 두지 않는다
+                                remembered = get_last_working_player_client()
+                                if remembered in PIPE_PLAYER_CLIENT_SEQUENCE:
+                                    used_client = remembered
+                                else:
+                                    used_client = PIPE_PLAYER_CLIENT_SEQUENCE[0]
                             track.pipe_player_client = used_client
                             raw_source = PipedYTDLSource(
                                 track.webpage_url,
@@ -7953,6 +8150,8 @@ class MusicBot(commands.Bot):
                             total=time.monotonic() - advance_started_at,
                             mode=mode,
                             client=client_name,
+                            cache=resolve_cache,
+                            tries=resolve_tries,
                         ),
                     )
                 except discord.opus.OpusNotLoaded:
