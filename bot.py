@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Deque, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Deque, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import aiohttp
 import discord
@@ -68,7 +68,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "11.1"
+DEFAULT_BOT_UI_VERSION = "11.2"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -101,7 +101,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.1)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.2)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -112,19 +112,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 11.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 11.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟏*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟐*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -1471,6 +1471,73 @@ def run_with_drm_fallback(
                 on_success(client)
             return result
     raise last_error
+
+
+def extract_search_results_sync(
+    query: str, limit: int = MAX_SEARCH_RESULTS
+) -> List[Dict[str, Any]]:
+    """웹 대시보드 검색용 — yt-dlp flat 검색(`ytsearchN:`) 결과를 가벼운 dict 목록으로 돌려준다.
+
+    extract_flat 으로 제목·길이·영상 주소·썸네일만 받고 오디오 포맷은 풀지 않는다.
+    (실제 재생은 곡을 담을 때 `extract_tracks` 가 맡는다)
+    """
+    text = (query or "").strip()
+    if not text:
+        return []
+    try:
+        count = int(limit)
+    except (TypeError, ValueError):
+        count = MAX_SEARCH_RESULTS
+    count = max(1, min(count, MAX_SEARCH_RESULTS))
+    target = f"ytsearch{count}:{text}"
+    options = build_search_ytdl_options()
+
+    def attempt(opts: dict):
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(target, download=False)
+
+    info = run_with_drm_fallback(attempt, options)
+    if not isinstance(info, dict):
+        return []
+    entries = info.get("entries")
+    if entries is None:
+        entries = [info]
+    results: List[Dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("_type") in ("playlist", "multi_video"):
+            continue
+        if entry.get("live_status") == "is_upcoming":
+            continue
+        webpage_url = (entry.get("webpage_url") or entry.get("original_url") or "").strip()
+        raw_url = (entry.get("url") or "").strip()
+        if raw_url.startswith(("http://", "https://")) and not webpage_url:
+            webpage_url = raw_url
+        if not webpage_url:
+            video_id = entry.get("id")
+            if video_id:
+                webpage_url = f"https://www.youtube.com/watch?v={video_id}"
+        if not webpage_url:
+            continue
+        thumbnail = entry.get("thumbnail")
+        if not thumbnail:
+            thumbnails = entry.get("thumbnails") or []
+            if thumbnails and isinstance(thumbnails[-1], dict):
+                thumbnail = thumbnails[-1].get("url")
+        results.append(
+            {
+                "title": entry.get("title") or "제목 없음",
+                "uploader": entry.get("uploader") or entry.get("channel") or "",
+                "duration": entry.get("duration"),
+                "thumbnail": thumbnail,
+                "webpage_url": webpage_url,
+                "is_live": bool(entry.get("is_live")),
+            }
+        )
+        if len(results) >= count:
+            break
+    return results
 
 
 def remove_local_file(path: Optional[str]) -> None:
@@ -7350,6 +7417,13 @@ class MusicBot(commands.Bot):
             logger.warning("직통 스트림 추출 실패 — 파이프로 폴백: %s", last_error)
         return None
 
+    async def search_tracks(
+        self, query: str, limit: int = MAX_SEARCH_RESULTS
+    ) -> List[Dict[str, Any]]:
+        """웹 대시보드 검색용 — yt-dlp flat 검색 결과를 dict 목록으로 돌려준다."""
+        async with self._extract_semaphore:
+            return await asyncio.to_thread(extract_search_results_sync, query, limit)
+
     async def extract_tracks(self, query: str, requester: discord.abc.User) -> List[Track]:
         query = (query or "").strip()
         if not query:
@@ -9540,7 +9614,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟏*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟐*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:

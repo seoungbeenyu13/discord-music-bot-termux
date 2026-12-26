@@ -3,6 +3,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,6 @@ from pathlib import Path
 
 import aiohttp
 import pytest
-from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +25,7 @@ import web_dashboard  # noqa: E402
 GIB = 1024 ** 3
 SECRET_PASSWORD = "test-dashboard-pw-123"
 SECRET_TOKEN_SENTINEL = "SENTINEL-DISCORD-BOT-TOKEN-XYZ-999"
+CUSTOM_ENV_PASSWORD = "test-custom-pw"
 
 
 # ---------------------------------------------------------------------------
@@ -35,15 +36,17 @@ class FakeVoiceClient:
         self,
         guild,
         channel_name: str = "음성방",
+        channel_id: int = 901,
         connected: bool = True,
         playing: bool = True,
         paused: bool = False,
     ) -> None:
         self.guild = guild
-        self.channel = types.SimpleNamespace(name=channel_name)
+        self.channel = types.SimpleNamespace(name=channel_name, id=channel_id)
         self.connected = connected
         self.playing = playing
         self.paused = paused
+        self.source = types.SimpleNamespace(volume=1.0)
         self.calls = []
 
     def is_connected(self):
@@ -70,6 +73,11 @@ class FakeVoiceClient:
         self.playing = False
         self.paused = False
 
+    async def move_to(self, channel):
+        self.calls.append(("move_to", channel.name))
+        self.channel = types.SimpleNamespace(name=channel.name, id=channel.id)
+        return True
+
     async def disconnect(self, force: bool = False):
         self.calls.append(("disconnect", force))
         self.connected = False
@@ -78,11 +86,51 @@ class FakeVoiceClient:
         self.guild.voice_client = None
 
 
+class FakeVoiceChannel:
+    def __init__(self, channel_id: int, name: str, guild, position: int = 0, connect_error=None):
+        self.id = channel_id
+        self.name = name
+        self.guild = guild
+        self.position = position
+        self.connect_error = connect_error
+        self.permissions = types.SimpleNamespace(connect=True, speak=True)
+        self.connect_calls = []
+
+    def permissions_for(self, member):
+        return self.permissions
+
+    async def connect(self, timeout=None, reconnect=None, self_deaf=None):
+        self.connect_calls.append(
+            {"timeout": timeout, "reconnect": reconnect, "self_deaf": self_deaf}
+        )
+        if self.connect_error is not None:
+            raise self.connect_error
+        vc = FakeVoiceClient(
+            self.guild,
+            channel_name=self.name,
+            channel_id=self.id,
+            connected=True,
+            playing=False,
+            paused=False,
+        )
+        self.guild.voice_client = vc
+        return vc
+
+
 class FakeGuild:
-    def __init__(self, guild_id: int, name: str = "춘천 서버", voice_client=None) -> None:
+    def __init__(
+        self,
+        guild_id: int,
+        name: str = "춘천 서버",
+        voice_client=None,
+        voice_channels=None,
+        me=True,
+    ) -> None:
         self.id = guild_id
         self.name = name
         self.voice_client = voice_client
+        self.voice_channels = list(voice_channels or [])
+        self.me = types.SimpleNamespace(id=999) if me else None
 
 
 class DummyBot:
@@ -100,6 +148,13 @@ class DummyBot:
         self.cleaned_sources = []
         self.cleaned_tracks = []
         self.cancelled_states = []
+        self.search_results = []
+        self.search_calls = []
+        self.search_error = None
+        self.next_tracks = []
+        self.extract_calls = []
+        self.extract_error = None
+        self.advance_calls = 0
 
     @property
     def voice_clients(self):
@@ -127,31 +182,87 @@ class DummyBot:
     def _cleanup_source(self, source):
         self.cleaned_sources.append(source)
 
+    def _cleanup_track(self, track):
+        self.cleaned_tracks.append(track)
+
     def _cleanup_tracks(self, tracks):
         self.cleaned_tracks.extend(tracks)
 
     def cancel_pending_player_update(self, state):
         self.cancelled_states.append(state)
 
+    async def search_tracks(self, query, limit=5):
+        self.search_calls.append((query, limit))
+        if self.search_error is not None:
+            raise self.search_error
+        return [dict(item) for item in self.search_results[:limit]]
 
-def make_track(title: str):
+    async def extract_tracks(self, target, requester):
+        self.extract_calls.append((target, getattr(requester, "display_name", None)))
+        if self.extract_error is not None:
+            raise self.extract_error
+        return list(self.next_tracks)
+
+    async def advance(self, guild, state, *, finished_token=None, error=None,
+                      search_seconds=None, play_started_at=None):
+        self.advance_calls += 1
+        vc = getattr(guild, "voice_client", None)
+        if vc is None or not vc.is_connected():
+            return
+        if vc.is_playing() or vc.is_paused():
+            return
+        if state.queue and state.current is None:
+            state.current = state.queue.popleft()
+            state.current_started_at = time.monotonic()
+            vc.playing = True
+
+
+def make_track(title: str, *, duration=180.0, uploader="아이유", thumbnail=None, requester="성빈"):
     return bot_module.Track(
         title=title,
         stream_url="",
-        webpage_url="",
-        duration=180.0,
-        requester=None,
+        webpage_url="https://www.youtube.com/watch?v=demo",
+        duration=duration,
+        requester=types.SimpleNamespace(display_name=requester, name=requester),
+        uploader=uploader,
+        thumbnail=thumbnail,
     )
 
 
+def make_guild_with_channels(
+    guild_id: int = 1234567890123456789,
+    name: str = "춘천 서버",
+    connected: bool = True,
+    channel_id: int = 901,
+):
+    guild = FakeGuild(guild_id, name=name)
+    channel_a = FakeVoiceChannel(channel_id, "노래방", guild, position=0)
+    channel_b = FakeVoiceChannel(channel_id + 1, "게임방", guild, position=1)
+    guild.voice_channels = [channel_b, channel_a]  # 순서 정렬 확인용 (position)
+    vc = None
+    if connected:
+        vc = FakeVoiceClient(
+            guild, channel_name=channel_a.name, channel_id=channel_a.id,
+            connected=True, playing=True, paused=False,
+        )
+        guild.voice_client = vc
+    return guild, channel_a, channel_b, vc
+
+
 def make_playing_bot(tmp_path, guild_id: int = 1234567890123456789, queue_size: int = 7):
-    guild = FakeGuild(guild_id, name="춘천 서버")
-    vc = FakeVoiceClient(guild, channel_name="노래방", playing=True, paused=False)
-    guild.voice_client = vc
+    guild, _channel_a, _channel_b, vc = make_guild_with_channels(guild_id=guild_id)
     bot = DummyBot(tmp_path, guilds=[guild])
     state = bot_module.GuildState(guild.id)
-    state.current = make_track("아이유 - 좋은날")
+    state.current = make_track(
+        "아이유 - 좋은날",
+        duration=182.0,
+        uploader="아이유",
+        thumbnail="https://i.ytimg.com/vi/goodday/hq.jpg",
+        requester="성빈",
+    )
     state.current_source = object()
+    state.current_started_at = time.monotonic() - 44.0
+    state.volume = 0.72
     for index in range(queue_size):
         state.queue.append(make_track(f"대기곡 {index + 1}"))
     bot.states[guild.id] = state
@@ -187,6 +298,10 @@ async def do_login(client, password: str = SECRET_PASSWORD, headers=None):
         headers=headers,
         allow_redirects=False,
     )
+
+
+def active_players(payload):
+    return payload.get("players", [])
 
 
 # ---------------------------------------------------------------------------
@@ -231,6 +346,15 @@ def test_dashboard_secret_file_is_generated_saved_and_reused(tmp_path):
     assert created_again is False
     assert from_env_again is False
 
+    # .dashboard_secret 파일 내용을 바꾸면 자동 생성 비밀번호 대신 그 값을 쓴다
+    path.write_text("  edited-secret-pw  \n", encoding="utf-8")
+    edited, edited_created, edited_from_env = web_dashboard.load_or_create_dashboard_secret(
+        str(path), environ={}
+    )
+    assert edited == "edited-secret-pw"
+    assert edited_created is False
+    assert edited_from_env is False
+
     # WEB_DASHBOARD_PASSWORD 가 있으면 파일보다 우선한다
     env_password, env_created, env_used = web_dashboard.load_or_create_dashboard_secret(
         str(path), environ={"WEB_DASHBOARD_PASSWORD": "my-own-password"}
@@ -238,7 +362,19 @@ def test_dashboard_secret_file_is_generated_saved_and_reused(tmp_path):
     assert env_password == "my-own-password"
     assert env_created is False
     assert env_used is True
-    assert path.read_text(encoding="utf-8").strip() == password
+    assert path.read_text(encoding="utf-8").strip() == "edited-secret-pw"
+
+    # DASHBOARD_PASSWORD 가 가장 우선한다
+    top_password, top_created, top_from_env = web_dashboard.load_or_create_dashboard_secret(
+        str(path),
+        environ={
+            "DASHBOARD_PASSWORD": CUSTOM_ENV_PASSWORD,
+            "WEB_DASHBOARD_PASSWORD": "my-own-password",
+        },
+    )
+    assert top_password == CUSTOM_ENV_PASSWORD
+    assert top_created is False
+    assert top_from_env is True
 
     # 새로 만든 랜덤 비밀번호는 매번 달라야 한다
     other_path = tmp_path / "other" / ".dashboard_secret"
@@ -248,6 +384,52 @@ def test_dashboard_secret_file_is_generated_saved_and_reused(tmp_path):
     )
     assert other_created is True
     assert other != password
+
+
+def test_custom_env_password_and_edited_secret_file_authenticate(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
+    bot = DummyBot(tmp_path)
+
+    # 1) DASHBOARD_PASSWORD 환경변수가 자동 생성 비밀번호를 대신한다
+    server = make_server(bot, tmp_path, password=None, environ={"DASHBOARD_PASSWORD": CUSTOM_ENV_PASSWORD})
+    secret_path = tmp_path / ".dashboard_secret"
+    if secret_path.exists():
+        secret_path.unlink()
+
+    async def env_scenario():
+        app = server.create_app()
+        async with TestClient(TestServer(app)) as client:
+            assert (await do_login(client, "wrong-pw")).status == 401
+            assert (await do_login(client, CUSTOM_ENV_PASSWORD)).status == 303
+            payload = await (await client.get("/api/status")).json()
+            assert payload["authenticated"] is True
+        # 환경변수가 있으면 .dashboard_secret 을 새로 만들지 않는다
+        assert not secret_path.exists()
+
+    asyncio.run(env_scenario())
+
+    # 2) .dashboard_secret 파일을 고쳐 쓰면 그 값이 비밀번호가 된다
+    secret_path.write_text("user-edited-secret\n", encoding="utf-8")
+    server2 = make_server(bot, tmp_path, password=None, environ={})
+
+    async def file_scenario():
+        app = server2.create_app()
+        async with TestClient(TestServer(app)) as client:
+            assert (await do_login(client, "user-edited-secret")).status == 303
+            assert (await client.get("/api/status")).status == 200
+            payload = await (await client.get("/api/status")).json()
+            assert payload["authenticated"] is True
+
+    asyncio.run(file_scenario())
+
+    # 3) 파일도 환경변수도 없으면 랜덤 비밀번호를 만들어 저장한다
+    auto_path = tmp_path / "auto" / ".dashboard_secret"
+    auto_path.parent.mkdir()
+    auto_pw, created, from_env = web_dashboard.load_or_create_dashboard_secret(
+        str(auto_path), environ={}
+    )
+    assert created is True and from_env is False and auto_pw
+    assert auto_path.read_text(encoding="utf-8").strip() == auto_pw
 
 
 def test_password_check_uses_constant_time_compare(monkeypatch):
@@ -306,7 +488,7 @@ def test_session_token_roundtrip_expiry_and_tampering():
 
 
 # ---------------------------------------------------------------------------
-# 인증 · 페이지
+# 인증 · 페이지 (3탭 분리: 공개 뮤직 · 공개 상태 · 비밀번호 관리)
 # ---------------------------------------------------------------------------
 def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
     monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
@@ -340,20 +522,51 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert resp.content_type == "text/html"
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
-        assert "Bot UI 11.1" in page
-        assert "관리자 로그인" in page
-        assert 'href="/login"' in page
-        assert "🔒 관리자 로그인 후 볼 수 있어요" in page
+        assert "Bot UI" in page
+        assert "v11.2" in page
+        assert "Web Controller" in page
+        assert "접속 서버" in page
+        assert "음성 채널 선택" in page
+        assert "채널 입장" in page
+        assert "노래 제목, 아티스트 또는 YouTube URL 검색..." in page
+        assert "NOW PLAYING" in page
         for label in (
+            "뮤직 대시보드",
+            "상태",
+            "관리 페이지",
+            "검색",
+            "검색 결과",
+            "닫기",
+            "+ 담기",
+            "대기열",
+            "나가기",
+            "가동일수",
+            "가동시간",
+            "핑",
+            "온라인",
             "5초",
             "재생 중",
             "일시정지",
             "스킵",
-            "나가기",
             "viewport",
-            "prefers-color-scheme",
+            "모바일 탭",
+            "mini-player",
+            "now-sheet",
+            "mobile-tabbar",
+            "guild-select-m",
+            "safe-area-inset-bottom",
+            "@media (max-width: 640px)",
+            "@media (max-width: 1024px)",
+            "overflow-x: hidden",
         ):
             assert label in page, label
+        # 공개 상태 탭은 가동일수·가동시간·핑만 — 관리 페이지 하드웨어/제어는 아직 없다
+        assert "가동일수" in page and "가동시간" in page and "핑" in page
+        # 비로그인 관리 페이지는 비밀번호 로그인 게이트만 보여 준다
+        assert page.count("관리자 비밀번호를 입력하세요") == 1
+        assert 'class="gate-form"' in page
+        assert 'action="/login"' in page
+        assert 'name="password"' in page
         # 공개 화면에는 관리자 전용 카드·제어와 비밀값이 없다
         for hidden in (
             "배터리",
@@ -368,16 +581,18 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
             "restart-btn",
             "update-btn",
             "봇 재시작",
-            "업데이트",
+            "업데이트 허용 사용자",
+            "allowed-users",
+            "관리자 로그인",
             SECRET_PASSWORD,
             SECRET_TOKEN_SENTINEL,
         ):
             assert hidden not in page, hidden
-        assert "window.confirm" not in page
+        assert "confirm(" not in page
         assert "<script src" not in page
         assert "http://" not in page and "https://" not in page
 
-        # GET /api/status → 200, 공개 필드만 내려 준다
+        # GET /api/status → 200, 공개 필드만 내려 준다 (뮤직 + 공개 상태)
         status_resp = await client.get("/api/status")
         assert status_resp.status == 200
         assert status_resp.content_type == "application/json"
@@ -385,21 +600,58 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 11.1"
+        assert payload["version"] == "Bot UI 11.2"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
-        assert payload["uptime_text"] == "1시간 2분"
+        assert payload["uptime_seconds"] >= 3725
+        assert payload["uptime_days"] == 0
+        assert payload["uptime_text"].startswith("1시간 2분")
+        assert abs(payload["started_at"] - (time.time() - 3725)) < 10
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", payload["started_at_text"])
         assert payload["guild_count"] == 1
         assert payload["connected_voice_count"] == 1
         assert payload["playing_count"] == 1
-        assert len(payload["players"]) == 1
-        player = payload["players"][0]
-        assert player["guild_id"] == str(guild.id)
-        assert player["now_playing"] == "아이유 - 좋은날"
-        assert player["queue_count"] == 7
-        assert player["queue_preview"] == [f"대기곡 {i}" for i in range(1, 6)]
 
-        # 민감·관리자 필드는 아예 없다
+        # 서버 · 음성 채널 선택 정보
+        assert payload["guilds"] == [{"id": str(guild.id), "name": "춘천 서버"}]
+        assert payload["selected_guild_id"] == str(guild.id)
+        assert payload["voice_channels"] == [
+            {"id": "901", "name": "노래방"},
+            {"id": "902", "name": "게임방"},
+        ]
+
+        # 선택한 서버의 재생 상태(뮤직 대시보드 · 하단 플레이어 바)
+        player = payload["player"]
+        assert player["guild_id"] == str(guild.id)
+        assert player["connected"] is True
+        assert player["channel_id"] == "901"
+        assert player["channel_name"] == "노래방"
+        assert player["is_playing"] is True
+        assert player["is_paused"] is False
+        assert player["repeat"] == "off"
+        assert player["repeat_label"] == "꺼짐"
+        assert player["volume"] == 72
+        current = player["current"]
+        assert current["title"] == "아이유 - 좋은날"
+        assert current["uploader"] == "아이유"
+        assert current["requester"] == "성빈"
+        assert current["duration_seconds"] == 182.0
+        assert current["duration_text"] == "3:02"
+        assert current["thumbnail"] == "https://i.ytimg.com/vi/goodday/hq.jpg"
+        assert 40 <= player["position_seconds"] <= 60
+        assert player["queue_count"] == 7
+        assert len(player["queue"]) == 7
+        assert player["queue"][0]["title"] == "대기곡 1"
+        assert player["queue"][0]["requester"] == "성빈"
+
+        assert len(payload["players"]) == 1
+        legacy = payload["players"][0]
+        assert legacy["guild_id"] == str(guild.id)
+        assert legacy["now_playing"] == "아이유 - 좋은날"
+        assert legacy["queue_count"] == 7
+        assert legacy["queue_preview"] == [f"대기곡 {i}" for i in range(1, 6)]
+
+        # 배터리·RAM·저장공간·이전 꺼짐·허용 사용자 등 관리 페이지 필드는 아예 없다
         for key in (
             "battery",
             "ram",
@@ -428,6 +680,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert 'name="password"' in text
         assert 'action="/login"' in text
         assert 'href="/"' in text  # 공개 대시보드로 돌아가기
+        assert "DASHBOARD_PASSWORD" in text
         assert SECRET_PASSWORD not in text
 
         wrong = await do_login(client, "wrong-password")
@@ -442,7 +695,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
     run_with_client(server, scenario)
 
 
-def test_login_success_issues_cookie_and_status_hides_secrets(tmp_path, monkeypatch):
+def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
     monkeypatch.setenv("UPDATE_ALLOWED_IDS", "777,888")
     monkeypatch.setattr(bot_module, "TOKEN", SECRET_TOKEN_SENTINEL)
     monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
@@ -490,10 +743,11 @@ def test_login_success_issues_cookie_and_status_hides_secrets(tmp_path, monkeypa
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 11.1"
+        assert payload["version"] == "Bot UI 11.2"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
-        assert payload["uptime_text"] == "1시간 2분"
+        assert payload["uptime_seconds"] >= 3725
+        assert payload["started_at_text"]
         assert payload["last_shutdown_text"] == "기록 없음 (첫 실행)"
         assert payload["guild_count"] == 1
         assert payload["connected_voice_count"] == 1
@@ -545,24 +799,25 @@ def test_login_success_issues_cookie_and_status_hides_secrets(tmp_path, monkeypa
         assert "DISCORD_TOKEN" not in raw_text
         assert "cookie" not in payload
 
-        # 대시보드 HTML (관리자 로그인 상태 → 전체 화면)
+        # 대시보드 HTML (관리자 로그인 상태 → 관리 페이지 포함 전체 화면)
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI 11.1" in page
+        assert "Bot UI" in page and "v11.2" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
             "배터리",
             "RAM",
             "저장공간",
-            "디스코드 핑",
-            "업타임",
-            "음성 / 서버",
-            "재생 중",
-            "일시정지",
-            "스킵",
-            "나가기",
+            "이전 꺼짐",
+            "shutdown-text",
+            "디스코드 웹소켓 지연",
+            "가동일수",
+            "가동시간",
+            "핑",
+            "업데이트 허용 사용자",
+            "allowed-users",
             "봇 재시작",
             "업데이트",
             "로그아웃",
@@ -572,13 +827,16 @@ def test_login_success_issues_cookie_and_status_hides_secrets(tmp_path, monkeypa
             "confirm-box",
             "confirm-yes",
             "confirm-no",
-            "prefers-color-scheme",
             "viewport",
+            "mobile-tabbar",
+            "mini-player",
+            "now-sheet",
         ):
             assert label in page, label
-        # 관리자 화면에는 잠금 안내·관리자 로그인 버튼이 없다
+        # 관리자 화면에는 잠금 안내·비밀번호 게이트가 없다
         assert "관리자 로그인" not in page
-        assert "🔒 관리자 로그인 후 볼 수 있어요" not in page
+        assert "관리자 비밀번호를 입력하세요" not in page
+        assert 'class="gate-form"' not in page
         # confirm() 팝업을 쓰지 않고, 외부 CDN·외부 스크립트가 없다
         assert "window.confirm" not in page
         assert "confirm(" not in page
@@ -628,7 +886,7 @@ def test_logout_clears_session_cookie(tmp_path, monkeypatch):
         home = await client.get("/", allow_redirects=False)
         assert home.status == 200
         page = await home.text()
-        assert "관리자 로그인" in page
+        assert "관리자 비밀번호를 입력하세요" in page
         assert "로그아웃" not in page
 
     run_with_client(server, scenario)
@@ -690,6 +948,8 @@ def test_status_payload_fallbacks_when_hardware_unavailable(tmp_path, monkeypatc
     assert payload["connected_voice_count"] == 0
     assert payload["playing_count"] == 0
     assert payload["guild_count"] == 0
+    assert payload["player"]["connected"] is False
+    assert payload["player"]["current"] is None
     expected_shutdown = (
         f"{bot_module.format_kst_timestamp(1_800_000_000.0)} (3분 12초 동안 꺼짐)"
     )
@@ -708,9 +968,11 @@ def test_status_payload_paused_player_counts_as_playing(tmp_path):
     assert player["is_playing"] is False
     assert player["queue_count"] == 2
     assert player["queue_preview"] == ["대기곡 1", "대기곡 2"]
+    assert payload["player"]["is_paused"] is True
+    assert payload["player"]["is_playing"] is False
 
 
-def test_public_status_payload_omits_admin_fields_and_skips_hardware(
+def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
     tmp_path, monkeypatch
 ):
     reads = []
@@ -729,17 +991,82 @@ def test_public_status_payload_omits_admin_fields_and_skips_hardware(
 
     payload = web_dashboard.build_status_payload(bot, authenticated=False)
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 11.1"
+    assert payload["version"] == "Bot UI 11.2"
     assert payload["playing_count"] == 1
+    # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
+    assert payload["ping_ms"] == 42
+    assert payload["uptime_seconds"] >= 3725
+    assert payload["uptime_days"] == 0
+    assert isinstance(payload["started_at"], int)
+    assert payload["started_at_text"]
+    # 관리 페이지 전용 필드는 없다
+    assert web_dashboard.ADMIN_STATUS_FIELDS == (
+        "battery",
+        "ram",
+        "disk",
+        "last_shutdown_text",
+        "allowed_users",
+    )
     for key in web_dashboard.ADMIN_STATUS_FIELDS:
-        assert key not in payload
-    for key in ("battery", "ram", "disk", "last_shutdown_text", "allowed_users"):
         assert key not in payload
     assert reads == []
 
 
+def test_guild_switching_returns_selected_guild_channels_and_player(tmp_path):
+    guild_a, ch_a1, ch_a2, vc_a = make_guild_with_channels(1001, name="서버 A")
+    guild_b, ch_b1, ch_b2, _vc_b = make_guild_with_channels(2002, name="서버 B", connected=False, channel_id=2003)
+    bot = DummyBot(tmp_path, guilds=[guild_a, guild_b])
+    state_a = bot_module.GuildState(guild_a.id)
+    state_a.current = make_track("A 노래")
+    bot.states[guild_a.id] = state_a
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 기본(guild_id 없음)은 첫 번째 서버
+        data = await (await client.get("/api/status")).json()
+        assert data["selected_guild_id"] == "1001"
+        assert data["player"]["guild_id"] == "1001"
+        assert data["player"]["current"]["title"] == "A 노래"
+        assert [c["name"] for c in data["voice_channels"]] == ["노래방", "게임방"]
+        assert data["guilds"] == [
+            {"id": "1001", "name": "서버 A"},
+            {"id": "2002", "name": "서버 B"},
+        ]
+
+        # guild_id=2002 로 바꾸면 그 서버의 음성 채널·재생 상태가 내려온다
+        data_b = await (await client.get("/api/status?guild_id=2002")).json()
+        assert data_b["selected_guild_id"] == "2002"
+        assert data_b["player"]["guild_id"] == "2002"
+        assert data_b["player"]["connected"] is False
+        assert data_b["player"]["current"] is None
+        assert [c["id"] for c in data_b["voice_channels"]] == ["2003", "2004"]
+        assert data_b["player"]["volume"] == 100
+
+        # 알 수 없는 guild_id 는 첫 번째 서버로 폴백한다
+        fallback = await (await client.get("/api/status?guild_id=999999")).json()
+        assert fallback["selected_guild_id"] == "1001"
+
+        # 잘못된 guild_id 문자열도 첫 번째 서버로 폴백
+        bad = await (await client.get("/api/status?guild_id=abc")).json()
+        assert bad["selected_guild_id"] == "1001"
+
+        # 서버를 바꿔 제어하면 그 서버에만 적용된다
+        toggle = await client.post(
+            "/api/action", json={"action": "toggle_pause", "guild_id": "1001"}
+        )
+        assert toggle.status == 200
+        assert vc_a.paused is True
+        # B 서버는 연결돼 있지 않아 409
+        not_connected = await client.post(
+            "/api/action", json={"action": "toggle_pause", "guild_id": "2002"}
+        )
+        assert not_connected.status == 409
+
+    run_with_client(server, scenario)
+
+
 # ---------------------------------------------------------------------------
-# 제어 API
+# 제어 API — 공개 음악 액션
 # ---------------------------------------------------------------------------
 def test_public_guild_actions_allowed_without_login(tmp_path):
     bot, guild, vc, state = make_playing_bot(tmp_path)
@@ -798,6 +1125,517 @@ def test_public_guild_actions_allowed_without_login(tmp_path):
     run_with_client(server, scenario)
 
 
+def test_public_join_action_connects_and_moves_between_channels(tmp_path):
+    guild, ch_a, ch_b, _vc = make_guild_with_channels(7001, connected=False)
+    bot = DummyBot(tmp_path, guilds=[guild])
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 채널 ID 누락 → 400
+        missing = await client.post(
+            "/api/action", json={"action": "join", "guild_id": "7001"}
+        )
+        assert missing.status == 400
+        assert "음성 채널" in (await missing.json())["error"]
+
+        # 없는 채널 → 404
+        unknown = await client.post(
+            "/api/action",
+            json={"action": "join", "guild_id": "7001", "channel_id": "999999"},
+        )
+        assert unknown.status == 404
+
+        # 연결 안 돼 있으면 선택한 음성 채널로 연결한다
+        joined = await client.post(
+            "/api/action",
+            json={"action": "join", "guild_id": "7001", "channel_id": "901"},
+        )
+        assert joined.status == 200
+        body = await joined.json()
+        assert body["ok"] is True
+        assert body["channel_id"] == "901"
+        assert "노래방" in body["message"]
+        assert ch_a.connect_calls == [
+            {"timeout": 25.0, "reconnect": True, "self_deaf": True}
+        ]
+        assert guild.voice_client is not None
+        assert guild.voice_client.channel.id == 901
+
+        # 이미 같은 채널이면 연결을 다시 하지 않는다
+        again = await client.post(
+            "/api/action",
+            json={"action": "join", "guild_id": "7001", "channel_id": "901"},
+        )
+        assert again.status == 200
+        assert "이미" in (await again.json())["message"]
+        assert len(ch_a.connect_calls) == 1
+
+        # 다른 채널을 고르면 move_to 로 이동한다
+        moved = await client.post(
+            "/api/action",
+            json={"action": "join", "guild_id": "7001", "channel_id": "902"},
+        )
+        assert moved.status == 200
+        assert "게임방" in (await moved.json())["message"]
+        assert guild.voice_client.channel.id == 902
+        assert ("move_to", "게임방") in guild.voice_client.calls
+
+        # 상태에도 연결된 채널이 반영된다
+        data = await (await client.get("/api/status?guild_id=7001")).json()
+        assert data["player"]["connected"] is True
+        assert data["player"]["channel_id"] == "902"
+        assert data["player"]["channel_name"] == "게임방"
+
+    run_with_client(server, scenario)
+
+
+def test_public_join_reports_permission_and_connect_errors(tmp_path):
+    guild, ch_a, _ch_b, _vc = make_guild_with_channels(7101, connected=False)
+    ch_a.permissions = types.SimpleNamespace(connect=False, speak=True)
+    bot = DummyBot(tmp_path, guilds=[guild])
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        denied = await client.post(
+            "/api/action",
+            json={"action": "join", "guild_id": "7101", "channel_id": "901"},
+        )
+        assert denied.status == 403
+        assert "권한" in (await denied.json())["error"]
+        assert ch_a.connect_calls == []
+
+        # 권한이 있으면 연결을 시도하고 실패를 502 로 알려 준다
+        ch_a.permissions = types.SimpleNamespace(connect=True, speak=True)
+        ch_a.connect_error = RuntimeError("connection failed")
+        failed = await client.post(
+            "/api/action",
+            json={"action": "join", "guild_id": "7101", "channel_id": "901"},
+        )
+        assert failed.status == 502
+        assert "연결하지 못했어요" in (await failed.json())["error"]
+
+    run_with_client(server, scenario)
+
+
+def test_public_loop_and_repeat_actions(tmp_path):
+    bot, guild, _vc, state = make_playing_bot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 반복 모드 순환: off → one → all → off
+        first = await client.post(
+            "/api/action", json={"action": "loop", "guild_id": str(guild.id)}
+        )
+        assert first.status == 200
+        body = await first.json()
+        assert body["repeat"] == "one"
+        assert body["repeat_label"] == "한 곡 🔂"
+        assert state.repeat == bot_module.RepeatMode.ONE
+
+        second = await client.post(
+            "/api/action", json={"action": "repeat", "guild_id": str(guild.id)}
+        )
+        assert (await second.json())["repeat"] == "all"
+        assert state.repeat == bot_module.RepeatMode.ALL
+
+        third = await client.post(
+            "/api/action", json={"action": "loop", "guild_id": str(guild.id)}
+        )
+        assert (await third.json())["repeat"] == "off"
+        assert state.repeat == bot_module.RepeatMode.OFF
+
+        # 모드를 직접 지정할 수도 있다 (별칭 repeat 포함)
+        explicit = await client.post(
+            "/api/action",
+            json={"action": "repeat", "guild_id": str(guild.id), "mode": "한곡"},
+        )
+        assert explicit.status == 200
+        assert state.repeat == bot_module.RepeatMode.ONE
+
+        bad = await client.post(
+            "/api/action",
+            json={"action": "loop", "guild_id": str(guild.id), "mode": "무한"},
+        )
+        assert bad.status == 400
+
+        # 상태에도 반영된다
+        data = await (await client.get("/api/status")).json()
+        assert data["player"]["repeat"] == "one"
+        assert data["player"]["repeat_label"] == "한 곡 🔂"
+
+    run_with_client(server, scenario)
+
+
+def test_public_volume_action(tmp_path):
+    bot, guild, vc, state = make_playing_bot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        set35 = await client.post(
+            "/api/action",
+            json={"action": "volume", "guild_id": str(guild.id), "level": 35},
+        )
+        assert set35.status == 200
+        body = await set35.json()
+        assert body["volume"] == 35
+        assert "35%" in body["message"]
+        assert state.volume == pytest.approx(0.35)
+        assert vc.source.volume == pytest.approx(0.35)
+
+        muted = await client.post(
+            "/api/action",
+            json={"action": "volume", "guild_id": str(guild.id), "level": "0"},
+        )
+        assert muted.status == 200
+        assert (await muted.json())["volume"] == 0
+        assert state.volume == 0.0
+
+        full = await client.post(
+            "/api/action",
+            json={"action": "volume", "guild_id": str(guild.id), "volume": 100},
+        )
+        assert (await full.json())["volume"] == 100
+        assert state.volume == pytest.approx(1.0)
+
+        for bad_value in (101, -1, "loud", True, None):
+            bad = await client.post(
+                "/api/action",
+                json={"action": "volume", "guild_id": str(guild.id), "level": bad_value},
+            )
+            assert bad.status == 400, bad_value
+            assert "0~100" in (await bad.json())["error"]
+
+        data = await (await client.get("/api/status")).json()
+        assert data["player"]["volume"] == 100
+
+    run_with_client(server, scenario)
+
+
+def test_public_queue_remove_and_clear_actions(tmp_path):
+    bot, guild, _vc, state = make_playing_bot(tmp_path, queue_size=4)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 0번째(대기곡 1) 빼기
+        removed = await client.post(
+            "/api/action",
+            json={"action": "queue_remove", "guild_id": str(guild.id), "index": 0},
+        )
+        assert removed.status == 200
+        body = await removed.json()
+        assert body["queue_count"] == 3
+        assert "대기곡 1" in body["message"]
+        assert [t.title for t in state.queue] == ["대기곡 2", "대기곡 3", "대기곡 4"]
+        assert len(bot.cleaned_tracks) == 1
+
+        # 범위 밖 인덱스 → 404, 잘못된 인덱스 → 400
+        out_of_range = await client.post(
+            "/api/action",
+            json={"action": "queue_remove", "guild_id": str(guild.id), "index": 99},
+        )
+        assert out_of_range.status == 404
+        bad_index = await client.post(
+            "/api/action",
+            json={"action": "queue_remove", "guild_id": str(guild.id), "index": "abc"},
+        )
+        assert bad_index.status == 400
+
+        # 대기열 비우기 (현재 곡은 유지)
+        cleared = await client.post(
+            "/api/action", json={"action": "queue_clear", "guild_id": str(guild.id)}
+        )
+        assert cleared.status == 200
+        assert (await cleared.json())["queue_count"] == 0
+        assert state.queue == bot_module.deque()
+        assert state.current is not None
+        assert len(bot.cleaned_tracks) == 4  # 아까 1곡 + 남은 3곡
+
+        data = await (await client.get("/api/status")).json()
+        assert data["player"]["queue"] == []
+        assert data["player"]["queue_count"] == 0
+
+    run_with_client(server, scenario)
+
+
+# ---------------------------------------------------------------------------
+# 검색 API
+# ---------------------------------------------------------------------------
+def test_search_api_returns_normalized_results(tmp_path):
+    bot, _guild, _vc, _state = make_playing_bot(tmp_path)
+    bot.search_results = [
+        {
+            "title": "BIGBANG(빅뱅) - Wonderful [가사/Lyrics]",
+            "uploader": "웅키",
+            "duration": 213,
+            "thumbnail": "https://i.ytimg.com/vi/a/hq.jpg",
+            "webpage_url": "https://www.youtube.com/watch?v=a",
+            "is_live": False,
+        },
+        {
+            "title": "Wonderful",
+            "uploader": "BIGBANG",
+            "duration": None,
+            "thumbnail": None,
+            "webpage_url": "https://www.youtube.com/watch?v=b",
+            "is_live": True,
+        },
+        {"title": "주소 없음"},  # webpage_url 이 없으면 건너뛴다
+    ]
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 로그인 없이 GET /api/search
+        resp = await client.get("/api/search?q=" + "Wonderful")
+        assert resp.status == 200
+        payload = await resp.json()
+        assert payload["ok"] is True
+        assert payload["query"] == "Wonderful"
+        assert payload["limit"] == web_dashboard.SEARCH_RESULT_LIMIT == 5
+        assert bot.search_calls == [("Wonderful", 5)]
+        results = payload["results"]
+        assert len(results) == 2
+        first = results[0]
+        assert first["title"] == "BIGBANG(빅뱅) - Wonderful (가사/Lyrics)"
+        assert first["uploader"] == "웅키"
+        assert first["duration_seconds"] == 213.0
+        assert first["duration_text"] == "3:33"
+        assert first["thumbnail"] == "https://i.ytimg.com/vi/a/hq.jpg"
+        assert first["webpage_url"] == "https://www.youtube.com/watch?v=a"
+        assert first["is_live"] is False
+        second = results[1]
+        assert second["duration_seconds"] is None
+        assert second["duration_text"] == "🔴 LIVE"
+        assert second["thumbnail"] is None
+        assert second["is_live"] is True
+
+        # POST /api/search (JSON) — query 별칭도 허용
+        posted = await client.post("/api/search", json={"query": "아이유"})
+        assert posted.status == 200
+        assert (await posted.json())["query"] == "아이유"
+        assert bot.search_calls[-1] == ("아이유", 5)
+
+        # 공백 검색어 → 400
+        blank = await client.get("/api/search?q=%20%20")
+        assert blank.status == 400
+        assert "검색어" in (await blank.json())["error"]
+
+        # 너무 긴 검색어 → 400
+        too_long = await client.get("/api/search?q=" + "a" * 201)
+        assert too_long.status == 400
+
+        # Content-Type 이 JSON 이 아니면 415
+        wrong_type = await client.post("/api/search", data={"query": "x"})
+        assert wrong_type.status == 415
+
+        # 잘못된 JSON → 400
+        bad_json = await client.post(
+            "/api/search", data="not json", headers={"Content-Type": "application/json"}
+        )
+        assert bad_json.status == 400
+
+    run_with_client(server, scenario)
+
+
+def test_search_api_handles_errors(tmp_path, monkeypatch):
+    bot, _guild, _vc, _state = make_playing_bot(tmp_path)
+    bot.search_error = bot_module.MusicError("검색 실패 예시")
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        resp = await client.get("/api/search?q=test")
+        assert resp.status == 502
+        body = await resp.json()
+        assert body["ok"] is False
+        assert "검색하지 못했어요" in body["error"]
+
+    run_with_client(server, scenario)
+
+    # bot.search_tracks 가 없으면 bot 모듈의 flat 검색 동기 함수로 폴백한다
+    plain = DummyBot(tmp_path)
+    plain.search_tracks = None
+    calls = []
+
+    def fake_sync(query, limit=5):
+        calls.append((query, limit))
+        return [
+            {
+                "title": "폴백 결과",
+                "uploader": "채널",
+                "duration": 61,
+                "thumbnail": None,
+                "webpage_url": "https://www.youtube.com/watch?v=fallback",
+            }
+        ]
+
+    monkeypatch.setattr(bot_module, "extract_search_results_sync", fake_sync)
+    results = asyncio.run(web_dashboard.perform_search(plain, "폴백"))
+    assert calls == [("폴백", 5)]
+    assert len(results) == 1
+    assert results[0]["title"] == "폴백 결과"
+    assert results[0]["duration_text"] == "1:01"
+
+
+# ---------------------------------------------------------------------------
+# 곡 담기(추가·재생 시작) API
+# ---------------------------------------------------------------------------
+def test_add_action_joins_channel_enqueues_and_starts_playback(tmp_path):
+    guild, ch_a, _ch_b, _vc = make_guild_with_channels(8001, connected=False)
+    bot = DummyBot(tmp_path, guilds=[guild])
+    bot.next_tracks = [make_track("새 노래", duration=200.0, uploader="아이유")]
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        resp = await client.post(
+            "/api/action",
+            json={
+                "action": "add",
+                "guild_id": "8001",
+                "url": "https://www.youtube.com/watch?v=abc123",
+                "channel_id": "901",
+            },
+        )
+        assert resp.status == 200
+        body = await resp.json()
+        assert body["ok"] is True
+        assert body["action"] == "add"
+        assert body["added"][0]["title"] == "새 노래"
+        assert "재생을 시작해요" in body["message"]
+        assert "새 노래" in body["message"]
+        # 연결 안 돼 있었으니 먼저 선택한 음성 채널로 입장한다
+        assert ch_a.connect_calls and guild.voice_client is not None
+        assert guild.voice_client.channel.id == 901
+        # extract_tracks 를 유튜브 주소와 웹 신청자로 부른다
+        assert bot.extract_calls == [
+            ("https://www.youtube.com/watch?v=abc123", web_dashboard.WEB_REQUESTER_NAME)
+        ]
+        assert bot.advance_calls == 1
+        state = bot.states[guild.id]
+        assert state.current is not None
+        assert state.current.title == "새 노래"
+
+        # 이제 플레이 중이라 다음 곡은 재생 시작 문구 대신 대기열 추가 문구
+        bot.next_tracks = [make_track("다음 노래")]
+        second = await client.post(
+            "/api/action",
+            json={
+                "action": "enqueue",
+                "guild_id": "8001",
+                "url": "https://youtu.be/xyz",
+            },
+        )
+        assert second.status == 200
+        body2 = await second.json()
+        assert "대기열에 담았어요" in body2["message"]
+        assert body2["queue_count"] == 1
+        assert ch_a.connect_calls and len(ch_a.connect_calls) == 1  # 재연결 안 함
+
+    run_with_client(server, scenario)
+
+
+def test_add_action_without_voice_channel_returns_friendly_error(tmp_path):
+    guild, _ch_a, _ch_b, _vc = make_guild_with_channels(8002, connected=False)
+    bot = DummyBot(tmp_path, guilds=[guild])
+    bot.next_tracks = [make_track("곡")]
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        resp = await client.post(
+            "/api/action",
+            json={
+                "action": "add",
+                "guild_id": "8002",
+                "url": "https://www.youtube.com/watch?v=abc",
+            },
+        )
+        assert resp.status == 400
+        error = (await resp.json())["error"]
+        assert "음성 채널을 먼저 선택" in error
+        assert bot.extract_calls == []
+        assert bot.states == {}
+
+    run_with_client(server, scenario)
+
+
+def test_add_action_validates_url_and_query(tmp_path):
+    bot, guild, _vc, state = make_playing_bot(tmp_path)
+    bot.next_tracks = [make_track("검색 담기 곡")]
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 유튜브가 아닌 주소는 거절
+        for bad_url in ("https://evil.example.com/a", "http://127.0.0.1:8080/", "ftp://x"):
+            resp = await client.post(
+                "/api/action",
+                json={"action": "add", "guild_id": str(guild.id), "url": bad_url},
+            )
+            assert resp.status == 400, bad_url
+            assert "유튜브 영상 주소" in (await resp.json())["error"]
+        assert bot.extract_calls == []
+
+        # 담을 내용이 없으면 400
+        empty = await client.post(
+            "/api/action", json={"action": "add", "guild_id": str(guild.id)}
+        )
+        assert empty.status == 400
+
+        # 검색어(query) 로도 담을 수 있다
+        by_query = await client.post(
+            "/api/action",
+            json={"action": "add", "guild_id": str(guild.id), "query": "아이유 좋은날"},
+        )
+        assert by_query.status == 200
+        assert bot.extract_calls[-1] == ("아이유 좋은날", web_dashboard.WEB_REQUESTER_NAME)
+        assert state.queue[-1].title == "검색 담기 곡"
+
+        # 음악 추출 오류는 502 로 친절히 알려 준다
+        bot.extract_error = bot_module.MusicError("유튜브 정보를 가져오지 못했어요")
+        failed = await client.post(
+            "/api/action",
+            json={"action": "add", "guild_id": str(guild.id), "query": "무언가"},
+        )
+        assert failed.status == 502
+        assert "곡을 담지 못했어요" in (await failed.json())["error"]
+
+        # 곡이 없으면 404
+        bot.extract_error = None
+        bot.next_tracks = []
+        nothing = await client.post(
+            "/api/action",
+            json={"action": "add", "guild_id": str(guild.id), "query": "없는 곡"},
+        )
+        assert nothing.status == 404
+
+    run_with_client(server, scenario)
+
+
+def test_add_action_joins_given_channel_even_when_connected_elsewhere(tmp_path):
+    guild, _ch_a, ch_b, vc = make_guild_with_channels(8003, connected=True)
+    bot = DummyBot(tmp_path, guilds=[guild])
+    bot.next_tracks = [make_track("새 채널 곡")]
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        resp = await client.post(
+            "/api/action",
+            json={
+                "action": "add",
+                "guild_id": "8003",
+                "url": "https://www.youtube.com/watch?v=move",
+                "channel_id": "902",
+            },
+        )
+        assert resp.status == 200
+        assert ("move_to", "게임방") in vc.calls
+        assert guild.voice_client.channel.id == 902
+        assert ch_b.id == 902
+        assert bot.extract_calls[0][0].endswith("v=move")
+
+    run_with_client(server, scenario)
+
+
+# ---------------------------------------------------------------------------
+# 관리자 전용 액션 · 입력 검증
+# ---------------------------------------------------------------------------
 def test_maintenance_actions_require_admin_login(tmp_path, monkeypatch):
     monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
     monkeypatch.setattr(web_dashboard, "RESTART_DELAY_SECONDS", 0)
@@ -1144,7 +1982,7 @@ def test_dashboard_server_start_serves_and_stops(tmp_path):
                 assert "Bot UI" in await resp.text()
             async with session.get(base + "/") as resp:
                 assert resp.status == 200
-                assert "관리자 로그인" in await resp.text()
+                assert "관리자 비밀번호를 입력하세요" in await resp.text()
             async with session.get(base + "/api/status") as resp:
                 assert resp.status == 200
                 body = await resp.json()
@@ -1257,7 +2095,7 @@ def test_bot_close_calls_stop_web_dashboard(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Cloudflare 터널 스크립트 · 문서
+# Cloudflare 터널 스크립트 · 문서 · 정적 UI 구조
 # ---------------------------------------------------------------------------
 def test_tunnel_script_is_executable_and_documents_cloudflared():
     script = PROJECT_ROOT / "start_dashboard_tunnel.sh"
@@ -1319,6 +2157,7 @@ def test_tunnel_script_passes_dashboard_port_from_env_file(tmp_path):
 def test_dashboard_documents_env_gitignore_and_readme():
     gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert ".dashboard_secret" in gitignore
+    assert ".env" in gitignore.splitlines()
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     for name in (
@@ -1326,27 +2165,36 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_HOST",
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
-        "Bot UI 11.1",
+        "DASHBOARD_PASSWORD=",
+        "Bot UI 11.2",
     ):
-        assert name in env_example
+        assert name in env_example, name
+    # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
+    dash_line = [line for line in env_example.splitlines() if line.startswith("# DASHBOARD_PASSWORD=")]
+    assert dash_line and dash_line[0].startswith("# DASHBOARD_PASSWORD=")
+    value_part = dash_line[0].split("# DASHBOARD_PASSWORD=", 1)[1].split("#", 1)[0].strip()
+    assert value_part == ""
 
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     for phrase in (
         "start_dashboard_tunnel.sh",
+        "DASHBOARD_PASSWORD",
         "WEB_DASHBOARD_PASSWORD",
         "WEB_DASHBOARD_ENABLED",
         "WEB_DASHBOARD_HOST",
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 11.1",
+        "Bot UI 11.2",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
+        "가동일수",
+        "가동시간",
         "authenticated: false",
         "401 Unauthorized",
     ):
-        assert phrase in readme
+        assert phrase in readme, phrase
 
     zip_path = PROJECT_ROOT.parent / "discord-music-bot-termux.zip"
     if zip_path.exists():
@@ -1355,3 +2203,75 @@ def test_dashboard_documents_env_gitignore_and_readme():
         names = set(zipfile.ZipFile(zip_path).namelist())
         assert "discord-music-bot-termux/web_dashboard.py" in names
         assert "discord-music-bot-termux/start_dashboard_tunnel.sh" in names
+
+
+def test_rendered_pages_have_responsive_mobile_ui_and_3tab_structure():
+    pub = web_dashboard.render_dashboard_html("Bot UI 11.2", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 11.2", authenticated=True)
+
+    for page in (pub, adm):
+        # 3탭 구조와 반응형 브레이크포인트
+        for label in (
+            "뮤직 대시보드",
+            "상태",
+            "관리 페이지",
+            "가동일수",
+            "가동시간",
+            "핑",
+            "data-panel=\"music\"",
+            "data-panel=\"status\"",
+            "data-panel=\"admin\"",
+            "@media (max-width: 1024px)",
+            "@media (max-width: 640px)",
+            "mobile-header",
+            "mobile-tabbar",
+            "mini-player",
+            "now-sheet",
+            "sheet-volume-slider",
+            "sheet-progress-fill",
+            "guild-select-m",
+            "env(safe-area-inset-bottom",
+            "overflow-x: hidden",
+        ):
+            assert label in page, label
+
+    # 공개 페이지: 상태 탭은 공개, 관리 탭만 비밀번호 게이트
+    assert "관리자 비밀번호를 입력하세요" in pub
+    assert 'class="gate-form"' in pub
+    assert "가동일수" in pub and "shutdown-text" not in pub
+    # 관리자 페이지: 게이트 없이 관리 카드가 열려 있다
+    assert "관리자 비밀번호를 입력하세요" not in adm
+    assert 'class="gate-form"' not in adm
+    assert "battery-card" in adm and "allowed-users" in adm
+    assert "restart-btn" in adm and "update-btn" in adm
+
+
+def test_search_normalize_and_media_url_helpers():
+    assert web_dashboard.is_allowed_media_url("https://www.youtube.com/watch?v=1")
+    assert web_dashboard.is_allowed_media_url("https://youtu.be/abc")
+    assert web_dashboard.is_allowed_media_url("https://music.youtube.com/watch?v=1")
+    assert web_dashboard.is_allowed_media_url("www.youtube.com/watch?v=1")
+    assert not web_dashboard.is_allowed_media_url("https://youtube.com.evil.example/x")
+    assert not web_dashboard.is_allowed_media_url("https://evil.example.com/youtube.com")
+    assert not web_dashboard.is_allowed_media_url("javascript:alert(1)")
+    assert not web_dashboard.is_allowed_media_url("file:///etc/passwd")
+    assert not web_dashboard.is_allowed_media_url("")
+
+    track = make_track("제목", duration=None, uploader="채널", thumbnail="https://i.ytimg.com/x.jpg")
+    normalized = web_dashboard.normalize_search_item(track)
+    assert normalized["title"] == "제목"
+    assert normalized["uploader"] == "채널"
+    assert normalized["duration_text"] == "알 수 없음"
+    assert normalized["webpage_url"] == "https://www.youtube.com/watch?v=demo"
+    assert web_dashboard.normalize_search_item({"title": "url 없음"}) is None
+    # http/https 가 아닌 썸네일 주소는 버린다
+    normalized_bad_thumb = web_dashboard.normalize_search_item(
+        {
+            "title": "t",
+            "duration": 10,
+            "thumbnail": "javascript:alert(1)",
+            "webpage_url": "https://youtu.be/x",
+        }
+    )
+    assert normalized_bad_thumb["thumbnail"] is None
+    assert normalized_bad_thumb["duration_text"] == "0:10"

@@ -1,10 +1,14 @@
 """🌐 Bot UI 실시간 웹 대시보드 (aiohttp.web 내장 · 추가 pip 패키지 없음).
 
 `discord.py` 가 이미 의존하는 `aiohttp` 만으로 동작하는 작은 웹 서버예요.
-- 공개 대시보드 (`GET /`) — 로그인 없이 핑·업타임·재생곡·대기열과 스킵·일시정지/재개·나가기
+- 공개 뮤직 대시보드 (`GET /`) — 로그인 없이 검색·담기·재생 제어·대기열·볼륨·서버/음성 채널 선택
 - 관리자 로그인 (`GET /login`, `POST /login`, `POST /logout`) + HMAC 서명 세션 쿠키(7일)
-- 실시간 상태 API (`GET /api/status`) — 공개 필드는 누구나, 배터리·RAM·저장공간·이전 꺼짐·허용 사용자는 관리자만
-- 제어 API (`POST /api/action`) — 스킵 · 일시정지/재개 · 나가기(공개) · 재시작 · 업데이트(관리자 전용, 미인증 시 401)
+- 실시간 상태 API (`GET /api/status?guild_id=...`) — 공개 필드(서버·음성 채널·재생 상태)는 누구나,
+  핑·업타임·배터리·RAM·저장공간·이전 꺼짐·허용 사용자는 관리자만
+- 검색 API (`GET /api/search`, `POST /api/search`) — yt-dlp flat 검색 (최대 5곡)
+- 제어 API (`POST /api/action`) — 스킵 · 일시정지/재개 · 나가기 · 채널 입장 · 곡 담기 · 반복 · 볼륨 ·
+  대기열 빼기/비우기(공개) · 재시작 · 업데이트(관리자 전용, 미인증 시 401)
+- 상태·관리 페이지 탭은 관리자 비밀번호 로그인 전용 (미인증이면 로그인 게이트 표시)
 - 모바일·PC 반응형 단일 HTML 페이지 (`GET /`) — 외부 CDN 없음
 
 봇 본체(`bot.py`)는 `setup_hook()` 에서 `DashboardServer.start()` 를 부르고
@@ -14,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import hashlib
 import hmac
 import html
@@ -23,6 +28,7 @@ import math
 import os
 import secrets as secrets_module
 import time
+import urllib.parse
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from aiohttp import web
@@ -46,6 +52,13 @@ RANDOM_PASSWORD_BYTES = 12                      # token_urlsafe(12) → 16글자
 
 AUTO_REFRESH_SECONDS = 5
 QUEUE_PREVIEW_LIMIT = 5
+QUEUE_JSON_LIMIT = 100
+SEARCH_RESULT_LIMIT = 5
+SEARCH_TIMEOUT_SECONDS = 20.0
+ADD_TIMEOUT_SECONDS = 45.0
+MAX_SEARCH_QUERY_LENGTH = 200
+WEB_REQUESTER_NAME = "웹 대시보드"
+ALLOWED_MEDIA_HOSTS = ("youtube.com", "youtu.be")
 
 # 로그인 실패 시 무차별 대입을 늦추는 짧은 지연(초). 테스트에서는 0으로 바꿔요.
 LOGIN_FAILURE_DELAY_SECONDS = 0.25
@@ -56,8 +69,34 @@ UPDATE_DELAY_SECONDS = 0.2
 MAX_REQUEST_BODY_BYTES = 64 * 1024
 MAX_TEXT_LENGTH = 120
 
-ALLOWED_ACTIONS = ("skip", "toggle_pause", "leave", "restart", "update")
-GUILD_ACTIONS = ("skip", "toggle_pause", "leave")
+ALLOWED_ACTIONS = (
+    "skip",
+    "toggle_pause",
+    "leave",
+    "restart",
+    "update",
+    "join",
+    "add",
+    "enqueue",
+    "loop",
+    "repeat",
+    "volume",
+    "queue_remove",
+    "queue_clear",
+)
+GUILD_ACTIONS = (
+    "skip",
+    "toggle_pause",
+    "leave",
+    "join",
+    "add",
+    "enqueue",
+    "loop",
+    "repeat",
+    "volume",
+    "queue_remove",
+    "queue_clear",
+)
 EVENT_LOOP_ACTIONS = ("restart", "update")
 
 SECURITY_HEADERS = {
@@ -67,7 +106,7 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": (
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-        "connect-src 'self'; img-src 'self' data:; form-action 'self'; "
+        "connect-src 'self'; img-src 'self' data: https:; form-action 'self'; "
         "base-uri 'none'; frame-ancestors 'none'"
     ),
 }
@@ -131,13 +170,15 @@ def load_or_create_dashboard_secret(
 ) -> Tuple[str, bool, bool]:
     """대시보드 비밀번호를 정한다 — (비밀번호, 새로 만듦, 환경변수 값 사용) 반환.
 
-    우선순위: `WEB_DASHBOARD_PASSWORD` 환경변수 → `.dashboard_secret` 파일 →
-    새 랜덤 비밀번호를 만들어 `.dashboard_secret` 에 저장(권한 600).
+    우선순위: `DASHBOARD_PASSWORD` → `WEB_DASHBOARD_PASSWORD` 환경변수 →
+    `.dashboard_secret` 파일(앞뒤 공백 제거) → 새 랜덤 비밀번호를 만들어
+    `.dashboard_secret` 에 저장(권한 600).
     """
     env = os.environ if environ is None else environ
-    env_password = (env.get("WEB_DASHBOARD_PASSWORD") or "").strip()
-    if env_password:
-        return env_password, False, True
+    for key in ("DASHBOARD_PASSWORD", "WEB_DASHBOARD_PASSWORD"):
+        env_password = (env.get(key) or "").strip()
+        if env_password:
+            return env_password, False, True
 
     target = path or resolve_dashboard_secret_path()
     saved = ""
@@ -266,6 +307,61 @@ def _coerce_latency_ms(latency: Any) -> Optional[int]:
     if not math.isfinite(millis) or millis < 0:
         return None
     return int(round(millis))
+
+
+def _safe_http_url(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    if url.startswith("https://") or url.startswith("http://"):
+        return url
+    return None
+
+
+def _requester_name(track: Any) -> str:
+    requester = getattr(track, "requester", None)
+    if requester is None:
+        return ""
+    for attr in ("display_name", "name"):
+        value = getattr(requester, attr, None)
+        if value:
+            return _short_text(value, 40)
+    return ""
+
+
+def serialize_track(track: Any) -> Dict[str, Any]:
+    """대시보드에 내려 줄 곡 정보 (제목·채널·길이·썸네일·신청자)."""
+    bot_mod = _bot_module()
+    title = _safe_title(getattr(track, "title", None) or "이름 없는 곡")
+    uploader = _short_text(getattr(track, "uploader", None) or "", 80) or None
+    duration_raw = getattr(track, "duration", None)
+    duration_seconds: Optional[float] = None
+    if duration_raw is not None and not isinstance(duration_raw, bool):
+        try:
+            candidate = float(duration_raw)
+            if math.isfinite(candidate) and candidate >= 0:
+                duration_seconds = candidate
+        except (TypeError, ValueError):
+            duration_seconds = None
+    is_live = bool(getattr(track, "is_live", False))
+    if is_live:
+        duration_text = "🔴 LIVE"
+    elif duration_seconds is not None:
+        try:
+            duration_text = bot_mod.format_duration(duration_seconds)
+        except Exception:
+            duration_text = "알 수 없음"
+    else:
+        duration_text = "알 수 없음"
+    return {
+        "title": title,
+        "uploader": uploader,
+        "duration_seconds": duration_seconds,
+        "duration_text": duration_text,
+        "thumbnail": _safe_http_url(getattr(track, "thumbnail", None)),
+        "requester": _requester_name(track) or None,
+        "is_live": is_live,
+    }
 
 
 def build_ram_payload(memory: Optional[Tuple[int, int]]) -> Dict[str, Any]:
@@ -410,6 +506,7 @@ def collect_players(bot: Any) -> List[Dict[str, Any]]:
             _safe_title(getattr(track, "title", None) or "이름 없는 곡")
             for track in queue[:QUEUE_PREVIEW_LIMIT]
         ]
+        channel_id = getattr(channel, "id", None)
         players.append(
             {
                 # 디스코드 눈송이 ID 는 JS 숫자 정확도(2^53)를 넘으므로 문자열로 보낸다
@@ -417,6 +514,7 @@ def collect_players(bot: Any) -> List[Dict[str, Any]]:
                 "guild_name": _short_text(
                     getattr(guild, "name", None) or "알 수 없는 서버"
                 ),
+                "channel_id": str(channel_id) if channel_id is not None else None,
                 "channel_name": _short_text(
                     getattr(channel, "name", None) or "음성 채널"
                 ),
@@ -428,6 +526,196 @@ def collect_players(bot: Any) -> List[Dict[str, Any]]:
             }
         )
     return players
+
+
+def collect_guilds(bot: Any) -> List[Dict[str, Any]]:
+    """봇이 들어가 있는 서버 목록 (id·이름만 — 공개해도 안전한 정보)."""
+    guilds: List[Dict[str, Any]] = []
+    for guild in list(getattr(bot, "guilds", None) or []):
+        guild_id = getattr(guild, "id", None)
+        if guild_id is None:
+            continue
+        guilds.append(
+            {
+                "id": str(guild_id),
+                "name": _short_text(getattr(guild, "name", None) or "알 수 없는 서버"),
+            }
+        )
+    return guilds
+
+
+def collect_voice_channels(guild: Any) -> List[Dict[str, Any]]:
+    """선택한 서버의 음성 채널 목록 (id·이름, 순서대로)."""
+    if guild is None:
+        return []
+    channels = list(getattr(guild, "voice_channels", None) or [])
+
+    def _sort_key(channel: Any):
+        position = getattr(channel, "position", 0)
+        try:
+            position = int(position)
+        except (TypeError, ValueError):
+            position = 0
+        return (position, _short_text(getattr(channel, "name", None) or ""))
+
+    result: List[Dict[str, Any]] = []
+    for channel in sorted(channels, key=_sort_key):
+        channel_id = getattr(channel, "id", None)
+        if channel_id is None:
+            continue
+        result.append(
+            {
+                "id": str(channel_id),
+                "name": _short_text(getattr(channel, "name", None) or "음성 채널"),
+            }
+        )
+    return result
+
+
+def collect_bot_profile(bot: Any) -> Dict[str, Any]:
+    """사이드바 아바타용 봇 프로필 (이름·아바타 URL)."""
+    name = "Bot UI"
+    avatar_url: Optional[str] = None
+    user = getattr(bot, "user", None)
+    if user is not None:
+        for attr in ("display_name", "name"):
+            value = getattr(user, attr, None)
+            if value:
+                name = _short_text(value, 40)
+                break
+        for attr in ("display_avatar", "avatar"):
+            obj = getattr(user, attr, None)
+            url = getattr(obj, "url", None)
+            if url:
+                avatar_url = _safe_http_url(str(url))
+                if avatar_url:
+                    break
+    return {"name": name, "avatar_url": avatar_url}
+
+
+def _find_guild_object(bot: Any, guild_id: Optional[int]):
+    if guild_id is None:
+        return None
+    get_guild = getattr(bot, "get_guild", None)
+    if callable(get_guild):
+        try:
+            guild = get_guild(guild_id)
+        except Exception:
+            guild = None
+        if guild is not None:
+            return guild
+    for candidate in list(getattr(bot, "guilds", None) or []):
+        if getattr(candidate, "id", None) == guild_id:
+            return candidate
+    return None
+
+
+def resolve_selected_guild(bot: Any, guild_id: Optional[int]) -> Tuple[Optional[int], Any]:
+    """`guild_id` 가 봇 서버 중 하나면 그대로, 아니면 첫 번째 서버를 고른다."""
+    guilds = list(getattr(bot, "guilds", None) or [])
+    if guild_id is not None:
+        guild = _find_guild_object(bot, guild_id)
+        if guild is not None:
+            return guild_id, guild
+    if guilds:
+        first = guilds[0]
+        first_id = getattr(first, "id", None)
+        return first_id, first
+    return None, None
+
+
+def build_player_state(bot: Any, guild_id: Optional[int], guild: Any) -> Dict[str, Any]:
+    """선택한 서버의 재생 상태 (공개해도 안전한 음악 정보만)."""
+    bot_mod = _bot_module()
+    payload: Dict[str, Any] = {
+        "guild_id": str(guild_id) if guild_id is not None else None,
+        "guild_name": _short_text(getattr(guild, "name", None) or "") if guild is not None else None,
+        "connected": False,
+        "channel_id": None,
+        "channel_name": None,
+        "is_playing": False,
+        "is_paused": False,
+        "current": None,
+        "queue": [],
+        "queue_count": 0,
+        "repeat": "off",
+        "repeat_label": "꺼짐",
+        "volume": 100,
+        "position_seconds": None,
+        "duration_seconds": None,
+        "progress_percent": 0,
+    }
+    if guild is None or guild_id is None:
+        return payload
+
+    vc = getattr(guild, "voice_client", None)
+    states = getattr(bot, "states", None) or {}
+    try:
+        state = states.get(guild_id)
+    except Exception:
+        state = None
+
+    connected = vc is not None and _call_bool(vc, "is_connected")
+    channel = getattr(vc, "channel", None) if vc is not None else None
+    channel_id = getattr(channel, "id", None)
+    payload["connected"] = connected
+    payload["channel_id"] = str(channel_id) if channel_id is not None else None
+    payload["channel_name"] = (
+        _short_text(getattr(channel, "name", None) or "음성 채널") if channel is not None else None
+    )
+    payload["is_playing"] = connected and _call_bool(vc, "is_playing")
+    payload["is_paused"] = connected and _call_bool(vc, "is_paused")
+
+    if state is not None:
+        repeat = getattr(state, "repeat", None)
+        if repeat is not None:
+            payload["repeat"] = str(getattr(repeat, "value", repeat) or "off")
+            label = getattr(repeat, "label", None)
+            payload["repeat_label"] = _short_text(label) if label else payload["repeat"]
+        try:
+            payload["volume"] = int(
+                bot_mod.volume_percent(float(getattr(state, "volume", 1.0)))
+            )
+        except Exception:
+            payload["volume"] = 100
+
+        current = getattr(state, "current", None)
+        if current is not None:
+            track = serialize_track(current)
+            payload["current"] = track
+            duration = track.get("duration_seconds")
+            payload["duration_seconds"] = duration
+            started_at = getattr(state, "current_started_at", None)
+            position: Optional[float] = None
+            if started_at is not None and payload["is_playing"] or (
+                started_at is not None and payload["is_paused"]
+            ):
+                try:
+                    elapsed = max(0.0, time.monotonic() - float(started_at))
+                    position = elapsed
+                except (TypeError, ValueError):
+                    position = None
+            elif started_at is not None:
+                try:
+                    position = max(0.0, time.monotonic() - float(started_at))
+                except (TypeError, ValueError):
+                    position = None
+            if position is not None and duration is not None and duration > 0:
+                position = min(position, duration)
+            payload["position_seconds"] = round(position, 2) if position is not None else None
+            if position is not None and duration and duration > 0:
+                payload["progress_percent"] = int(
+                    max(0, min(100, round(position / duration * 100)))
+                )
+
+        try:
+            queue = list(getattr(state, "queue", None) or [])
+        except TypeError:
+            queue = []
+        payload["queue_count"] = len(queue)
+        payload["queue"] = [serialize_track(track) for track in queue[:QUEUE_JSON_LIMIT]]
+
+    return payload
 
 
 def collect_allowed_users(bot: Any) -> List[str]:
@@ -481,56 +769,99 @@ def build_last_shutdown_text(bot: Any) -> str:
 
 
 # 로그인한 관리자에게만 내려 주는 필드 (비인증 공개 응답에는 절대 넣지 않는다)
-ADMIN_STATUS_FIELDS = ("battery", "ram", "disk", "last_shutdown_text", "allowed_users")
+ADMIN_STATUS_FIELDS = (
+    "battery",
+    "ram",
+    "disk",
+    "last_shutdown_text",
+    "allowed_users",
+)
 
 
-def build_public_status_payload(bot: Any) -> Dict[str, Any]:
-    """대시보드 `GET /api/status` 의 공개 부분 — 로그인 없이 누구나 보는 값."""
-    bot_mod = _bot_module()
+def compute_uptime_seconds(bot: Any) -> float:
+    """`started_at`(time.monotonic) 에서 지금까지 지난 초."""
     started_at = getattr(bot, "started_at", None)
     try:
-        uptime_seconds = max(0.0, time.monotonic() - float(started_at))
+        return max(0.0, time.monotonic() - float(started_at))
     except (TypeError, ValueError):
-        uptime_seconds = 0.0
+        return 0.0
 
+
+def format_started_at_text(bot_mod: Any, start_epoch: float) -> str:
+    """봇 시작 시각을 KST `YYYY-MM-DD HH:MM` 로 표시한다."""
+    tz = getattr(bot_mod, "KST", None)
+    try:
+        if tz is not None:
+            moment = datetime.datetime.fromtimestamp(float(start_epoch), tz=tz)
+        else:
+            moment = datetime.datetime.fromtimestamp(float(start_epoch))
+    except (OverflowError, OSError, TypeError, ValueError):
+        return ""
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
+def build_public_status_payload(
+    bot: Any, guild_id: Optional[int] = None
+) -> Dict[str, Any]:
+    """대시보드 `GET /api/status` 의 공개 부분 — 로그인 없이 누구나 보는 값.
+
+    뮤직 대시보드(서버·음성 채널 선택, 재생곡·대기열, 반복·볼륨)와 공개 `상태` 탭
+    (가동일수·가동시간·핑·음성 연결 요약)에 필요한 것만 담는다.
+    배터리·RAM·저장공간·이전 꺼짐·허용 사용자는 넣지 않는다.
+    """
+    bot_mod = _bot_module()
+    guilds = collect_guilds(bot)
+    selected_guild_id, selected_guild = resolve_selected_guild(bot, guild_id)
+    if selected_guild is not None:
+        selected_guild_id = getattr(selected_guild, "id", selected_guild_id)
+    player = build_player_state(bot, selected_guild_id, selected_guild)
+    players = collect_players(bot)
+
+    uptime_seconds = compute_uptime_seconds(bot)
+    now = time.time()
+    start_epoch = now - uptime_seconds
     latency = getattr(bot, "latency", None)
     ping_ms = _coerce_latency_ms(latency)
 
-    players = collect_players(bot)
-    connected_voice_count = len(players)
-    playing_count = sum(
-        1 for p in players if p.get("is_playing") or p.get("is_paused")
-    )
-    try:
-        guild_count = len(list(getattr(bot, "guilds", None) or []))
-    except TypeError:
-        guild_count = 0
-
-    now = time.time()
     return {
         "version": bot_mod.format_bot_ui_version(),
+        "bot": collect_bot_profile(bot),
+        "guilds": guilds,
+        "selected_guild_id": (
+            str(selected_guild_id) if selected_guild_id is not None else None
+        ),
+        "voice_channels": collect_voice_channels(selected_guild),
+        "player": player,
+        "players": players,
         "ping_ms": ping_ms,
         "ping_text": bot_mod.format_ping(latency),
-        "uptime_text": bot_mod.format_uptime(uptime_seconds),
+        "started_at": int(start_epoch),
+        "started_at_text": format_started_at_text(bot_mod, start_epoch),
         "uptime_seconds": int(uptime_seconds),
-        "guild_count": guild_count,
-        "connected_voice_count": connected_voice_count,
-        "playing_count": playing_count,
-        "players": players,
+        "uptime_days": int(uptime_seconds // 86400),
+        "uptime_text": bot_mod.format_uptime(uptime_seconds),
+        "guild_count": len(guilds),
+        "connected_voice_count": len(players),
+        "playing_count": sum(
+            1 for p in players if p.get("is_playing") or p.get("is_paused")
+        ),
         "server_time": int(now),
         "server_time_text": bot_mod.format_kst_timestamp(now),
         "auto_refresh_seconds": AUTO_REFRESH_SECONDS,
     }
 
 
-def build_status_payload(bot: Any, *, authenticated: bool = True) -> Dict[str, Any]:
+def build_status_payload(
+    bot: Any, *, authenticated: bool = True, guild_id: Optional[int] = None
+) -> Dict[str, Any]:
     """대시보드 `GET /api/status` 응답 (비밀값은 절대 넣지 않는다).
 
-    `authenticated=False` 면 공개 필드만 담고, 배터리·RAM·저장공간·이전 꺼짐·
-    허용 사용자 같은 관리자 필드는 넣지 않으며 하드웨어 판독도 하지 않는다.
+    `authenticated=False` 면 공개 필드(뮤직 대시보드 + 가동일수·가동시간·핑)만 담고,
+    배터리·RAM·저장공간·이전 꺼짐·허용 사용자 같은 관리 페이지 전용 필드는 넣지 않으며
+    하드웨어 판독도 하지 않는다.
     """
     bot_mod = _bot_module()
-    payload = build_public_status_payload(bot)
+    payload = build_public_status_payload(bot, guild_id=guild_id)
     payload["authenticated"] = bool(authenticated)
     if not authenticated:
         return payload
@@ -562,6 +893,18 @@ class ActionError(Exception):
         self.status = status
 
 
+class WebRequester:
+    """웹 대시보드에서 담은 곡의 신청자 표시용 객체."""
+
+    id = 0
+    name = WEB_REQUESTER_NAME
+    display_name = WEB_REQUESTER_NAME
+    bot = False
+
+    def __str__(self) -> str:
+        return WEB_REQUESTER_NAME
+
+
 def coerce_guild_id(value: Any) -> Optional[int]:
     """guild_id 를 양의 정수로 바꾼다 (숫자 또는 숫자 문자열, bool 거부)."""
     if isinstance(value, bool) or value is None:
@@ -574,6 +917,59 @@ def coerce_guild_id(value: Any) -> Optional[int]:
             guild_id = int(text)
             return guild_id if guild_id > 0 else None
     return None
+
+
+def coerce_channel_id(value: Any) -> Optional[int]:
+    """음성 채널 ID 를 양의 정수로 바꾼다."""
+    return coerce_guild_id(value)
+
+
+def coerce_index(value: Any) -> Optional[int]:
+    """0 이상의 정수 인덱스로 바꾼다 (bool 거부)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return int(text)
+    return None
+
+
+def coerce_volume(value: Any) -> Optional[int]:
+    """볼륨(%)을 0~100 정수로 바꾼다. 범위 밖·숫자가 아니면 None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    rounded = int(round(number))
+    if rounded < 0 or rounded > 100:
+        return None
+    return rounded
+
+
+def is_allowed_media_url(url: str) -> bool:
+    """담기를 허용할 유튜브 영상 주소인지 확인한다."""
+    if not isinstance(url, str):
+        return False
+    text = url.strip()
+    if text.startswith("www."):
+        text = "https://" + text
+    try:
+        parsed = urllib.parse.urlparse(text)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    return any(host == allowed or host.endswith("." + allowed) for allowed in ALLOWED_MEDIA_HOSTS)
 
 
 def _find_player(bot: Any, guild_id: int):
@@ -598,6 +994,54 @@ def _find_player(bot: Any, guild_id: int):
     except Exception:
         state = None
     return guild, vc, state
+
+
+def _ensure_state(bot: Any, guild_id: int, state: Any):
+    """GuildState 가 없으면 만들거나 봇의 get_state 로 가져온다."""
+    if state is not None:
+        return state
+    getter = getattr(bot, "get_state", None)
+    if callable(getter):
+        try:
+            state = getter(guild_id)
+            if state is not None:
+                return state
+        except Exception:
+            pass
+    states = getattr(bot, "states", None)
+    if states is not None:
+        try:
+            state = _bot_module().GuildState(guild_id)
+            states[guild_id] = state
+            return state
+        except Exception:
+            pass
+    raise ActionError("재생 상태를 찾지 못했어요.", 500)
+
+
+def _cleanup_track(bot: Any, track: Any) -> None:
+    cleanup_many = getattr(bot, "_cleanup_tracks", None)
+    if callable(cleanup_many):
+        try:
+            cleanup_many([track])
+            return
+        except Exception:
+            logger.debug("트랙 정리 중 오류(무시)", exc_info=True)
+    cleanup_one = getattr(bot, "_cleanup_track", None)
+    if callable(cleanup_one):
+        try:
+            cleanup_one(track)
+        except Exception:
+            logger.debug("트랙 정리 중 오류(무시)", exc_info=True)
+
+
+async def _refresh_player_message(bot: Any, state: Any) -> None:
+    refresh = getattr(bot, "refresh_player_message", None)
+    if callable(refresh):
+        try:
+            await refresh(state)
+        except Exception:
+            logger.debug("플레이어 메시지 갱신 중 오류(무시)", exc_info=True)
 
 
 def _cleanup_current_source(bot: Any, state: Any) -> None:
@@ -717,6 +1161,387 @@ async def perform_leave(bot: Any, guild_id: int) -> Dict[str, Any]:
         except Exception:
             logger.debug("플레이어 메시지 예약 취소 중 오류(무시)", exc_info=True)
     return {"ok": True, "action": "leave", "message": "👋 음성 채널에서 나왔어요."}
+
+
+async def perform_join(bot: Any, guild_id: int, channel_id: Optional[int]) -> Dict[str, Any]:
+    """봇을 지정한 음성 채널로 입장·이동시킨다 (웹 대시보드 `채널 입장`)."""
+    guild, vc, _state = _find_player(bot, guild_id)
+    if channel_id is None:
+        raise ActionError("음성 채널을 먼저 선택해 주세요.", 400)
+    channel = None
+    for candidate in list(getattr(guild, "voice_channels", None) or []):
+        if getattr(candidate, "id", None) == channel_id:
+            channel = candidate
+            break
+    if channel is None:
+        raise ActionError("그 음성 채널을 찾지 못했어요.", 404)
+    channel_name = _short_text(getattr(channel, "name", None) or "음성 채널", 50)
+
+    if vc is not None and _call_bool(vc, "is_connected"):
+        current_channel = getattr(vc, "channel", None)
+        if current_channel is not None and getattr(current_channel, "id", None) == channel_id:
+            return {
+                "ok": True,
+                "action": "join",
+                "channel_id": str(channel_id),
+                "channel_name": channel_name,
+                "message": f"🔊 이미 {channel_name} 채널에 있어요.",
+            }
+        move_to = getattr(vc, "move_to", None)
+        if callable(move_to):
+            try:
+                await move_to(channel)
+            except asyncio.TimeoutError:
+                raise ActionError("음성 채널 이동 시간이 초과됐어요. 다시 시도해 주세요.", 504)
+            except Exception as exc:
+                raise ActionError(f"음성 채널로 이동하지 못했어요: {_short_text(exc, 120)}", 502)
+            return {
+                "ok": True,
+                "action": "join",
+                "channel_id": str(channel_id),
+                "channel_name": channel_name,
+                "message": f"🔊 {channel_name} 채널로 이동했어요.",
+            }
+        raise ActionError("음성 채널로 이동하지 못했어요.", 500)
+
+    me = getattr(guild, "me", None)
+    permissions_for = getattr(channel, "permissions_for", None)
+    if me is not None and callable(permissions_for):
+        try:
+            perms = permissions_for(me)
+            if not (getattr(perms, "connect", False) and getattr(perms, "speak", False)):
+                raise ActionError(
+                    "봇이 이 음성 채널에 연결하고 말하기 할 권한이 없어요. 채널 권한을 확인해 주세요.",
+                    403,
+                )
+        except ActionError:
+            raise
+        except Exception:
+            pass
+
+    connect = getattr(channel, "connect", None)
+    if not callable(connect):
+        raise ActionError("이 음성 채널에 연결할 수 없어요.", 500)
+    try:
+        await connect(timeout=25.0, reconnect=True, self_deaf=True)
+    except asyncio.TimeoutError:
+        raise ActionError("음성 채널 연결 시간이 초과됐어요. 다시 시도해 주세요.", 504)
+    except Exception as exc:
+        if "OpusNotLoaded" in type(exc).__name__:
+            raise ActionError(
+                "libopus를 불러오지 못했어요. Termux에서 `pkg install ffmpeg` 후 다시 시도해 주세요.",
+                500,
+            )
+        raise ActionError(f"음성 채널에 연결하지 못했어요: {_short_text(exc, 120)}", 502)
+    return {
+        "ok": True,
+        "action": "join",
+        "channel_id": str(channel_id),
+        "channel_name": channel_name,
+        "message": f"🔊 {channel_name} 채널에 입장했어요.",
+    }
+
+
+async def perform_add(
+    bot: Any,
+    guild_id: int,
+    *,
+    url: Optional[str] = None,
+    query: Optional[str] = None,
+    channel_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """검색 결과·URL·검색어를 대기열에 담고, 유휴 상태면 재생을 시작한다."""
+    guild, vc, state = _find_player(bot, guild_id)
+
+    target: Optional[str] = None
+    if isinstance(url, str) and url.strip():
+        url_text = url.strip()
+        if not is_allowed_media_url(url_text):
+            raise ActionError("유튜브 영상 주소만 담을 수 있어요.", 400)
+        target = url_text
+    elif isinstance(query, str) and query.strip():
+        query_text = query.strip()[:MAX_SEARCH_QUERY_LENGTH]
+        looks_like_url = query_text.startswith(("http://", "https://", "www."))
+        if looks_like_url and not is_allowed_media_url(query_text):
+            raise ActionError("유튜브 영상 주소만 담을 수 있어요.", 400)
+        target = query_text
+    else:
+        raise ActionError("담을 곡을 골라 주세요.", 400)
+
+    connected = vc is not None and _call_bool(vc, "is_connected")
+    if not connected:
+        if channel_id is None:
+            raise ActionError(
+                "음성 채널을 먼저 선택하고 채널 입장을 눌러 주세요.", 400
+            )
+        await perform_join(bot, guild_id, channel_id)
+        guild, vc, state = _find_player(bot, guild_id)
+    elif channel_id is not None:
+        current_channel = getattr(vc, "channel", None)
+        if current_channel is None or getattr(current_channel, "id", None) != channel_id:
+            await perform_join(bot, guild_id, channel_id)
+            guild, vc, state = _find_player(bot, guild_id)
+    state = _ensure_state(bot, guild_id, state)
+
+    extract = getattr(bot, "extract_tracks", None)
+    if not callable(extract):
+        raise ActionError("곡 검색 기능을 사용할 수 없어요.", 500)
+
+    was_idle = (
+        not getattr(state, "queue", None)
+        and getattr(state, "current", None) is None
+        and not _call_bool(vc, "is_playing")
+        and not _call_bool(vc, "is_paused")
+    )
+    started = time.monotonic()
+    try:
+        tracks = await asyncio.wait_for(
+            extract(target, WebRequester()), timeout=ADD_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError:
+        raise ActionError(
+            "곡 정보를 가져오는 시간이 너무 오래 걸려요. 잠시 후 다시 시도해 주세요.", 504
+        )
+    except ActionError:
+        raise
+    except Exception as exc:
+        message = getattr(exc, "message", None) or str(exc) or "알 수 없는 오류"
+        raise ActionError(f"곡을 담지 못했어요: {_short_text(message, 120)}", 502)
+
+    tracks = [track for track in (tracks or []) if track is not None]
+    if not tracks:
+        raise ActionError("재생할 수 있는 곡을 찾지 못했어요.", 404)
+
+    queue = getattr(state, "queue", None)
+    if queue is None or not hasattr(queue, "extend"):
+        raise ActionError("대기열에 담을 수 없어요.", 500)
+    queue.extend(tracks)
+
+    advance = getattr(bot, "advance", None)
+    if callable(advance):
+        try:
+            await advance(
+                guild, state, search_seconds=time.monotonic() - started
+            )
+        except Exception:
+            logger.exception("웹 대시보드 곡 추가 후 재생 시작 중 오류")
+
+    first_title = _safe_title(getattr(tracks[0], "title", None) or "이름 없는 곡", 60)
+    if was_idle:
+        message = f"▶️ 재생을 시작해요: {first_title}"
+    elif len(tracks) == 1:
+        message = f"➕ 대기열에 담았어요: {first_title}"
+    else:
+        message = f"➕ 대기열에 {len(tracks)}곡을 담았어요."
+    return {
+        "ok": True,
+        "action": "add",
+        "added": [serialize_track(track) for track in tracks],
+        "queue_count": len(queue),
+        "message": message,
+    }
+
+
+async def perform_loop(bot: Any, guild_id: int, mode: Any = None) -> Dict[str, Any]:
+    """반복 모드를 다음 단계로(또는 지정한 모드로) 바꾼다."""
+    _guild, _vc, state = _find_player(bot, guild_id)
+    state = _ensure_state(bot, guild_id, state)
+    bot_mod = _bot_module()
+    if mode is None or (isinstance(mode, str) and mode.strip().lower() in ("", "toggle", "next")):
+        state.repeat = state.repeat.next_mode()
+    else:
+        parsed = bot_mod.RepeatMode.parse(str(mode))
+        if parsed is None:
+            raise ActionError("반복 모드는 꺼짐·한 곡·전체 중에서 골라 주세요.", 400)
+        state.repeat = parsed
+    await _refresh_player_message(bot, state)
+    return {
+        "ok": True,
+        "action": "loop",
+        "repeat": state.repeat.value,
+        "repeat_label": state.repeat.label,
+        "message": f"🔁 반복 모드: {state.repeat.label}",
+    }
+
+
+async def perform_volume(bot: Any, guild_id: int, level: Any) -> Dict[str, Any]:
+    """서버별 볼륨(%)을 0~100 으로 설정한다."""
+    bot_mod = _bot_module()
+    clamped = coerce_volume(level)
+    if clamped is None:
+        raise ActionError(bot_mod.VOLUME_RANGE_ERROR, 400)
+    _guild, vc, state = _find_player(bot, guild_id)
+    state = _ensure_state(bot, guild_id, state)
+    apply = getattr(bot, "apply_volume", None)
+    if callable(apply):
+        try:
+            applied = int(apply(state, vc, clamped))
+        except Exception:
+            applied = clamped
+    else:
+        applied = clamped
+        state.volume = applied / 100.0
+        source = getattr(vc, "source", None)
+        if source is not None and hasattr(source, "volume"):
+            try:
+                source.volume = state.volume
+            except Exception:
+                pass
+    await _refresh_player_message(bot, state)
+    return {
+        "ok": True,
+        "action": "volume",
+        "volume": applied,
+        "message": f"🔊 볼륨을 {applied}%로 설정했어요.",
+    }
+
+
+async def perform_queue_remove(bot: Any, guild_id: int, index: Optional[int]) -> Dict[str, Any]:
+    """대기열에서 index(0부터) 번째 곡을 뺀다."""
+    _guild, _vc, state = _find_player(bot, guild_id)
+    if index is None:
+        raise ActionError("뺄 곡 번호가 필요해요.", 400)
+    if state is None:
+        raise ActionError("대기열이 비어 있어요.", 404)
+    queue = getattr(state, "queue", None)
+    try:
+        count = len(queue)
+    except TypeError:
+        count = 0
+    if index < 0 or index >= count:
+        raise ActionError("그 번호의 곡이 대기열에 없어요.", 404)
+    try:
+        track = queue[index]
+        del queue[index]
+    except Exception:
+        raise ActionError("대기열에서 빼지 못했어요.", 500)
+    _cleanup_track(bot, track)
+    title = _safe_title(getattr(track, "title", None) or "이름 없는 곡", 60)
+    await _refresh_player_message(bot, state)
+    return {
+        "ok": True,
+        "action": "queue_remove",
+        "queue_count": len(queue),
+        "message": f"➖ 대기열에서 뺐어요: {title}",
+    }
+
+
+async def perform_queue_clear(bot: Any, guild_id: int) -> Dict[str, Any]:
+    """재생 중인 곡은 두고 대기열만 비운다."""
+    _guild, _vc, state = _find_player(bot, guild_id)
+    if state is None:
+        return {"ok": True, "action": "queue_clear", "queue_count": 0, "message": "대기열이 이미 비어 있어요."}
+    queue = getattr(state, "queue", None)
+    removed: List[Any] = []
+    try:
+        removed = list(queue or [])
+    except TypeError:
+        removed = []
+    if queue is not None and hasattr(queue, "clear"):
+        queue.clear()
+    cleanup_tracks = getattr(bot, "_cleanup_tracks", None)
+    if callable(cleanup_tracks):
+        try:
+            cleanup_tracks(removed)
+        except Exception:
+            logger.debug("임시 파일 정리 중 오류(무시)", exc_info=True)
+    await _refresh_player_message(bot, state)
+    return {
+        "ok": True,
+        "action": "queue_clear",
+        "queue_count": 0,
+        "message": f"🧹 대기열에서 {len(removed)}곡을 비웠어요.",
+    }
+
+
+def normalize_search_item(item: Any) -> Optional[Dict[str, Any]]:
+    """검색 결과(dict 또는 Track)를 대시보드 응답 형식으로 다듬는다."""
+    bot_mod = _bot_module()
+    if isinstance(item, dict):
+        title = item.get("title")
+        uploader = item.get("uploader") or item.get("channel")
+        duration = item.get("duration_seconds", item.get("duration"))
+        thumbnail = item.get("thumbnail")
+        webpage_url = item.get("webpage_url") or item.get("url")
+        is_live = item.get("is_live")
+    else:
+        title = getattr(item, "title", None)
+        uploader = getattr(item, "uploader", None)
+        duration = getattr(item, "duration", None)
+        thumbnail = getattr(item, "thumbnail", None)
+        webpage_url = getattr(item, "webpage_url", None)
+        is_live = getattr(item, "is_live", False)
+    url = _safe_http_url(webpage_url)
+    if not url:
+        return None
+    duration_seconds: Optional[float] = None
+    if duration is not None and not isinstance(duration, bool):
+        try:
+            candidate = float(duration)
+            if math.isfinite(candidate) and candidate >= 0:
+                duration_seconds = candidate
+        except (TypeError, ValueError):
+            duration_seconds = None
+    live = bool(is_live)
+    if live:
+        duration_text = "🔴 LIVE"
+    elif duration_seconds is not None:
+        try:
+            duration_text = bot_mod.format_duration(duration_seconds)
+        except Exception:
+            duration_text = "알 수 없음"
+    else:
+        duration_text = "알 수 없음"
+    return {
+        "title": _safe_title(title or "제목 없음"),
+        "uploader": _short_text(uploader or "", 80) or None,
+        "duration_seconds": duration_seconds,
+        "duration_text": duration_text,
+        "thumbnail": _safe_http_url(thumbnail),
+        "webpage_url": url,
+        "is_live": live,
+    }
+
+
+async def perform_search(bot: Any, query: Any, limit: int = SEARCH_RESULT_LIMIT) -> List[Dict[str, Any]]:
+    """유튜브 flat 검색 — 최대 `limit`곡을 돌려준다 (타임아웃 포함)."""
+    text = query.strip() if isinstance(query, str) else ""
+    if not text:
+        raise ActionError("검색어를 입력해 주세요.", 400)
+    if len(text) > MAX_SEARCH_QUERY_LENGTH:
+        raise ActionError("검색어가 너무 길어요. 200자 이내로 입력해 주세요.", 400)
+    bot_mod = _bot_module()
+    searcher = getattr(bot, "search_tracks", None)
+    try:
+        if callable(searcher):
+            raw = await asyncio.wait_for(
+                searcher(text, limit), timeout=SEARCH_TIMEOUT_SECONDS
+            )
+        else:
+            sync_search = getattr(bot_mod, "extract_search_results_sync", None)
+            if not callable(sync_search):
+                raise ActionError("검색 기능을 사용할 수 없어요.", 500)
+            raw = await asyncio.wait_for(
+                asyncio.to_thread(sync_search, text, limit),
+                timeout=SEARCH_TIMEOUT_SECONDS,
+            )
+    except asyncio.TimeoutError:
+        raise ActionError("검색 시간이 초과됐어요. 잠시 후 다시 시도해 주세요.", 504)
+    except ActionError:
+        raise
+    except Exception as exc:
+        logger.warning("웹 대시보드 검색 실패: %s", exc)
+        message = getattr(exc, "message", None) or str(exc) or "알 수 없는 오류"
+        raise ActionError(f"검색하지 못했어요: {_short_text(message, 120)}", 502)
+
+    results: List[Dict[str, Any]] = []
+    for item in raw or []:
+        normalized = normalize_search_item(item)
+        if normalized is not None:
+            results.append(normalized)
+        if len(results) >= limit:
+            break
+    return results
 
 
 async def run_bot_restart(bot: Any) -> None:
@@ -874,6 +1699,8 @@ class DashboardServer:
         app.router.add_post(DASHBOARD_LOGOUT_PATH, self.handle_logout)
         app.router.add_get("/", self.handle_dashboard_page)
         app.router.add_get("/api/status", self.handle_status)
+        app.router.add_get("/api/search", self.handle_search_get)
+        app.router.add_post("/api/search", self.handle_search_post)
         app.router.add_post("/api/action", self.handle_action)
         return app
 
@@ -900,7 +1727,7 @@ class DashboardServer:
         self.bound_port = site.port
         if self._password_from_env:
             logger.info(
-                "웹 대시보드 시작: http://%s:%s (비밀번호: WEB_DASHBOARD_PASSWORD 환경변수)",
+                "웹 대시보드 시작: http://%s:%s (비밀번호: 환경변수 DASHBOARD_PASSWORD)",
                 self.host,
                 self.bound_port,
             )
@@ -989,7 +1816,7 @@ class DashboardServer:
 
     # ----- 대시보드 페이지 -----
     async def handle_dashboard_page(self, request: web.Request) -> web.StreamResponse:
-        # 공개 대시보드는 로그인 없이 바로 보여 주고, 로그인했으면 관리자 화면을 보여 준다
+        # 공개 대시보드는 로그인 없이 바로 보여 주고, 로그인했으면 관리자 화면(상태·관리 페이지)을 연다
         bot_mod = _bot_module()
         version_text = html.escape(bot_mod.format_bot_ui_version())
         page = render_dashboard_html(
@@ -1000,15 +1827,51 @@ class DashboardServer:
     # ----- API -----
     async def handle_status(self, request: web.Request) -> web.Response:
         authenticated = is_authenticated(request)
+        guild_id = coerce_guild_id(request.query.get("guild_id"))
         try:
             payload = await asyncio.to_thread(
-                build_status_payload, self.bot, authenticated=authenticated
+                build_status_payload,
+                self.bot,
+                authenticated=authenticated,
+                guild_id=guild_id,
             )
         except Exception:
             logger.exception("웹 대시보드 상태를 만들지 못했어요")
             return _error_response("상태를 읽지 못했어요.", 500)
         payload["ok"] = True
         return json_response(payload)
+
+    async def _serve_search(self, query: Any) -> web.Response:
+        try:
+            results = await perform_search(self.bot, query)
+        except ActionError as exc:
+            return _error_response(exc.message, exc.status)
+        text = query.strip() if isinstance(query, str) else ""
+        return json_response(
+            {
+                "ok": True,
+                "query": text,
+                "results": results,
+                "limit": SEARCH_RESULT_LIMIT,
+            }
+        )
+
+    async def handle_search_get(self, request: web.Request) -> web.Response:
+        query = request.query.get("q") or request.query.get("query") or ""
+        return await self._serve_search(query)
+
+    async def handle_search_post(self, request: web.Request) -> web.Response:
+        if (request.content_type or "").lower() != "application/json":
+            return _error_response("Content-Type 은 application/json 이어야 해요.", 415)
+        try:
+            data = json.loads(await request.text())
+        except (ValueError, UnicodeDecodeError):
+            return _error_response("JSON 본문을 읽지 못했어요.", 400)
+        except Exception:
+            return _error_response("요청을 읽지 못했어요.", 400)
+        if not isinstance(data, dict):
+            return _error_response("JSON 객체가 필요해요.", 400)
+        return await self._serve_search(data.get("query") or data.get("q") or "")
 
     async def handle_action(self, request: web.Request) -> web.Response:
         if (request.content_type or "").lower() != "application/json":
@@ -1027,7 +1890,7 @@ class DashboardServer:
         if not isinstance(action, str) or action not in ALLOWED_ACTIONS:
             return _error_response("알 수 없는 액션이에요.", 400)
 
-        # 스킵·일시정지/재개·나가기는 공개, 재시작·업데이트는 관리자 로그인 전용
+        # 스킵·일시정지/재개·나가기·입장·담기·반복·볼륨·대기열은 공개, 재시작·업데이트는 관리자 로그인 전용
         if action in EVENT_LOOP_ACTIONS and not is_authenticated(request):
             return _error_response("관리자 로그인이 필요해요.", 401)
 
@@ -1040,8 +1903,34 @@ class DashboardServer:
                     result = await perform_skip(self.bot, guild_id)
                 elif action == "toggle_pause":
                     result = await perform_toggle_pause(self.bot, guild_id)
-                else:
+                elif action == "leave":
                     result = await perform_leave(self.bot, guild_id)
+                elif action == "join":
+                    channel_id = coerce_channel_id(
+                        data.get("channel_id", data.get("voice_channel_id"))
+                    )
+                    result = await perform_join(self.bot, guild_id, channel_id)
+                elif action in ("add", "enqueue"):
+                    channel_id = coerce_channel_id(
+                        data.get("channel_id", data.get("voice_channel_id"))
+                    )
+                    result = await perform_add(
+                        self.bot,
+                        guild_id,
+                        url=data.get("url"),
+                        query=data.get("query"),
+                        channel_id=channel_id,
+                    )
+                elif action in ("loop", "repeat"):
+                    result = await perform_loop(self.bot, guild_id, data.get("mode"))
+                elif action == "volume":
+                    level = data.get("level", data.get("volume"))
+                    result = await perform_volume(self.bot, guild_id, level)
+                elif action == "queue_remove":
+                    index = coerce_index(data.get("index"))
+                    result = await perform_queue_remove(self.bot, guild_id, index)
+                else:
+                    result = await perform_queue_clear(self.bot, guild_id)
                 return json_response(result)
 
             # 봇 전체 제어 (재시작·업데이트) — 응답을 먼저 돌려주고 조금 뒤에 실행한다
@@ -1125,17 +2014,14 @@ LOGIN_PAGE_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="dark">
 <meta name="robots" content="noindex, nofollow">
 <title>Bot UI 대시보드 · 관리자 로그인</title>
 <style>
 :root {
-  color-scheme: light dark;
-  --bg: #eef1f8; --card: #ffffff; --text: #172033; --muted: #5d6b82;
-  --border: #d8deea; --accent: #5865f2; --accent-ink: #ffffff; --danger: #d63939;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #0e1320; --card: #171e2e; --text: #e8edf7; --muted: #9aa8bf; --border: #2b364b; --accent: #7289ff; --accent-ink: #0e1320; }
+  color-scheme: dark;
+  --bg: #0b0b0c; --card: #141416; --card-2: #1a1a1e; --text: #f5f5f7; --muted: #9b9ba3;
+  --border: rgba(255,255,255,0.09); --accent: #ffffff; --accent-ink: #09090b; --danger: #f87171;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -1145,42 +2031,42 @@ body {
   background: var(--bg); color: var(--text); line-height: 1.5;
 }
 .login-card {
-  width: 100%; max-width: 380px; background: var(--card); border: 1px solid var(--border);
-  border-radius: 16px; padding: 24px 22px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+  width: 100%; max-width: 400px; background: var(--card); border: 1px solid var(--border);
+  border-radius: 18px; padding: 26px 24px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
 }
-.login-card h1 { margin: 0 0 6px; font-size: 1.35rem; }
+.login-card h1 { margin: 0 0 6px; font-size: 1.35rem; font-weight: 800; }
 .login-desc { margin: 0 0 16px; color: var(--muted); font-size: 0.95rem; }
 .login-error {
-  margin: 0 0 14px; padding: 10px 12px; border-radius: 10px; font-size: 0.92rem;
-  background: rgba(214, 57, 57, 0.12); border: 1px solid var(--danger); color: var(--danger);
+  margin: 0 0 14px; padding: 10px 12px; border-radius: 10px; font-size: 0.92rem; font-weight: 700;
+  background: rgba(248, 113, 113, 0.12); border: 1px solid var(--danger); color: var(--danger);
 }
 .login-form { display: flex; flex-direction: column; gap: 8px; }
 .login-form label { font-size: 0.9rem; font-weight: 600; }
 .login-form input {
-  width: 100%; padding: 12px 14px; font-size: 1rem; border-radius: 10px;
-  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  width: 100%; height: 46px; padding: 0 14px; font-size: 1rem; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--card-2); color: var(--text);
 }
-.login-form input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.login-form input:focus { outline: none; border-color: rgba(255,255,255,0.3); }
 .login-form button {
-  margin-top: 6px; padding: 12px 14px; font-size: 1rem; font-weight: 700; cursor: pointer;
-  border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-ink);
+  margin-top: 6px; height: 46px; padding: 0 14px; font-size: 1rem; font-weight: 800; cursor: pointer;
+  border: 0; border-radius: 12px; background: var(--accent); color: var(--accent-ink);
 }
 .login-hint { margin: 16px 0 0; font-size: 0.82rem; color: var(--muted); }
-.login-hint code { font-size: 0.82rem; }
-.login-hint a { color: var(--accent); font-weight: 700; }
+.login-hint code { font-size: 0.82rem; color: #d4d4d8; }
+.login-hint a { color: #ffffff; font-weight: 700; }
 </style>
 </head>
 <body>
 <main class="login-card">
   <h1>🎵 Bot UI 대시보드</h1>
-  <p class="login-desc">관리자 비밀번호를 입력하면 폰 상태와 봇 제어를 볼 수 있어요.</p>
+  <p class="login-desc">관리자 비밀번호를 입력하면 상태와 봇 제어를 볼 수 있어요.</p>
   __ERROR_BLOCK__
   <form method="post" action="/login" class="login-form">
     <label for="password">비밀번호</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
     <button type="submit">로그인</button>
   </form>
-  <p class="login-hint">비밀번호는 Termux 시작 로그에 한 줄로 표시되고, 봇 폴더의 <code>.dashboard_secret</code> 파일에도 저장돼요. 직접 정하려면 <code>.env</code> 의 <code>WEB_DASHBOARD_PASSWORD</code> 를 설정하세요.</p>
+  <p class="login-hint">비밀번호는 <code>.env</code> 의 <code>DASHBOARD_PASSWORD</code>(또는 <code>WEB_DASHBOARD_PASSWORD</code>)로 정하거나, 비워 두면 봇 폴더의 <code>.dashboard_secret</code> 파일에 자동 생성·저장돼요. 봇을 켤 때 Termux 시작 로그에도 한 줄로 보여 줍니다.</p>
   <p class="login-hint"><a href="/">← 공개 대시보드로 돌아가기</a></p>
 </main>
 </body>
@@ -1192,157 +2078,628 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0b0c">
 <meta name="robots" content="noindex, nofollow">
 <title>Bot UI 대시보드</title>
 <style>
 :root {
-  color-scheme: light dark;
-  --bg: #eef1f8; --card: #ffffff; --text: #172033; --muted: #5d6b82;
-  --border: #d8deea; --accent: #5865f2; --accent-ink: #ffffff;
-  --ok: #1f8f4e; --danger: #d63939; --danger-bg: rgba(214, 57, 57, 0.12);
-  --warn: #b45309; --bar-bg: #e3e8f2; --bar: #5865f2;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e1320; --card: #171e2e; --text: #e8edf7; --muted: #9aa8bf;
-    --border: #2b364b; --accent: #7289ff; --accent-ink: #0e1320;
-    --ok: #4ade80; --danger: #ff6b6b; --danger-bg: rgba(255, 107, 107, 0.14);
-    --warn: #fbbf24; --bar-bg: #263149; --bar: #7289ff;
-  }
+  color-scheme: dark;
+  --bg: #0b0b0c; --side: #0f0f10; --card: #141416; --card-2: #1a1a1e; --card-3: #202025;
+  --text: #f5f5f7; --muted: #9b9ba3; --muted-2: #6f6f78;
+  --border: rgba(255,255,255,0.08); --border-strong: rgba(255,255,255,0.16);
+  --white: #ffffff; --ink: #09090b;
+  --ok: #34d399; --warn: #fbbf24; --danger: #f87171; --danger-bg: rgba(248,113,113,0.12);
+  --radius: 16px; --side-w: 256px; --player-h: 88px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html { height: 100%; }
 body {
-  margin: 0; background: var(--bg); color: var(--text); line-height: 1.45;
+  margin: 0; min-height: 100%; background: var(--bg); color: var(--text); line-height: 1.45;
   font-family: system-ui, -apple-system, "Noto Sans KR", "Apple SD Gothic Neo", sans-serif;
-  -webkit-text-size-adjust: 100%;
+  -webkit-text-size-adjust: 100%; overflow-x: hidden;
 }
-.topbar {
-  position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; gap: 8px 12px;
-  align-items: center; justify-content: space-between; padding: 10px 14px;
-  background: var(--card); border-bottom: 1px solid var(--border);
+button, input, select { font-family: inherit; }
+img { display: block; }
+h2, h3, p { margin: 0; }
+
+.app { min-height: 100vh; display: flex; }
+.sidebar {
+  position: fixed; inset: 0 auto 0 0; z-index: 20; width: var(--side-w); flex: 0 0 var(--side-w);
+  display: flex; flex-direction: column; gap: 14px; padding: 18px 14px;
+  background: var(--side); border-right: 1px solid var(--border);
 }
-.brand { display: flex; align-items: center; gap: 8px; font-size: 1.05rem; }
-.brand-name { font-weight: 800; letter-spacing: 0.01em; }
-.brand-ver {
-  font-size: 0.78rem; font-weight: 700; padding: 3px 8px; border-radius: 999px;
-  background: var(--bar-bg); color: var(--text); white-space: nowrap;
+.brand { display: flex; align-items: center; gap: 11px; padding: 2px 4px 6px; min-width: 0; }
+.avatar {
+  width: 42px; height: 42px; flex: 0 0 42px; border-radius: 50%; overflow: hidden;
+  background: linear-gradient(135deg, #2b2b31, #18181b); border: 1px solid var(--border-strong);
+  display: flex; align-items: center; justify-content: center; font-size: 20px;
 }
-.top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.sync { font-size: 0.78rem; color: var(--muted); }
-.sync.error { color: var(--warn); font-weight: 700; }
-.logout-form { display: inline; margin: 0; }
-.admin-badge {
-  display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 999px;
-  font-size: 0.78rem; font-weight: 800; color: var(--ok);
-  border: 1px solid var(--ok); background: rgba(31, 143, 78, 0.12);
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.brand-text { min-width: 0; }
+.brand-title { font-size: 1.06rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brand-sub { font-size: 0.76rem; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 1px; }
+.ver-badge {
+  font-size: 0.68rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;
+  background: rgba(255,255,255,0.09); border: 1px solid var(--border); color: var(--text); white-space: nowrap;
 }
-main { max-width: 1020px; margin: 0 auto; padding: 14px 14px 40px; }
-h2 { font-size: 1rem; margin: 0 0 8px; }
-.btn {
-  appearance: none; display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid var(--border); border-radius: 10px; cursor: pointer; text-decoration: none;
-  background: var(--card); color: var(--text); font-size: 0.9rem; font-weight: 700;
-  padding: 9px 12px; min-height: 40px; font-family: inherit;
-}
-.btn:active { transform: translateY(1px); }
-.btn:disabled { opacity: 0.5; cursor: default; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.btn.danger { background: var(--danger); border-color: var(--danger); color: #ffffff; }
-.btn.ghost { background: transparent; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 18px; }
-.card {
-  background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px;
+.side-label { font-size: 0.72rem; font-weight: 700; color: var(--muted-2); padding: 0 6px; letter-spacing: 0.04em; }
+.guild-wrap { padding: 0 2px; }
+.select {
+  width: 100%; background: var(--card-2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px 12px; font-size: 0.9rem; font-weight: 600; cursor: pointer;
   min-width: 0;
 }
-.card h2 { font-size: 0.85rem; color: var(--muted); font-weight: 700; margin: 0 0 6px; }
-.big { margin: 0; font-size: 1.45rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
-.sub { margin: 4px 0 0; font-size: 0.78rem; color: var(--muted); word-break: break-word; }
-.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.players { display: grid; gap: 10px; margin-bottom: 18px; }
-.empty { color: var(--muted); font-size: 0.9rem; margin: 4px 0; }
-.player { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; }
-.player h3 { margin: 0 0 4px; font-size: 0.95rem; }
-.player .now { margin: 0; font-weight: 700; font-size: 0.98rem; word-break: break-word; }
-.player .queue { margin: 4px 0 0; font-size: 0.8rem; color: var(--muted); }
-.player ol { margin: 6px 0 0; padding-left: 20px; font-size: 0.82rem; color: var(--muted); }
-.player ol li { word-break: break-word; }
-.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.control-section { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; }
-.locked-card { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.locked-card h2 { margin: 0; color: var(--text); font-size: 0.95rem; }
-.locked-card .locked-text { margin: 0; font-weight: 700; font-size: 0.95rem; }
-.locked-card .sub { margin: 0; }
-.locked-card .row { margin-top: 2px; }
-.grid > .locked-card { grid-column: 1 / -1; }
-.toast {
-  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 20;
-  max-width: min(92vw, 480px); padding: 10px 14px; border-radius: 12px; font-size: 0.88rem; font-weight: 700;
-  background: var(--text); color: var(--bg); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+.select:focus { outline: none; border-color: var(--border-strong); }
+.nav { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.nav-btn {
+  appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 14px;
+  border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--muted);
+  font-size: 0.94rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap;
 }
-.toast.error { background: var(--danger); color: #ffffff; }
-.toast.ok { background: var(--ok); color: #ffffff; }
+.nav-btn svg { width: 18px; height: 18px; flex: 0 0 18px; }
+.nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
+.nav-btn.active { background: var(--white); color: var(--ink); }
+.side-foot { margin-top: auto; padding: 8px 6px 0; border-top: 1px solid var(--border); }
+.sync { font-size: 0.74rem; color: var(--muted-2); word-break: break-word; }
+.sync.error { color: var(--warn); font-weight: 700; }
+
+.main-col { flex: 1 1 auto; min-width: 0; margin-left: var(--side-w); padding-bottom: calc(var(--player-h) + 18px); display: flex; flex-direction: column; }
+.topbar {
+  position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 12px;
+  padding: 14px 22px; background: rgba(11,11,12,0.88); backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+.search-form { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; }
+.search-input {
+  flex: 1 1 auto; min-width: 0; height: 44px; padding: 0 16px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 0.95rem;
+}
+.search-input::placeholder { color: var(--muted-2); }
+.search-input:focus { outline: none; border-color: var(--border-strong); background: var(--card-3); }
+.btn-white {
+  appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 44px; padding: 0 18px; border-radius: 12px; border: 0; background: var(--white);
+  color: var(--ink); font-weight: 800; font-size: 0.92rem; cursor: pointer; white-space: nowrap;
+}
+.btn-white:disabled { opacity: 0.45; cursor: default; }
+.btn-ghost {
+  appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border);
+  background: transparent; color: var(--text); font-weight: 700; font-size: 0.87rem; cursor: pointer; white-space: nowrap;
+}
+.btn-ghost:hover { background: rgba(255,255,255,0.06); }
+.btn-ghost:disabled { opacity: 0.4; cursor: default; }
+.voice-controls { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; }
+.voice-controls .select { width: auto; min-width: 176px; max-width: 240px; height: 40px; padding: 8px 10px; font-size: 0.86rem; }
+
+.content { width: 100%; max-width: 1180px; margin: 0 auto; padding: 22px; display: flex; flex-direction: column; gap: 16px; }
+.panel { display: flex; flex-direction: column; gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; min-width: 0; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.card-head h2 { font-size: 1rem; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+.card-head-right { display: flex; align-items: center; gap: 6px; }
+.card-head .count { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+.btn-text { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.84rem; cursor: pointer; padding: 6px 9px; border-radius: 8px; }
+.btn-text:hover { color: var(--text); background: rgba(255,255,255,0.06); }
+.btn-text:disabled { opacity: 0.35; cursor: default; }
+.empty { color: var(--muted); font-size: 0.9rem; padding: 8px 4px; }
+
+.track-list { display: flex; flex-direction: column; gap: 4px; max-height: 420px; overflow-y: auto; }
+.track-row { display: flex; align-items: center; gap: 12px; padding: 8px 6px; border-radius: 10px; }
+.track-row:hover { background: rgba(255,255,255,0.04); }
+.thumb {
+  width: 46px; height: 46px; flex: 0 0 46px; border-radius: 8px; overflow: hidden;
+  background: linear-gradient(135deg, #232328, #161618); border: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 16px;
+}
+.thumb img { width: 100%; height: 100%; object-fit: cover; }
+.thumb.sm { width: 40px; height: 40px; flex-basis: 40px; border-radius: 7px; }
+.row-meta { flex: 1 1 auto; min-width: 0; }
+.row-title { font-size: 0.92rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-sub { font-size: 0.79rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.btn-add {
+  appearance: none; border: 0; background: var(--white); color: var(--ink); font-weight: 800;
+  font-size: 0.82rem; padding: 8px 14px; border-radius: 9px; cursor: pointer; white-space: nowrap;
+}
+.btn-add:disabled { opacity: 0.45; cursor: default; }
+.btn-x { appearance: none; border: 0; background: transparent; color: var(--muted-2); width: 30px; height: 30px; border-radius: 8px; cursor: pointer; font-size: 0.82rem; flex: 0 0 30px; }
+.btn-x:hover { color: var(--danger); background: rgba(248,113,113,0.1); }
+.btn-x:disabled { opacity: 0.3; cursor: default; }
+
+.now-card { display: flex; align-items: center; gap: 22px; }
+.now-art {
+  position: relative; width: 168px; height: 168px; flex: 0 0 168px; border-radius: 14px; overflow: hidden;
+  background: linear-gradient(135deg, #26262b, #141416); border: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 42px;
+}
+.now-art img { width: 100%; height: 100%; object-fit: cover; }
+.speaker-badge {
+  position: absolute; right: 10px; bottom: 10px; width: 34px; height: 34px; border-radius: 50%;
+  background: var(--white); color: var(--ink); display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.45);
+}
+.speaker-badge svg { width: 16px; height: 16px; }
+.now-info { min-width: 0; flex: 1 1 auto; }
+.now-pill {
+  display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
+  background: rgba(255,255,255,0.08); border: 1px solid var(--border);
+  font-size: 0.67rem; font-weight: 800; letter-spacing: 0.13em; color: var(--muted);
+}
+.now-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--white); }
+.now-title {
+  margin: 12px 0 4px; font-size: clamp(1.15rem, 2.3vw, 1.65rem); font-weight: 800; letter-spacing: -0.01em;
+  line-height: 1.28; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.now-uploader { color: var(--muted); font-size: 0.92rem; }
+.now-requester { color: var(--muted-2); font-size: 0.84rem; margin-top: 8px; }
+
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
+.stat-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; min-width: 0; }
+.stat-card h3 { font-size: 0.82rem; color: var(--muted); font-weight: 700; margin-bottom: 8px; }
+.big { font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
+.sub { margin-top: 4px; font-size: 0.8rem; color: var(--muted); word-break: break-word; }
+.bar { height: 6px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; margin: 8px 0 2px; }
+.bar > span { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--white); transition: width 0.4s ease; }
+.stat-card.low { border-color: var(--danger); background: var(--danger-bg); }
+.stat-card.low .big { color: var(--danger); }
+.stat-card.low .bar > span { background: var(--danger); }
+.warn { margin-top: 8px; font-size: 0.8rem; font-weight: 700; color: var(--danger); }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 2px 0; }
+.panel-head h2 { font-size: 1.12rem; font-weight: 800; }
+.panel-head-right { display: flex; align-items: center; gap: 8px; }
+.admin-badge { display: inline-flex; align-items: center; padding: 5px 12px; border-radius: 999px; font-size: 0.76rem; font-weight: 800; color: var(--ok); border: 1px solid rgba(52,211,153,0.4); background: rgba(52,211,153,0.1); }
+.logout-form { display: inline; margin: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.chip { padding: 6px 10px; border-radius: 8px; background: var(--card-2); border: 1px solid var(--border); font-size: 0.82rem; font-variant-numeric: tabular-nums; color: var(--muted); }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.hint { margin-top: 10px; font-size: 0.78rem; color: var(--muted); }
+.status-players { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.status-player { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--border); font-size: 0.86rem; }
+.status-player .sp-name { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-player .sp-now { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.gate-card { max-width: 430px; margin: 28px auto; text-align: center; padding: 30px 24px; }
+.gate-icon { width: 54px; height: 54px; margin: 0 auto 12px; border-radius: 50%; background: rgba(255,255,255,0.07); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; font-size: 24px; }
+.gate-title { font-size: 1.08rem; font-weight: 800; margin-bottom: 4px; }
+.gate-lead { color: var(--muted); font-size: 0.95rem; font-weight: 600; margin-bottom: 16px; }
+.gate-form { display: flex; gap: 8px; }
+.gate-form input {
+  flex: 1 1 auto; min-width: 0; height: 44px; padding: 0 14px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 0.95rem;
+}
+.gate-form input:focus { outline: none; border-color: var(--border-strong); }
+.gate-error { margin-top: 10px; font-size: 0.85rem; font-weight: 700; color: var(--danger); }
+.gate-hint { margin-top: 14px; font-size: 0.8rem; color: var(--muted-2); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+
+.player-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; height: var(--player-h);
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 1.5fr) minmax(0, 1fr);
+  align-items: center; gap: 16px; padding: 0 18px;
+  background: rgba(15,15,16,0.97); backdrop-filter: blur(12px); border-top: 1px solid var(--border);
+}
+.pb-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pb-thumb { width: 52px; height: 52px; flex: 0 0 52px; border-radius: 8px; overflow: hidden; }
+.pb-meta { min-width: 0; }
+.pb-title { font-size: 0.9rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pb-uploader { font-size: 0.78rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.pb-center { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; }
+.pb-controls { display: flex; align-items: center; gap: 14px; }
+.pb-icon {
+  appearance: none; border: 0; background: transparent; color: var(--muted); width: 36px; height: 36px;
+  border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; position: relative;
+}
+.pb-icon:hover { color: var(--text); background: rgba(255,255,255,0.07); }
+.pb-icon:disabled { opacity: 0.35; cursor: default; }
+.pb-icon.active { color: var(--text); }
+.pb-icon svg { width: 20px; height: 20px; }
+.repeat-tag { position: absolute; right: -5px; bottom: -3px; font-size: 0.52rem; font-weight: 800; background: var(--white); color: var(--ink); border-radius: 999px; padding: 1px 4px; line-height: 1.25; }
+.play-btn { appearance: none; border: 0; width: 44px; height: 44px; border-radius: 50%; background: var(--white); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.play-btn:disabled { opacity: 0.38; cursor: default; }
+.play-btn svg { width: 22px; height: 22px; }
+.pb-progress { display: flex; align-items: center; gap: 10px; width: 100%; }
+.pb-time { font-size: 0.72rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 32px; }
+.pb-time.total { text-align: right; }
+.progress { position: relative; flex: 1 1 auto; height: 16px; display: flex; align-items: center; }
+.progress-track { position: relative; width: 100%; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.16); }
+.progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; border-radius: 999px; background: var(--white); }
+.progress-knob { position: absolute; top: 50%; left: 0%; width: 10px; height: 10px; border-radius: 50%; background: var(--white); transform: translate(-50%, -50%); box-shadow: 0 0 0 2px rgba(0,0,0,0.35); }
+.pb-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.pb-right input[type="range"] { width: 112px; accent-color: #ffffff; cursor: pointer; }
+.pb-vol { font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 36px; text-align: right; }
+
+.toast {
+  position: fixed; left: 50%; bottom: calc(var(--player-h) + 16px); transform: translateX(-50%); z-index: 40;
+  max-width: min(92vw, 480px); padding: 11px 16px; border-radius: 12px; font-size: 0.88rem; font-weight: 700;
+  background: var(--white); color: var(--ink); box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+}
+.toast.error { background: var(--danger); color: #240606; }
+.toast.ok { background: var(--white); color: var(--ink); }
 __ADMIN_STYLE__
-@media (max-width: 480px) {
-  .big { font-size: 1.25rem; }
-  .topbar { padding: 8px 10px; }
-  main { padding: 10px 10px 36px; }
-  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .btn { flex: 1 1 auto; }
+
+/* 공개 상태 탭 */
+.online-badge { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px; font-size: 0.76rem; font-weight: 800; color: var(--ok); border: 1px solid rgba(52,211,153,0.4); background: rgba(52,211,153,0.1); white-space: nowrap; }
+.online-badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.online-badge.offline { color: var(--danger); border-color: rgba(248,113,113,0.4); background: rgba(248,113,113,0.1); }
+.online-badge.offline::before { background: var(--danger); }
+
+/* 모바일 전용 요소 — 기본(데스크톱)에서는 숨김 */
+.mobile-header, .mobile-tabbar, .mini-player, .now-sheet, .sheet-backdrop { display: none; }
+
+/* ── 폴더블·태블릿 (641px ~ 1024px) ── */
+@media (max-width: 1024px) {
+  :root { --side-w: 208px; }
+  .sidebar { padding: 16px 11px; gap: 12px; }
+  .brand-title { font-size: 0.98rem; }
+  .nav-btn { padding: 10px 12px; font-size: 0.88rem; }
+  .topbar { padding: 12px 16px; gap: 10px; flex-wrap: wrap; }
+  .search-form { flex: 1 1 260px; }
+  .voice-controls { flex: 0 1 auto; }
+  .voice-controls .select { min-width: 138px; max-width: 180px; }
+  .content { padding: 16px; }
+  .now-card { gap: 16px; }
+  .now-art { width: 140px; height: 140px; flex-basis: 140px; }
+  .player-bar { grid-template-columns: minmax(0, 1fr) minmax(260px, 1.45fr) minmax(0, 0.9fr); gap: 12px; padding: 0 14px; }
+  .pb-right input[type="range"] { width: 84px; }
+  .stat-grid { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+}
+
+/* ── 휴대폰 (≤ 640px): 전용 모바일 UI ── */
+@media (max-width: 640px) {
+  :root { --player-h: 0px; }
+  .sidebar { display: none; }
+  .main-col { margin-left: 0; padding-bottom: calc(132px + env(safe-area-inset-bottom, 0px)); }
+  .mobile-header {
+    display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px;
+    background: var(--bg); position: sticky; top: 0; z-index: 22;
+  }
+  .mobile-header .avatar { width: 38px; height: 38px; flex-basis: 38px; font-size: 18px; }
+  .mh-title { font-size: 1.05rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; }
+  .mh-guild { margin-left: auto; width: auto; max-width: 52vw; height: 38px; padding: 6px 10px; border-radius: 999px; font-size: 0.82rem; background: var(--card-2); }
+  .topbar {
+    position: sticky; top: 58px; z-index: 21; flex-direction: column; align-items: stretch; gap: 8px;
+    padding: 8px 14px 12px; background: rgba(11,11,12,0.94);
+  }
+  .search-form { flex: 0 0 auto; width: 100%; }
+  .search-input { height: 46px; border-radius: 999px; padding: 0 18px; font-size: 0.95rem; }
+  .search-form .btn-white { height: 46px; border-radius: 999px; padding: 0 16px; }
+  .voice-controls { flex: 0 0 auto; width: 100%; }
+  .voice-controls .select { flex: 1 1 auto; max-width: none; min-width: 0; width: auto; height: 42px; border-radius: 12px; font-size: 0.88rem; }
+  .voice-controls .btn-ghost { height: 42px; border-radius: 12px; }
+  .content { padding: 12px 14px 20px; gap: 14px; }
+  .panel { gap: 14px; }
+  .card { padding: 16px 15px; border-radius: 18px; }
+  .card-head h2 { font-size: 0.95rem; }
+  .btn-text { min-height: 40px; padding: 8px 10px; }
+  .now-card { flex-direction: column; align-items: stretch; gap: 14px; }
+  .now-art { width: 100%; height: auto; aspect-ratio: 1 / 1; flex: 0 0 auto; border-radius: 18px; max-height: 340px; }
+  .now-title { font-size: 1.22rem; margin-top: 10px; }
+  .now-pill { font-size: 0.63rem; }
+  .btn-add { min-height: 42px; padding: 10px 16px; font-size: 0.86rem; border-radius: 12px; }
+  .track-row { padding: 9px 4px; gap: 10px; }
+  .btn-x { width: 42px; height: 42px; flex-basis: 42px; }
+  .stat-grid { grid-template-columns: 1fr; gap: 12px; }
+  .stat-card { padding: 16px 16px; border-radius: 18px; }
+  .stat-card .big { font-size: 1.6rem; }
+  .panel-head h2 { font-size: 1.05rem; }
+  .gate-card { max-width: none; margin: 6px 0 0; text-align: left; padding: 22px 18px; }
+  .gate-icon { margin: 0 0 12px; }
+  .gate-form { flex-direction: column; }
+  .gate-form input { height: 48px; border-radius: 12px; font-size: 1rem; }
+  .gate-form .btn-white { width: 100%; height: 48px; border-radius: 12px; }
+  .row .btn-white, .row .btn-ghost { flex: 1 1 auto; min-height: 48px; font-size: 0.95rem; border-radius: 12px; }
+  .chip { padding: 8px 12px; font-size: 0.84rem; }
+  .status-player { flex-direction: column; gap: 2px; }
+
+  /* 데스크톱 하단 플레이어 바 대신 모바일 미니플레이어 + 시트 */
+  .player-bar { display: none; }
+  .toast { bottom: calc(140px + env(safe-area-inset-bottom, 0px)); }
+
+  .mobile-tabbar {
+    display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+    height: calc(58px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: rgba(13,13,14,0.98); border-top: 1px solid var(--border); backdrop-filter: blur(14px);
+  }
+  .mtab {
+    appearance: none; border: 0; background: transparent; flex: 1 1 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 3px; color: var(--muted-2); font-size: 0.68rem;
+    font-weight: 700; cursor: pointer; position: relative; min-height: 48px; white-space: nowrap;
+  }
+  .mtab svg { width: 22px; height: 22px; }
+  .mtab.active { color: var(--text); }
+  .mtab.active::before {
+    content: ""; position: absolute; top: 4px; width: 46px; height: 34px; border-radius: 12px;
+    background: rgba(255,255,255,0.1);
+  }
+  .mtab svg, .mtab span { position: relative; z-index: 1; }
+  .mtab.active svg { color: var(--white); }
+
+  .mini-player {
+    display: block; position: fixed; left: 8px; right: 8px; z-index: 49;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    background: rgba(26,26,30,0.98); border: 1px solid var(--border-strong); border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45); overflow: hidden; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .mini-progress { position: absolute; left: 0; top: 0; right: 0; height: 3px; background: rgba(255,255,255,0.14); }
+  .mini-progress-fill { height: 100%; width: 0%; background: var(--white); }
+  .mini-inner { display: flex; align-items: center; gap: 10px; padding: 10px 10px 9px; min-width: 0; }
+  .mini-player .pb-thumb { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 8px; }
+  .mini-btn {
+    appearance: none; border: 0; background: transparent; color: var(--text); width: 42px; height: 42px;
+    border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: 0 0 42px;
+  }
+  .mini-btn svg { width: 22px; height: 22px; }
+  .mini-btn:disabled { opacity: 0.35; cursor: default; }
+  .mini-play { background: var(--white); color: var(--ink); width: 40px; height: 40px; flex-basis: 40px; }
+  .mini-play svg { width: 19px; height: 19px; }
+
+  .sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.6); opacity: 0; pointer-events: none; transition: opacity 0.25s ease; }
+  .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
+  .now-sheet {
+    display: flex; flex-direction: column; gap: 10px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 61;
+    max-height: 90vh; overflow-y: auto; padding: 10px 20px calc(22px + env(safe-area-inset-bottom, 0px));
+    background: #161618; border-top: 1px solid var(--border-strong); border-radius: 22px 22px 0 0;
+    transform: translateY(105%); transition: transform 0.28s ease; box-shadow: 0 -18px 50px rgba(0,0,0,0.55);
+  }
+  .now-sheet.open { transform: translateY(0); }
+  .sheet-handle { appearance: none; border: 0; background: transparent; padding: 6px 0 2px; cursor: pointer; display: flex; justify-content: center; }
+  .sheet-handle span { display: block; width: 42px; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.3); }
+  .sheet-art {
+    position: relative; width: 100%; aspect-ratio: 1 / 1; max-height: 300px; border-radius: 18px; overflow: hidden;
+    background: linear-gradient(135deg, #26262b, #141416); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 44px;
+  }
+  .sheet-art img { width: 100%; height: 100%; object-fit: cover; }
+  .sheet-title { font-size: 1.25rem; font-weight: 800; line-height: 1.3; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .sheet-progress { width: 100%; }
+  .sheet-controls { display: flex; align-items: center; justify-content: center; gap: 22px; padding: 4px 0 2px; }
+  .sheet-controls .pb-icon { width: 48px; height: 48px; }
+  .sheet-controls .pb-icon svg { width: 24px; height: 24px; }
+  .sheet-controls .play-btn { width: 60px; height: 60px; }
+  .sheet-controls .play-btn svg { width: 28px; height: 28px; }
+  .sheet-volume { display: flex; align-items: center; gap: 10px; width: 100%; }
+  .sheet-volume input[type="range"] { flex: 1 1 auto; accent-color: #ffffff; height: 32px; }
+  .sheet-leave { width: 100%; height: 46px; border-radius: 12px; margin-top: 2px; }
 }
 </style>
 </head>
 <body>
-<header class="topbar">
-  <div class="brand">
-    <span aria-hidden="true">🎵</span>
-    <span class="brand-name">Bot UI 대시보드</span>
-    <span class="brand-ver" id="version-badge">__VERSION_TEXT__</span>
-  </div>
-  <div class="top-actions">
-    <span class="sync" id="sync-status" aria-live="polite">5초 자동 갱신 · 불러오는 중…</span>
-    <button type="button" class="btn ghost" id="refresh-btn">🔄 새로고침</button>
-    __TOPBAR_AUTH__
-  </div>
-</header>
-<main>
-  <section class="grid" aria-label="봇 상태">
-    __ADMIN_STATUS_CARDS__
-    <article class="card">
-      <h2>📡 디스코드 핑</h2>
-      <p class="big" id="ping-main">—</p>
-      <p class="sub" id="ping-sub">웹소켓 지연</p>
-    </article>
-    <article class="card">
-      <h2>⏱️ 업타임</h2>
-      <p class="big" id="uptime-main">—</p>
-      __UPTIME_SUB__
-    </article>
-    <article class="card">
-      <h2>🔊 음성 / 서버</h2>
-      <p class="big" id="voice-main">—</p>
-      <p class="sub" id="voice-sub">—</p>
-    </article>
-    __LOCKED_STATUS_CARD__
-  </section>
-
-  <section aria-labelledby="players-title">
-    <div class="section-head">
-      <h2 id="players-title">🎵 재생 중</h2>
-      <span class="sub" id="players-count"></span>
+<div class="app">
+  <aside class="sidebar" aria-label="사이드바">
+    <div class="brand">
+      <div class="avatar" id="bot-avatar">
+        <span id="bot-avatar-fallback" aria-hidden="true">🎵</span>
+        <img id="bot-avatar-img" alt="" hidden>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">Bot UI</div>
+        <div class="brand-sub"><span>Web Controller</span><span class="ver-badge" id="version-badge">__VERSION_BADGE__</span></div>
+      </div>
     </div>
-    <div id="players" class="players"></div>
-  </section>
+    <div class="side-label">접속 서버</div>
+    <div class="guild-wrap">
+      <select id="guild-select" class="select" aria-label="접속 서버"></select>
+    </div>
+    <nav class="nav" aria-label="대시보드 탭">
+      <button type="button" class="nav-btn active" data-tab="music">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        <span>뮤직 대시보드</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="status">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="12" width="3.4" height="8" rx="1"/><rect x="10.3" y="7" width="3.4" height="13" rx="1"/><rect x="16.6" y="3.5" width="3.4" height="16.5" rx="1"/></svg>
+        <span>상태</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="admin">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.1-7 10-4.1-1.9-7-5.6-7-10V6l7-3z"/></svg>
+        <span>관리 페이지</span>
+      </button>
+    </nav>
+    <div class="side-foot">
+      <span class="sync" id="sync-status" aria-live="polite">5초 자동 갱신 · 불러오는 중…</span>
+    </div>
+  </aside>
 
-  __CONTROL_SECTION__
-</main>
+  <div class="main-col">
+    <header class="mobile-header">
+      <div class="avatar" id="bot-avatar-m">
+        <span id="bot-avatar-fallback-m" aria-hidden="true">🎵</span>
+        <img id="bot-avatar-img-m" alt="" hidden>
+      </div>
+      <div class="mh-title">Bot UI</div>
+      <select id="guild-select-m" class="select mh-guild" aria-label="접속 서버"></select>
+    </header>
+    <header class="topbar">
+      <form class="search-form" id="search-form" role="search">
+        <label class="sr-only" for="search-input">노래 검색</label>
+        <input id="search-input" class="search-input" type="search" autocomplete="off" maxlength="200" placeholder="노래 제목, 아티스트 또는 YouTube URL 검색...">
+        <button type="submit" class="btn-white" id="search-btn">검색</button>
+      </form>
+      <div class="voice-controls">
+        <label class="sr-only" for="voice-select">음성 채널 선택</label>
+        <select id="voice-select" class="select" aria-label="음성 채널 선택"></select>
+        <button type="button" class="btn-ghost" id="join-btn">채널 입장</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="panel" data-panel="music" aria-label="뮤직 대시보드">
+        <article class="card" id="search-results-card" hidden>
+          <div class="card-head">
+            <h2>🔎 검색 결과</h2>
+            <button type="button" class="btn-text" id="search-close">닫기</button>
+          </div>
+          <div id="search-results" class="track-list"></div>
+        </article>
+
+        <article class="card now-card" aria-label="지금 재생 중">
+          <div class="now-art" id="now-art">
+            <span id="now-art-fallback" aria-hidden="true">🎵</span>
+            <img id="now-art-img" alt="" hidden>
+            <span class="speaker-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a5 5 0 010 7l1.4 1.4a7 7 0 000-9.8L16 8.5z"/></svg>
+            </span>
+          </div>
+          <div class="now-info">
+            <span class="now-pill">NOW PLAYING</span>
+            <div id="now-body">
+              <h2 class="now-title" id="now-title">—</h2>
+              <p class="now-uploader" id="now-uploader">—</p>
+              <p class="now-requester" id="now-requester">—</p>
+            </div>
+            <p class="empty" id="now-idle" hidden>지금 재생 중인 곡이 없어요. 검색해서 첫 곡을 담아 보세요.</p>
+          </div>
+        </article>
+
+        <article class="card" aria-label="재생 대기열">
+          <div class="card-head">
+            <h2>📜 대기열 <span class="count" id="queue-count"></span></h2>
+            <div class="card-head-right">
+              <button type="button" class="btn-text" id="leave-btn">나가기</button>
+              <button type="button" class="btn-text" id="queue-clear">비우기</button>
+            </div>
+          </div>
+          <div id="queue-list" class="track-list"></div>
+        </article>
+      </section>
+
+      <section class="panel" data-panel="status" aria-label="상태" hidden>
+        __STATUS_PANEL__
+      </section>
+
+      <section class="panel" data-panel="admin" aria-label="관리 페이지" hidden>
+        __ADMIN_PANEL__
+      </section>
+    </main>
+  </div>
+</div>
+
+<footer class="player-bar" id="player-bar" aria-label="플레이어">
+  <div class="pb-left">
+    <div class="pb-thumb thumb" id="pb-thumb"><span aria-hidden="true">🎵</span></div>
+    <div class="pb-meta">
+      <div class="pb-title" id="pb-title">재생 중인 곡이 없어요</div>
+      <div class="pb-uploader" id="pb-uploader"></div>
+    </div>
+  </div>
+  <div class="pb-center">
+    <div class="pb-controls">
+      <button type="button" class="pb-icon" id="repeat-btn" title="반복" aria-label="반복 모드 바꾸기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>
+        <span class="repeat-tag" id="repeat-tag" hidden></span>
+      </button>
+      <button type="button" class="play-btn" id="play-btn" title="일시정지 / 재개" aria-label="일시정지 / 재개">
+        <svg id="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+        <svg id="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M8 5v14l11-7z"/></svg>
+      </button>
+      <button type="button" class="pb-icon" id="skip-btn" title="스킵" aria-label="스킵">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4l10 8-10 8V4z"/><rect x="17" y="4" width="2.5" height="16" rx="1"/></svg>
+      </button>
+    </div>
+    <div class="pb-progress">
+      <span class="pb-time" id="elapsed">0:00</span>
+      <div class="progress" aria-hidden="true"><div class="progress-track"><div class="progress-fill" id="progress-fill"></div><div class="progress-knob" id="progress-knob"></div></div></div>
+      <span class="pb-time total" id="total">0:00</span>
+    </div>
+  </div>
+  <div class="pb-right">
+    <button type="button" class="pb-icon" id="mute-btn" title="음소거" aria-label="음소거">🔊</button>
+    <input type="range" id="volume-slider" min="0" max="100" step="1" value="100" aria-label="볼륨">
+    <span class="pb-vol" id="volume-readout">100%</span>
+  </div>
+</footer>
+
+<nav class="mobile-tabbar" aria-label="모바일 탭">
+  <button type="button" class="mtab active" data-tab="music">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+    <span>뮤직</span>
+  </button>
+  <button type="button" class="mtab" data-tab="status">
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="12" width="3.4" height="8" rx="1"/><rect x="10.3" y="7" width="3.4" height="13" rx="1"/><rect x="16.6" y="3.5" width="3.4" height="16.5" rx="1"/></svg>
+    <span>상태</span>
+  </button>
+  <button type="button" class="mtab" data-tab="admin">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.1-7 10-4.1-1.9-7-5.6-7-10V6l7-3z"/></svg>
+    <span>관리</span>
+  </button>
+</nav>
+
+<div class="mini-player" id="mini-player" role="button" tabindex="0" aria-label="지금 재생 중인 곡 펼치기">
+  <div class="mini-progress" aria-hidden="true"><div class="mini-progress-fill" id="mini-progress-fill"></div></div>
+  <div class="mini-inner">
+    <div class="pb-thumb thumb" id="mini-thumb"><span aria-hidden="true">🎵</span></div>
+    <div class="pb-meta">
+      <div class="pb-title" id="mini-title">재생 중인 곡이 없어요</div>
+      <div class="pb-uploader" id="mini-uploader"></div>
+    </div>
+    <button type="button" class="mini-btn mini-play" id="mini-play-btn" title="일시정지 / 재개" aria-label="일시정지 / 재개">
+      <svg id="mini-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+      <svg id="mini-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M8 5v14l11-7z"/></svg>
+    </button>
+    <button type="button" class="mini-btn" id="mini-skip-btn" title="스킵" aria-label="스킵">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4l10 8-10 8V4z"/><rect x="17" y="4" width="2.5" height="16" rx="1"/></svg>
+    </button>
+  </div>
+</div>
+
+<div class="sheet-backdrop" id="sheet-backdrop"></div>
+<section class="now-sheet" id="now-sheet" aria-label="지금 재생 중" aria-hidden="true">
+  <button type="button" class="sheet-handle" id="sheet-close-btn" aria-label="닫기"><span></span></button>
+  <div class="sheet-art" id="sheet-art">
+    <span id="sheet-art-fallback" aria-hidden="true">🎵</span>
+    <img id="sheet-art-img" alt="" hidden>
+  </div>
+  <span class="now-pill">NOW PLAYING</span>
+  <h2 class="sheet-title" id="sheet-title">재생 중인 곡이 없어요</h2>
+  <p class="now-uploader" id="sheet-uploader"></p>
+  <p class="now-requester" id="sheet-requester"></p>
+  <div class="pb-progress sheet-progress">
+    <span class="pb-time" id="sheet-elapsed">0:00</span>
+    <div class="progress" aria-hidden="true"><div class="progress-track"><div class="progress-fill" id="sheet-progress-fill"></div><div class="progress-knob" id="sheet-progress-knob"></div></div></div>
+    <span class="pb-time total" id="sheet-total">0:00</span>
+  </div>
+  <div class="sheet-controls">
+    <button type="button" class="pb-icon" id="sheet-repeat-btn" title="반복" aria-label="반복 모드 바꾸기">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>
+      <span class="repeat-tag" id="sheet-repeat-tag" hidden></span>
+    </button>
+    <button type="button" class="play-btn" id="sheet-play-btn" title="일시정지 / 재개" aria-label="일시정지 / 재개">
+      <svg id="sheet-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+      <svg id="sheet-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M8 5v14l11-7z"/></svg>
+    </button>
+    <button type="button" class="pb-icon" id="sheet-skip-btn" title="스킵" aria-label="스킵">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4l10 8-10 8V4z"/><rect x="17" y="4" width="2.5" height="16" rx="1"/></svg>
+    </button>
+  </div>
+  <div class="sheet-volume">
+    <button type="button" class="pb-icon" id="sheet-mute-btn" title="음소거" aria-label="음소거">🔊</button>
+    <input type="range" id="sheet-volume-slider" min="0" max="100" step="1" value="100" aria-label="볼륨">
+    <span class="pb-vol" id="sheet-volume-readout">100%</span>
+  </div>
+  <button type="button" class="btn-ghost sheet-leave" id="sheet-leave-btn">나가기</button>
+</section>
+
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <script>
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
   var toastTimer = null;
+  var IS_ADMIN_PAGE = !!document.querySelector("[data-admin-authenticated]");
+  var state = {
+    status: null,
+    selectedGuildId: null,
+    selectedChannelId: "",
+    volumeDragging: false,
+    lastVolume: 100,
+    playerKey: "",
+    uptimeBase: 0,
+    uptimeBaseAt: 0,
+    startedAtText: ""
+  };
+  var progress = { playing: false, paused: false, base: 0, baseAt: 0, duration: 0, live: false };
 
   function fmtText(value) {
     if (value === null || value === undefined || value === "") { return "—"; }
@@ -1362,10 +2719,19 @@ __ADMIN_STYLE__
     }
     el.style.width = Math.max(0, Math.min(100, num)) + "%";
   }
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
   function timeText() {
     var d = new Date();
-    function pad(n) { return (n < 10 ? "0" : "") + n; }
-    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+  }
+  function fmtClock(sec) {
+    var t = Number(sec);
+    if (!isFinite(t) || t < 0) { t = 0; }
+    t = Math.floor(t);
+    var h = Math.floor(t / 3600);
+    var m = Math.floor((t % 3600) / 60);
+    var s = t % 60;
+    return h > 0 ? h + ":" + pad2(m) + ":" + pad2(s) : m + ":" + pad2(s);
   }
   function setSync(text, isError) {
     var el = $("sync-status");
@@ -1380,107 +2746,644 @@ __ADMIN_STYLE__
     toast.className = "toast" + (kind ? " " + kind : "");
     toast.hidden = false;
     if (toastTimer) { clearTimeout(toastTimer); }
-    toastTimer = setTimeout(function () { toast.hidden = true; }, 3500);
+    toastTimer = setTimeout(function () { toast.hidden = true; }, 3600);
   }
-
-  function applyStatus(data) {
-    if (data.version) {
-      setText("version-badge", data.version);
-      document.title = data.version + " 대시보드";
+  function currentGuildId() {
+    var sel = guildSelects[0];
+    var value = (sel && sel.value) || state.selectedGuildId || "";
+    if (!value && state.status && state.status.selected_guild_id) {
+      value = state.status.selected_guild_id;
     }
-    if (data.authenticated === false && typeof applyAdminParts === "function") {
-      // 관리자 화면을 열어 둔 사이 세션이 끝났으면 공개 화면으로 다시 그린다
-      window.location.reload();
-      return;
+    return String(value || "");
+  }
+  function readStored(key) {
+    try { return window.localStorage.getItem(key) || ""; } catch (err) { return ""; }
+  }
+  function storeValue(key, value) {
+    try { window.localStorage.setItem(key, value); } catch (err) {}
+  }
+  function readSession(key) {
+    try { return window.sessionStorage.getItem(key) || ""; } catch (err) { return ""; }
+  }
+  function storeSession(key, value) {
+    try { window.sessionStorage.setItem(key, value); } catch (err) {}
+  }
+
+  // ----- 탭 -----
+  var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".nav-btn[data-tab]"));
+  var panels = Array.prototype.slice.call(document.querySelectorAll("[data-panel]"));
+  function activateTab(name) {
+    tabButtons.forEach(function (btn) {
+      var on = btn.getAttribute("data-tab") === name;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-current", on ? "page" : "false");
+    });
+    panels.forEach(function (panel) {
+      panel.hidden = panel.getAttribute("data-panel") !== name;
+    });
+    storeSession("botui_tab", name);
+  }
+  tabButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      activateTab(btn.getAttribute("data-tab"));
+    });
+  });
+  var initialTab = IS_ADMIN_PAGE ? (readSession("botui_tab") || "music") : "music";
+  if (!document.querySelector('[data-panel="' + initialTab + '"]')) { initialTab = "music"; }
+  activateTab(initialTab);
+
+  // ----- 검색 -----
+  var searchInput = $("search-input");
+  var searchBtn = $("search-btn");
+  var searchCard = $("search-results-card");
+  var searchList = $("search-results");
+
+  function thumbNode(url, extraClass) {
+    var box = document.createElement("div");
+    box.className = "thumb" + (extraClass ? " " + extraClass : "");
+    if (url && /^https?:\\/\\//i.test(String(url))) {
+      var img = document.createElement("img");
+      img.alt = "";
+      img.loading = "lazy";
+      img.src = String(url);
+      img.addEventListener("error", function () {
+        box.removeChild(img);
+        box.textContent = "🎵";
+      });
+      box.appendChild(img);
+    } else {
+      box.textContent = "🎵";
     }
-    setText("ping-main", (data.ping_ms === null || data.ping_ms === undefined) ? "측정 중" : data.ping_ms + " ms");
-    setText("ping-sub", data.ping_text && data.ping_ms === null ? data.ping_text : "웹소켓 지연");
-    setText("uptime-main", data.uptime_text);
-    if (typeof applyAdminParts === "function") { applyAdminParts(data); }
-
-    var playing = Number(data.playing_count || 0);
-    setText("voice-main", playing > 0 ? playing + "개 재생 중" : "재생 없음");
-    setText("voice-sub", "음성 채널 " + fmtText(data.connected_voice_count) + "개 연결 · 서버 " + fmtText(data.guild_count) + "개");
-
-    renderPlayers(data.players || []);
+    return box;
+  }
+  function setHeroImage(imgId, fallbackId, url) {
+    var img = $(imgId);
+    var fallback = $(fallbackId);
+    if (!img) { return; }
+    if (url && /^https?:\\/\\//i.test(String(url))) {
+      img.onerror = function () { img.hidden = true; if (fallback) { fallback.hidden = false; } };
+      img.onload = function () { img.hidden = false; if (fallback) { fallback.hidden = true; } };
+      img.src = String(url);
+    } else {
+      img.hidden = true;
+      img.removeAttribute("src");
+      if (fallback) { fallback.hidden = false; }
+    }
   }
 
-  function makeButton(label, className, onClick) {
-    var btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = className;
-    btn.textContent = label;
-    btn.addEventListener("click", onClick);
-    return btn;
-  }
-
-  function renderPlayers(players) {
-    var box = $("players");
-    if (!box) { return; }
-    setText("players-count", players.length ? players.length + "개 서버" : "");
-    box.replaceChildren();
-    if (!players.length) {
+  function renderSearchResults(results) {
+    if (!searchList) { return; }
+    searchList.replaceChildren();
+    if (!results.length) {
       var empty = document.createElement("p");
       empty.className = "empty";
-      empty.textContent = "지금 음성 채널에 연결된 서버가 없어요.";
-      box.appendChild(empty);
+      empty.textContent = "검색 결과가 없어요. 다른 검색어로 시도해 보세요.";
+      searchList.appendChild(empty);
       return;
     }
-    players.forEach(function (pl) {
-      var card = document.createElement("article");
-      card.className = "player";
-
-      var h3 = document.createElement("h3");
-      h3.textContent = fmtText(pl.guild_name) + " · " + fmtText(pl.channel_name);
-      card.appendChild(h3);
-
-      var now = document.createElement("p");
-      now.className = "now";
-      if (pl.now_playing) {
-        now.textContent = (pl.is_paused ? "⏸️ " : "▶️ ") + pl.now_playing;
-      } else {
-        now.textContent = "재생 중인 곡이 없어요";
-      }
-      card.appendChild(now);
-
-      var queue = document.createElement("p");
-      queue.className = "queue";
-      queue.textContent = pl.queue_count > 0 ? "대기열 " + pl.queue_count + "곡" : "대기열 비어 있음";
-      card.appendChild(queue);
-
-      if (pl.queue_preview && pl.queue_preview.length) {
-        var list = document.createElement("ol");
-        pl.queue_preview.forEach(function (title) {
-          var li = document.createElement("li");
-          li.textContent = title;
-          list.appendChild(li);
-        });
-        card.appendChild(list);
-      }
-
+    results.forEach(function (item) {
       var row = document.createElement("div");
-      row.className = "row";
-      var guildId = pl.guild_id;
-      var skipBtn = makeButton("⏭️ 스킵", "btn", function () {
-        sendAction({ action: "skip", guild_id: guildId }, skipBtn);
+      row.className = "track-row";
+      row.appendChild(thumbNode(item.thumbnail, ""));
+      var meta = document.createElement("div");
+      meta.className = "row-meta";
+      var title = document.createElement("div");
+      title.className = "row-title";
+      title.textContent = item.title || "제목 없음";
+      meta.appendChild(title);
+      var sub = document.createElement("div");
+      sub.className = "row-sub";
+      sub.textContent = (item.uploader || "알 수 없는 채널") + " · " + (item.duration_text || "알 수 없음");
+      meta.appendChild(sub);
+      row.appendChild(meta);
+      var addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn-add";
+      addBtn.textContent = "+ 담기";
+      addBtn.addEventListener("click", function () {
+        var guildId = currentGuildId();
+        if (!guildId) { showToast("접속 서버를 먼저 선택해 주세요.", "error"); return; }
+        var voiceSel = $("voice-select");
+        var channelId = voiceSel && voiceSel.value ? voiceSel.value : null;
+        sendAction({ action: "add", guild_id: guildId, url: item.webpage_url, channel_id: channelId }, addBtn);
       });
-      skipBtn.disabled = !pl.now_playing;
-      var pauseLabel = pl.is_paused ? "▶️ 재개" : "⏸️ 일시정지";
-      var pauseBtn = makeButton(pauseLabel, "btn", function () {
-        sendAction({ action: "toggle_pause", guild_id: guildId }, pauseBtn);
-      });
-      pauseBtn.disabled = !(pl.is_playing || pl.is_paused);
-      var leaveBtn = makeButton("🚪 나가기", "btn ghost", function () {
-        sendAction({ action: "leave", guild_id: guildId }, leaveBtn);
-      });
-      row.appendChild(skipBtn);
-      row.appendChild(pauseBtn);
-      row.appendChild(leaveBtn);
-      card.appendChild(row);
-      box.appendChild(card);
+      row.appendChild(addBtn);
+      searchList.appendChild(row);
     });
   }
 
+  async function doSearch() {
+    var q = searchInput ? searchInput.value.trim() : "";
+    if (!q) { showToast("검색어를 입력해 주세요.", "error"); if (searchInput) { searchInput.focus(); } return; }
+    if (searchBtn) { searchBtn.disabled = true; searchBtn.textContent = "검색 중…"; }
+    try {
+      var res = await fetch("/api/search?q=" + encodeURIComponent(q), {
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" }
+      });
+      var body = {};
+      try { body = await res.json(); } catch (err) { body = {}; }
+      if (!res.ok || body.ok === false) {
+        showToast(body.error || "검색하지 못했어요.", "error");
+        return;
+      }
+      renderSearchResults(body.results || []);
+      if (searchCard) { searchCard.hidden = false; }
+      if (searchCard && searchCard.scrollIntoView) { searchCard.scrollIntoView({ behavior: "smooth", block: "start" }); }
+    } catch (err) {
+      showToast("서버에 연결하지 못했어요.", "error");
+    } finally {
+      if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = "검색"; }
+    }
+  }
+  var searchForm = $("search-form");
+  if (searchForm) {
+    searchForm.addEventListener("submit", function (ev) { ev.preventDefault(); doSearch(); });
+  }
+  var searchClose = $("search-close");
+  if (searchClose) {
+    searchClose.addEventListener("click", function () {
+      if (searchCard) { searchCard.hidden = true; }
+      if (searchList) { searchList.replaceChildren(); }
+    });
+  }
+
+  // ----- 서버 · 음성 채널 선택 -----
+  var guildSelects = [$("guild-select"), $("guild-select-m")].filter(Boolean);
+  var storedGuild = readStored("botui_guild");
+  if (storedGuild) { state.selectedGuildId = storedGuild; }
+  guildSelects.forEach(function (sel) {
+    sel.addEventListener("change", function () {
+      state.selectedGuildId = sel.value;
+      state.selectedChannelId = "";
+      var voiceSel = $("voice-select");
+      if (voiceSel) { voiceSel.setAttribute("data-key", ""); voiceSel.value = ""; }
+      storeValue("botui_guild", state.selectedGuildId);
+      guildSelects.forEach(function (other) {
+        if (other !== sel) { other.value = sel.value; }
+      });
+      refreshStatus();
+    });
+  });
+  var voiceSelect = $("voice-select");
+  if (voiceSelect) {
+    voiceSelect.addEventListener("change", function () { state.selectedChannelId = voiceSelect.value; });
+  }
+  var joinBtn = $("join-btn");
+  if (joinBtn) {
+    joinBtn.addEventListener("click", function () {
+      var guildId = currentGuildId();
+      if (!guildId) { showToast("접속 서버를 먼저 선택해 주세요.", "error"); return; }
+      var channelId = voiceSelect && voiceSelect.value ? voiceSelect.value : "";
+      if (!channelId) { showToast("음성 채널을 먼저 선택해 주세요.", "error"); return; }
+      sendAction({ action: "join", guild_id: guildId, channel_id: channelId }, joinBtn);
+    });
+  }
+
+  function renderGuildSelect(data) {
+    if (!guildSelects.length) { return; }
+    var guilds = data.guilds || [];
+    var key = guilds.map(function (g) { return g.id + ":" + g.name; }).join("|");
+    guildSelects.forEach(function (sel) {
+      if (sel.getAttribute("data-key") !== key) {
+        sel.replaceChildren();
+        if (!guilds.length) {
+          var none = document.createElement("option");
+          none.value = "";
+          none.textContent = "서버 없음";
+          sel.appendChild(none);
+        }
+        guilds.forEach(function (g) {
+          var opt = document.createElement("option");
+          opt.value = g.id;
+          opt.textContent = g.name;
+          sel.appendChild(opt);
+        });
+        sel.setAttribute("data-key", key);
+      }
+    });
+    var want = state.selectedGuildId || data.selected_guild_id || "";
+    if (want) {
+      guildSelects.forEach(function (sel) {
+        var exists = false;
+        for (var i = 0; i < sel.options.length; i++) {
+          if (sel.options[i].value === String(want)) { exists = true; break; }
+        }
+        if (exists) { sel.value = String(want); }
+      });
+      state.selectedGuildId = String(want);
+    }
+  }
+
+  function renderVoiceSelect(data) {
+    if (!voiceSelect) { return; }
+    var channels = data.voice_channels || [];
+    var key = channels.map(function (c) { return c.id + ":" + c.name; }).join("|");
+    if (voiceSelect.getAttribute("data-key") !== key) {
+      var prev = state.selectedChannelId || voiceSelect.value || "";
+      var connectedId = data.player && data.player.channel_id ? String(data.player.channel_id) : "";
+      voiceSelect.replaceChildren();
+      var def = document.createElement("option");
+      def.value = "";
+      def.textContent = channels.length ? "음성 채널 선택" : "음성 채널 없음";
+      voiceSelect.appendChild(def);
+      channels.forEach(function (c) {
+        var opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = c.name;
+        voiceSelect.appendChild(opt);
+      });
+      voiceSelect.setAttribute("data-key", key);
+      var keep = prev || connectedId || "";
+      var found = false;
+      for (var i = 0; i < voiceSelect.options.length; i++) {
+        if (voiceSelect.options[i].value === keep) { found = true; break; }
+      }
+      voiceSelect.value = found ? keep : "";
+      state.selectedChannelId = voiceSelect.value;
+    }
+  }
+
+  // ----- 재생 UI -----
+  function renderQueue(queue, count) {
+    var box = $("queue-list");
+    if (!box) { return; }
+    setText("queue-count", count ? count + "곡" : "");
+    box.replaceChildren();
+    if (!queue.length) {
+      var empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "대기열이 비어 있어요.";
+      box.appendChild(empty);
+      return;
+    }
+    queue.forEach(function (item, idx) {
+      var row = document.createElement("div");
+      row.className = "track-row";
+      row.appendChild(thumbNode(item.thumbnail, "sm"));
+      var meta = document.createElement("div");
+      meta.className = "row-meta";
+      var title = document.createElement("div");
+      title.className = "row-title";
+      title.textContent = item.title || "제목 없음";
+      meta.appendChild(title);
+      var sub = document.createElement("div");
+      sub.className = "row-sub";
+      var bits = [];
+      if (item.uploader) { bits.push(item.uploader); }
+      bits.push(item.duration_text || "알 수 없음");
+      if (item.requester) { bits.push("신청: " + item.requester); }
+      sub.textContent = bits.join(" · ");
+      meta.appendChild(sub);
+      row.appendChild(meta);
+      var removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "btn-x";
+      removeBtn.title = "대기열에서 빼기";
+      removeBtn.setAttribute("aria-label", "대기열에서 빼기");
+      removeBtn.textContent = "✕";
+      removeBtn.addEventListener("click", function () {
+        var guildId = currentGuildId();
+        if (!guildId) { return; }
+        sendAction({ action: "queue_remove", guild_id: guildId, index: idx }, removeBtn);
+      });
+      row.appendChild(removeBtn);
+      box.appendChild(row);
+    });
+  }
+
+  function setRunIcons(isPlaying, isPaused) {
+    var showPause = !!isPlaying && !isPaused;
+    [["icon-pause", "icon-play"], ["mini-icon-pause", "mini-icon-play"], ["sheet-icon-pause", "sheet-icon-play"]].forEach(function (pair) {
+      var pauseIcon = $(pair[0]);
+      var playIcon = $(pair[1]);
+      if (pauseIcon) { pauseIcon.hidden = !showPause; }
+      if (playIcon) { playIcon.hidden = showPause; }
+    });
+    ["play-btn", "mini-play-btn", "sheet-play-btn"].forEach(function (id) {
+      var btn = $(id);
+      if (btn) {
+        btn.setAttribute("aria-label", showPause ? "일시정지" : "재생");
+        btn.title = showPause ? "일시정지" : "재생";
+      }
+    });
+  }
+
+  function applyProgress(player) {
+    var cur = player.current;
+    if (!cur) {
+      progress.playing = false;
+      progress.paused = false;
+      progress.base = 0;
+      progress.duration = 0;
+      progress.live = false;
+      state.playerKey = "";
+      renderProgress();
+      return;
+    }
+    var dur = cur.duration_seconds;
+    var live = !!(cur.is_live || dur === null || dur === undefined || Number(dur) <= 0);
+    var pos = Number(player.position_seconds || 0);
+    if (!isFinite(pos) || pos < 0) { pos = 0; }
+    var key = String(player.guild_id || "") + "|" + String(cur.title || "") + "|" + String(dur || 0);
+    var livePos = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
+    if (key !== state.playerKey || Math.abs(pos - livePos) > 2.5) {
+      state.playerKey = key;
+      progress.base = pos;
+      progress.baseAt = performance.now();
+    }
+    progress.duration = live ? 0 : Number(dur);
+    progress.live = live;
+    progress.playing = !!(player.is_playing && !player.is_paused);
+    progress.paused = !!player.is_paused;
+    renderProgress();
+  }
+  function renderProgress() {
+    var elapsed = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
+    if (progress.duration > 0) { elapsed = Math.min(elapsed, progress.duration); }
+    var elapsedEl = $("elapsed");
+    var totalEl = $("total");
+    var fill = $("progress-fill");
+    var knob = $("progress-knob");
+    var elapsedText = fmtClock(elapsed);
+    var totalText = progress.live ? "LIVE" : fmtClock(progress.duration);
+    if (elapsedEl) { elapsedEl.textContent = elapsedText; }
+    if (totalEl) { totalEl.textContent = totalText; }
+    var pct = progress.duration > 0 ? Math.max(0, Math.min(100, elapsed / progress.duration * 100)) : 0;
+    if (fill) { fill.style.width = pct + "%"; }
+    if (knob) { knob.style.left = pct + "%"; }
+    var miniFill = $("mini-progress-fill");
+    if (miniFill) { miniFill.style.width = pct + "%"; }
+    var sheetElapsed = $("sheet-elapsed");
+    if (sheetElapsed) { sheetElapsed.textContent = elapsedText; }
+    var sheetTotal = $("sheet-total");
+    if (sheetTotal) { sheetTotal.textContent = totalText; }
+    var sheetFill = $("sheet-progress-fill");
+    if (sheetFill) { sheetFill.style.width = pct + "%"; }
+    var sheetKnob = $("sheet-progress-knob");
+    if (sheetKnob) { sheetKnob.style.left = pct + "%"; }
+  }
+  setInterval(renderProgress, 250);
+
+  // ----- 공개 상태 탭 (가동일수 · 가동시간 · 핑) -----
+  function renderUptime() {
+    var secs = state.uptimeBase + Math.max(0, (performance.now() - state.uptimeBaseAt) / 1000);
+    var total = Math.floor(secs);
+    var days = Math.floor(total / 86400);
+    var h = Math.floor((total % 86400) / 3600);
+    var m = Math.floor((total % 3600) / 60);
+    var s = total % 60;
+    setText("uptime-days", days >= 1 ? days + "일째" : "0일차");
+    var startEl = $("started-at");
+    if (startEl) { startEl.textContent = state.startedAtText ? state.startedAtText + " 시작" : "—"; }
+    var clock = "";
+    if (days > 0) { clock += days + "일 "; }
+    if (days > 0 || h > 0) { clock += h + "시간 "; }
+    if (days > 0 || h > 0 || m > 0) { clock += m + "분 "; }
+    clock += s + "초";
+    setText("uptime-clock", clock);
+  }
+  setInterval(renderUptime, 1000);
+
+  function applyPublicStatus(data) {
+    var uptime = Number(data.uptime_seconds);
+    if (!isFinite(uptime) || uptime < 0) { uptime = 0; }
+    state.uptimeBase = uptime;
+    state.uptimeBaseAt = performance.now();
+    state.startedAtText = data.started_at_text || "";
+    renderUptime();
+    setText("ping-main", (data.ping_ms === null || data.ping_ms === undefined) ? "측정 중" : data.ping_ms + " ms");
+    var badge = $("online-badge");
+    if (badge) {
+      var online = data.ping_ms !== null && data.ping_ms !== undefined;
+      badge.classList.toggle("offline", !online);
+      badge.textContent = online ? "온라인" : "오프라인";
+    }
+  }
+
+  function updateMuteIcon(volume) {
+    var muted = Number(volume) <= 0;
+    ["mute-btn", "sheet-mute-btn"].forEach(function (id) {
+      var btn = $(id);
+      if (!btn) { return; }
+      btn.textContent = muted ? "🔇" : "🔊";
+      btn.title = muted ? "음소거 해제" : "음소거";
+      btn.setAttribute("aria-label", muted ? "음소거 해제" : "음소거");
+    });
+  }
+
+  function fillThumb(box, url) {
+    if (!box) { return; }
+    box.replaceChildren();
+    if (url && /^https?:\\/\\//i.test(String(url))) {
+      var img = document.createElement("img");
+      img.alt = "";
+      img.src = String(url);
+      img.addEventListener("error", function () { box.replaceChildren(); box.textContent = "🎵"; });
+      box.appendChild(img);
+    } else {
+      box.textContent = "🎵";
+    }
+  }
+
+  function syncVolumeUi(volume) {
+    if (!isFinite(volume)) { volume = 100; }
+    var slider = $("volume-slider");
+    var sheetSlider = $("sheet-volume-slider");
+    if (!state.volumeDragging) {
+      if (slider) { slider.value = String(volume); }
+      if (sheetSlider) { sheetSlider.value = String(volume); }
+      setText("volume-readout", volume + "%");
+      setText("sheet-volume-readout", volume + "%");
+      updateMuteIcon(volume);
+      if (volume > 0) { state.lastVolume = volume; }
+    }
+  }
+
+  function renderPlayer(player) {
+    var cur = player.current;
+    var nowBody = $("now-body");
+    var nowIdle = $("now-idle");
+    var nowArtFallback = $("now-art-fallback");
+    if (cur) {
+      if (nowBody) { nowBody.hidden = false; }
+      if (nowIdle) { nowIdle.hidden = true; }
+      setText("now-title", cur.title);
+      setText("now-uploader", cur.uploader || "채널 정보 없음");
+      setText("now-requester", cur.requester ? "신청자: " + cur.requester : "신청자: 웹 대시보드");
+      setHeroImage("now-art-img", "now-art-fallback", cur.thumbnail);
+    } else {
+      if (nowBody) { nowBody.hidden = true; }
+      if (nowIdle) {
+        nowIdle.hidden = false;
+        nowIdle.textContent = player.connected
+          ? "지금 재생 중인 곡이 없어요. 검색해서 첫 곡을 담아 보세요."
+          : "봇이 음성 채널에 연결되어 있지 않아요. 음성 채널을 고르고 채널 입장을 눌러 주세요.";
+      }
+      setHeroImage("now-art-img", "now-art-fallback", null);
+      if (nowArtFallback) { nowArtFallback.hidden = false; }
+    }
+
+    // 데스크톱 하단 플레이어 바
+    fillThumb($("pb-thumb"), cur ? cur.thumbnail : null);
+    setText("pb-title", cur ? cur.title : "재생 중인 곡이 없어요");
+    setText("pb-uploader", cur ? (cur.uploader || "채널 정보 없음") : (player.channel_name || ""));
+
+    // 모바일 미니플레이어 + 시트
+    fillThumb($("mini-thumb"), cur ? cur.thumbnail : null);
+    setText("mini-title", cur ? cur.title : (player.connected ? "재생 중인 곡이 없어요" : "음성 채널에 연결되어 있지 않아요"));
+    setText("mini-uploader", cur ? (cur.uploader || "채널 정보 없음") : (player.channel_name || ""));
+    setText("sheet-title", cur ? cur.title : "재생 중인 곡이 없어요");
+    setText("sheet-uploader", cur ? (cur.uploader || "채널 정보 없음") : "");
+    setText("sheet-requester", cur ? (cur.requester ? "신청자: " + cur.requester : "신청자: 웹 대시보드") : "");
+    if (cur) {
+      setHeroImage("sheet-art-img", "sheet-art-fallback", cur.thumbnail);
+    } else {
+      setHeroImage("sheet-art-img", "sheet-art-fallback", null);
+    }
+
+    setRunIcons(player.is_playing, player.is_paused);
+
+    var repeat = player.repeat || "off";
+    ["repeat-btn", "sheet-repeat-btn"].forEach(function (id) {
+      var btn = $(id);
+      if (!btn) { return; }
+      btn.classList.toggle("active", repeat !== "off");
+      btn.title = "반복: " + (player.repeat_label || "꺼짐");
+    });
+    ["repeat-tag", "sheet-repeat-tag"].forEach(function (id) {
+      var tag = $(id);
+      if (!tag) { return; }
+      tag.hidden = repeat === "off";
+      tag.textContent = repeat === "one" ? "1" : (repeat === "all" ? "ALL" : "");
+    });
+
+    ["play-btn", "mini-play-btn", "sheet-play-btn"].forEach(function (id) {
+      var btn = $(id);
+      if (btn) { btn.disabled = !cur; }
+    });
+    ["skip-btn", "mini-skip-btn", "sheet-skip-btn"].forEach(function (id) {
+      var btn = $(id);
+      if (btn) { btn.disabled = !cur; }
+    });
+    ["leave-btn", "sheet-leave-btn"].forEach(function (id) {
+      var btn = $(id);
+      if (btn) { btn.disabled = !player.connected; }
+    });
+    var queueClear = $("queue-clear");
+    if (queueClear) { queueClear.disabled = !(player.queue && player.queue.length); }
+
+    var volume = Number(player.volume);
+    syncVolumeUi(volume);
+
+    renderQueue(player.queue || [], player.queue_count || 0);
+    applyProgress(player);
+  }
+
+  // ----- 플레이어 바 · 모바일 미니플레이어 · 시트 버튼 -----
+  function bindAction(ids, action, extra) {
+    ids.forEach(function (id) {
+      var btn = $(id);
+      if (!btn) { return; }
+      btn.addEventListener("click", function (ev) {
+        if (ev && ev.stopPropagation) { ev.stopPropagation(); }
+        var guildId = currentGuildId();
+        if (!guildId) { return; }
+        var payload = { action: action, guild_id: guildId };
+        if (extra) {
+          Object.keys(extra).forEach(function (key) { payload[key] = extra[key]; });
+        }
+        sendAction(payload, btn);
+      });
+    });
+  }
+  bindAction(["play-btn", "mini-play-btn", "sheet-play-btn"], "toggle_pause");
+  bindAction(["skip-btn", "mini-skip-btn", "sheet-skip-btn"], "skip");
+  bindAction(["repeat-btn", "sheet-repeat-btn"], "loop");
+  bindAction(["leave-btn", "sheet-leave-btn"], "leave");
+
+  var queueClearEl = $("queue-clear");
+  if (queueClearEl) {
+    queueClearEl.addEventListener("click", function () {
+      var guildId = currentGuildId();
+      if (!guildId) { return; }
+      sendAction({ action: "queue_clear", guild_id: guildId }, queueClearEl);
+    });
+  }
+  function bindVolumeSlider(slider) {
+    if (!slider) { return; }
+    slider.addEventListener("input", function () {
+      state.volumeDragging = true;
+      var value = Number(slider.value);
+      var other = slider.id === "volume-slider" ? $("sheet-volume-slider") : $("volume-slider");
+      if (other) { other.value = String(value); }
+      setText("volume-readout", value + "%");
+      setText("sheet-volume-readout", value + "%");
+      updateMuteIcon(value);
+    });
+    slider.addEventListener("change", function () {
+      var value = Number(slider.value);
+      state.volumeDragging = false;
+      if (value > 0) { state.lastVolume = value; }
+      var guildId = currentGuildId();
+      if (!guildId) { return; }
+      sendAction({ action: "volume", guild_id: guildId, level: value });
+    });
+  }
+  bindVolumeSlider($("volume-slider"));
+  bindVolumeSlider($("sheet-volume-slider"));
+
+  function toggleMute(btn) {
+    var guildId = currentGuildId();
+    if (!guildId) { return; }
+    var slider = $("volume-slider") || $("sheet-volume-slider");
+    var current = slider ? Number(slider.value) : 100;
+    var target = current > 0 ? 0 : (state.lastVolume > 0 ? state.lastVolume : 100);
+    var desktopSlider = $("volume-slider");
+    var sheetSlider = $("sheet-volume-slider");
+    if (desktopSlider) { desktopSlider.value = String(target); }
+    if (sheetSlider) { sheetSlider.value = String(target); }
+    setText("volume-readout", target + "%");
+    setText("sheet-volume-readout", target + "%");
+    updateMuteIcon(target);
+    state.volumeDragging = false;
+    sendAction({ action: "volume", guild_id: guildId, level: target }, btn);
+  }
+  ["mute-btn", "sheet-mute-btn"].forEach(function (id) {
+    var btn = $(id);
+    if (btn) { btn.addEventListener("click", function () { toggleMute(btn); }); }
+  });
+
+  // ----- 모바일 Now Playing 시트 -----
+  var nowSheet = $("now-sheet");
+  var sheetBackdrop = $("sheet-backdrop");
+  function openSheet() {
+    if (!nowSheet) { return; }
+    nowSheet.classList.add("open");
+    nowSheet.setAttribute("aria-hidden", "false");
+    if (sheetBackdrop) { sheetBackdrop.classList.add("open"); }
+  }
+  function closeSheet() {
+    if (!nowSheet) { return; }
+    nowSheet.classList.remove("open");
+    nowSheet.setAttribute("aria-hidden", "true");
+    if (sheetBackdrop) { sheetBackdrop.classList.remove("open"); }
+  }
+  var miniPlayer = $("mini-player");
+  if (miniPlayer) {
+    miniPlayer.addEventListener("click", openSheet);
+    miniPlayer.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openSheet(); }
+    });
+  }
+  if (sheetBackdrop) { sheetBackdrop.addEventListener("click", closeSheet); }
+  var sheetCloseBtn = $("sheet-close-btn");
+  if (sheetCloseBtn) { sheetCloseBtn.addEventListener("click", closeSheet); }
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") { closeSheet(); }
+  });
+
+  // ----- 공통 액션 전송 -----
   async function sendAction(payload, button) {
     if (button) { button.disabled = true; }
     try {
@@ -1490,11 +3393,11 @@ __ADMIN_STYLE__
         credentials: "same-origin",
         body: JSON.stringify(payload)
       });
-      if (res.status === 401) { window.location.href = "/login"; return; }
       var body = {};
       try { body = await res.json(); } catch (err) { body = {}; }
       if (!res.ok || body.ok === false) {
         showToast(body.error || "명령을 처리하지 못했어요.", "error");
+        if (res.status === 401) { refreshStatus(); }
       } else {
         showToast(body.message || "완료했어요.", "ok");
       }
@@ -1509,12 +3412,43 @@ __ADMIN_STYLE__
     }
   }
 
+  // ----- 상태 적용 -----
+  function applyStatus(data) {
+    state.status = data;
+    if (data.version) {
+      var ver = String(data.version).replace(/^Bot UI\\s*/i, "");
+      setText("version-badge", "v" + ver);
+    }
+    if (data.authenticated === false && IS_ADMIN_PAGE) {
+      // 관리자 화면을 열어 둔 사이 세션이 끝났으면 공개 화면으로 다시 그린다
+      window.location.reload();
+      return;
+    }
+    if (data.bot && data.bot.avatar_url) {
+      [["bot-avatar-img", "bot-avatar-fallback"], ["bot-avatar-img-m", "bot-avatar-fallback-m"]].forEach(function (pair) {
+        var avatarImg = $(pair[0]);
+        var avatarFallback = $(pair[1]);
+        if (!avatarImg) { return; }
+        avatarImg.onload = function () { avatarImg.hidden = false; if (avatarFallback) { avatarFallback.hidden = true; } };
+        avatarImg.onerror = function () { avatarImg.hidden = true; if (avatarFallback) { avatarFallback.hidden = false; } };
+        avatarImg.src = data.bot.avatar_url;
+      });
+    }
+    applyPublicStatus(data);
+    renderGuildSelect(data);
+    renderVoiceSelect(data);
+    if (data.player) { renderPlayer(data.player); }
+    if (typeof applyAdminParts === "function") { applyAdminParts(data); }
+  }
+
   var refreshing = false;
   async function refreshStatus() {
     if (refreshing) { return; }
     refreshing = true;
     try {
-      var res = await fetch("/api/status", {
+      var guildId = currentGuildId();
+      var url = "/api/status" + (guildId ? "?guild_id=" + encodeURIComponent(guildId) : "");
+      var res = await fetch(url, {
         credentials: "same-origin",
         headers: { "Accept": "application/json" }
       });
@@ -1530,8 +3464,53 @@ __ADMIN_STYLE__
     }
   }
 
-  $("refresh-btn").addEventListener("click", function () { refreshStatus(); });
+  // ----- 관리 페이지 비밀번호 게이트 (입력 → /login) -----
+  function initGates() {
+    var forms = Array.prototype.slice.call(document.querySelectorAll("form.gate-form"));
+    forms.forEach(function (form) {
+      form.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        var input = form.querySelector('input[name="password"]');
+        var errorEl = form.parentElement ? form.parentElement.querySelector(".gate-error") : null;
+        var submitBtn = form.querySelector('button[type="submit"]');
+        var password = input ? input.value : "";
+        if (!password) {
+          if (errorEl) { errorEl.textContent = "비밀번호를 입력해 주세요."; errorEl.hidden = false; }
+          return;
+        }
+        if (submitBtn) { submitBtn.disabled = true; }
+        if (errorEl) { errorEl.hidden = true; }
+        try {
+          var res = await fetch("/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            credentials: "same-origin",
+            body: "password=" + encodeURIComponent(password),
+            redirect: "manual"
+          });
+          var success = res.type === "opaqueredirect" || (res.status >= 200 && res.status < 400);
+          if (success) {
+            var check = await fetch("/api/status", { credentials: "same-origin", headers: { "Accept": "application/json" } });
+            var body = {};
+            try { body = await check.json(); } catch (err) { body = {}; }
+            if (body.authenticated === true) {
+              window.location.reload();
+              return;
+            }
+          }
+          if (errorEl) { errorEl.textContent = "비밀번호가 맞지 않아요. 다시 입력해 주세요."; errorEl.hidden = false; }
+          if (input) { input.value = ""; input.focus(); }
+        } catch (err) {
+          form.submit();
+        } finally {
+          if (submitBtn) { submitBtn.disabled = false; }
+        }
+      });
+    });
+  }
+
   if (typeof initAdminParts === "function") { initAdminParts(); }
+  initGates();
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden) { refreshStatus(); }
   });
@@ -1548,82 +3527,107 @@ __ADMIN_SCRIPT__
 # ---------------------------------------------------------------------------
 # 공개 / 관리자 화면 조각 (render_dashboard_html 이 토큰 자리에 끼워 넣는다)
 # ---------------------------------------------------------------------------
-PUBLIC_TOPBAR_HTML = """<a class="btn primary" id="login-link" href="/login">관리자 로그인</a>"""
-ADMIN_TOPBAR_HTML = """<span class="admin-badge" id="admin-badge">관리자</span>
-    <form method="post" action="/logout" class="logout-form">
-      <button type="submit" class="btn ghost">로그아웃</button>
-    </form>"""
+STATUS_PANEL_HTML = """<div class="panel-head">
+  <h2>📊 상태</h2>
+  <span class="online-badge" id="online-badge">온라인</span>
+</div>
+<section class="stat-grid" aria-label="봇 상태">
+  <article class="stat-card">
+    <h3>📅 가동일수</h3>
+    <p class="big" id="uptime-days">—</p>
+    <p class="sub" id="started-at">—</p>
+  </article>
+  <article class="stat-card">
+    <h3>⏱️ 가동시간</h3>
+    <p class="big" id="uptime-clock">—</p>
+    <p class="sub">실시간으로 올라가요</p>
+  </article>
+  <article class="stat-card">
+    <h3>📡 핑</h3>
+    <p class="big" id="ping-main">—</p>
+    <p class="sub" id="ping-sub">디스코드 웹소켓 지연</p>
+  </article>
+</section>"""
 
-ADMIN_STATUS_CARDS_HTML = """<article class="card" id="battery-card">
-      <h2>🔋 배터리</h2>
-      <p class="big" id="battery-main">—</p>
-      <div class="bar" aria-hidden="true"><span id="battery-bar"></span></div>
-      <p class="sub" id="battery-sub">—</p>
-      <p class="warn" id="battery-warn" hidden>⚠️ 배터리가 부족해요! 충전기를 꽂아 주세요.</p>
-    </article>
-    <article class="card">
-      <h2>🧠 RAM</h2>
-      <p class="big" id="ram-main">—</p>
-      <div class="bar" aria-hidden="true"><span id="ram-bar"></span></div>
-      <p class="sub" id="ram-sub">—</p>
-    </article>
-    <article class="card">
-      <h2>💾 저장공간</h2>
-      <p class="big" id="disk-main">—</p>
-      <div class="bar" aria-hidden="true"><span id="disk-bar"></span></div>
-      <p class="sub" id="disk-sub">—</p>
-    </article>"""
+GATE_ADMIN_HTML = """<div class="card gate-card">
+  <div class="gate-icon" aria-hidden="true">🔒</div>
+  <h2 class="gate-title">🔒 관리자 전용</h2>
+  <p class="gate-lead">관리자 비밀번호를 입력하세요</p>
+  <form method="post" action="/login" class="gate-form" data-gate="admin">
+    <label class="sr-only" for="gate-password-admin">관리자 비밀번호</label>
+    <input id="gate-password-admin" name="password" type="password" autocomplete="current-password" placeholder="관리자 비밀번호" required>
+    <button type="submit" class="btn-white">로그인</button>
+  </form>
+  <p class="gate-error" role="alert" hidden></p>
+  <p class="gate-hint">폰 상태와 봇 제어 기능은 관리자 비밀번호를 입력한 뒤 쓸 수 있어요.</p>
+</div>"""
 
-ADMIN_UPTIME_SUB_HTML = """<p class="sub">이전 꺼짐: <span id="shutdown-text">—</span></p>"""
-
-PUBLIC_UPTIME_SUB_HTML = """<p class="sub">봇이 켜져 있는 시간</p>"""
-
-PUBLIC_LOCKED_STATUS_CARD_HTML = """<article class="card locked-card">
-      <h2>🔒 관리자 전용</h2>
-      <p class="locked-text">🔒 관리자 로그인 후 볼 수 있어요</p>
-      <p class="sub">폰 상태 정보는 관리자만 볼 수 있어요.</p>
-      <a class="btn primary" href="/login">관리자 로그인</a>
-    </article>"""
-
-PUBLIC_LOCKED_CONTROL_SECTION_HTML = """<section class="control-section locked-card" aria-labelledby="locked-control-title">
-    <h2 id="locked-control-title">🔒 관리자 전용</h2>
-    <p class="locked-text">🔒 관리자 로그인 후 볼 수 있어요</p>
-    <p class="sub">봇 제어 기능은 관리자만 사용할 수 있어요.</p>
+ADMIN_PANEL_AUTH_HTML = """<div class="panel-head" data-admin-authenticated="1">
+  <h2>🛡️ 관리 페이지</h2>
+  <div class="panel-head-right">
+    <span class="admin-badge" id="admin-badge">관리자</span>
+    <form method="post" action="/logout" class="logout-form" id="logout-form">
+      <button type="submit" class="btn-ghost">로그아웃</button>
+    </form>
+  </div>
+</div>
+<section class="stat-grid" aria-label="폰 상태">
+  <article class="stat-card" id="battery-card">
+    <h3>🔋 배터리</h3>
+    <p class="big" id="battery-main">—</p>
+    <div class="bar" aria-hidden="true"><span id="battery-bar"></span></div>
+    <p class="sub" id="battery-sub">—</p>
+    <p class="warn" id="battery-warn" hidden>⚠️ 배터리가 부족해요! 충전기를 꽂아 주세요.</p>
+  </article>
+  <article class="stat-card" id="ram-card">
+    <h3>🧠 RAM</h3>
+    <p class="big" id="ram-main">—</p>
+    <div class="bar" aria-hidden="true"><span id="ram-bar"></span></div>
+    <p class="sub" id="ram-sub">—</p>
+  </article>
+  <article class="stat-card" id="disk-card">
+    <h3>💾 저장공간</h3>
+    <p class="big" id="disk-main">—</p>
+    <div class="bar" aria-hidden="true"><span id="disk-bar"></span></div>
+    <p class="sub" id="disk-sub">—</p>
+  </article>
+  <article class="stat-card" id="shutdown-card">
+    <h3>🕒 이전 꺼짐</h3>
+    <p class="big" id="shutdown-text">—</p>
+  </article>
+</section>
+<section class="card" aria-label="업데이트 허용 사용자">
+  <div class="card-head"><h2>👥 업데이트 허용 사용자</h2></div>
+  <p class="sub">이 사용자들은 디스코드에서 ?업데이트·?재시작·?상태를 쓸 수 있어요. (봇 주인 + 지정 인원)</p>
+  <div id="allowed-users" class="chips"></div>
+</section>
+<section class="card" aria-label="봇 제어">
+  <div class="card-head"><h2>⚙️ 봇 제어</h2></div>
+  <div class="row" id="main-controls">
+    <button type="button" class="btn-white" id="restart-btn">🔄 봇 재시작</button>
+    <button type="button" class="btn-ghost" id="update-btn">⬇️ 업데이트</button>
+  </div>
+  <div class="confirm-box" id="confirm-box" hidden>
+    <p id="confirm-text"></p>
     <div class="row">
-      <a class="btn primary" href="/login">관리자 로그인</a>
+      <button type="button" class="btn-white" id="confirm-yes">확인</button>
+      <button type="button" class="btn-ghost" id="confirm-no">취소</button>
     </div>
-  </section>"""
+  </div>
+  <p class="hint">업데이트는 깃허브에서 새 코드를 받아 적용한 뒤 봇을 재시작해요. 재시작·업데이트는 확인을 한 번 더 눌러야 실행돼요.</p>
+</section>"""
 
-ADMIN_CONTROL_SECTION_HTML = """<section class="control-section" aria-labelledby="control-title">
-    <h2 id="control-title">⚙️ 봇 제어</h2>
-    <div class="row" id="main-controls">
-      <button type="button" class="btn" id="restart-btn">🔄 봇 재시작</button>
-      <button type="button" class="btn" id="update-btn">⬇️ 업데이트</button>
-    </div>
-    <div class="confirm-box" id="confirm-box" hidden>
-      <p id="confirm-text"></p>
-      <div class="row">
-        <button type="button" class="btn danger" id="confirm-yes">확인</button>
-        <button type="button" class="btn ghost" id="confirm-no">취소</button>
-      </div>
-    </div>
-    <p class="hint">업데이트는 깃허브에서 새 코드를 받아 적용한 뒤 봇을 재시작해요. 재시작·업데이트는 확인을 한 번 더 눌러야 실행돼요.</p>
-  </section>"""
-
-ADMIN_STYLE_CSS = """.bar { height: 6px; border-radius: 999px; background: var(--bar-bg); overflow: hidden; margin: 8px 0 2px; }
-.bar > span { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--bar); transition: width 0.4s ease; }
-.card.low { border-color: var(--danger); background: var(--danger-bg); }
-.card.low .big { color: var(--danger); }
-.card.low .bar > span { background: var(--danger); }
-.warn { margin: 8px 0 0; font-size: 0.8rem; font-weight: 700; color: var(--danger); }
-.confirm-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 12px; background: var(--danger-bg); }
-.confirm-box p { margin: 0; font-weight: 700; font-size: 0.92rem; }
-.hint { margin: 10px 0 0; font-size: 0.78rem; color: var(--muted); }"""
+ADMIN_STYLE_CSS = """#shutdown-card .big { font-size: 0.95rem; font-weight: 700; line-height: 1.4; }
+.confirm-box { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--danger); border-radius: 12px; background: var(--danger-bg); }
+.confirm-box p { font-weight: 700; font-size: 0.92rem; }"""
 
 ADMIN_SCRIPT_JS = """
   var pendingConfirm = null;
 
   function applyAdminParts(data) {
+    if (data.authenticated !== true) { return; }
+    setText("shutdown-text", data.last_shutdown_text);
+
     var bat = data.battery || {};
     var batteryCard = $("battery-card");
     if (batteryCard) {
@@ -1637,13 +3641,15 @@ ADMIN_SCRIPT_JS = """
           parts.push(Number(bat.temp_c).toFixed(1) + "°C");
         }
         setText("battery-sub", parts.length ? parts.join(" · ") : (bat.text || "—"));
-        $("battery-warn").hidden = !bat.low;
+        var warn = $("battery-warn");
+        if (warn) { warn.hidden = !bat.low; }
       } else {
         batteryCard.classList.remove("low");
         setText("battery-main", "—");
         setBar("battery-bar", null);
         setText("battery-sub", "배터리 정보를 읽지 못했어요");
-        $("battery-warn").hidden = true;
+        var warnElse = $("battery-warn");
+        if (warnElse) { warnElse.hidden = true; }
       }
     }
 
@@ -1669,7 +3675,24 @@ ADMIN_SCRIPT_JS = """
       setText("disk-sub", "저장공간 정보를 읽지 못했어요");
     }
 
-    setText("shutdown-text", data.last_shutdown_text);
+    var allowedBox = $("allowed-users");
+    if (allowedBox) {
+      allowedBox.replaceChildren();
+      var users = data.allowed_users || [];
+      if (!users.length) {
+        var none = document.createElement("span");
+        none.className = "sub";
+        none.textContent = "허용된 사용자가 없어요.";
+        allowedBox.appendChild(none);
+      } else {
+        users.forEach(function (uid) {
+          var chip = document.createElement("span");
+          chip.className = "chip";
+          chip.textContent = uid;
+          allowedBox.appendChild(chip);
+        });
+      }
+    }
   }
 
   var CONFIRM_TEXT = {
@@ -1708,6 +3731,18 @@ ADMIN_SCRIPT_JS = """
       closeConfirm();
       if (action) { sendAction({ action: action }); }
     });
+    var logoutForm = $("logout-form");
+    if (logoutForm) {
+      logoutForm.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        try {
+          await fetch("/logout", { method: "POST", credentials: "same-origin", redirect: "manual" });
+          window.location.href = "/";
+        } catch (err) {
+          logoutForm.submit();
+        }
+      });
+    }
   }
 """
 
@@ -1715,32 +3750,31 @@ ADMIN_SCRIPT_JS = """
 def render_dashboard_html(version_text: str, *, authenticated: bool) -> str:
     """대시보드 HTML 을 만든다 (`version_text` 는 이미 html.escape 된 값).
 
-    관리자로 로그인했으면 폰 상태 카드(배터리·RAM·저장공간)와 봇 제어 카드
-    (재시작·업데이트)가 들어간 전체 화면을, 아니면 공개 화면(핑·업타임·음성/서버·
-    재생곡·대기열 + 스킵/일시정지/나가기)과 잠금 안내만 넣는다. 공개 화면 HTML
-    에는 관리자 전용 카드·스크립트 조각이 아예 들어가지 않는다.
+    공개 화면은 뮤직 대시보드(검색·담기·재생 제어·대기열·볼륨)를 열고, `상태`·`관리 페이지`
+    탭에는 관리자 비밀번호 로그인 게이트만 넣는다. 관리자로 로그인하면 상태 카드(핑·업타임·
+    음성 연결)와 폰 상태(배터리·RAM·저장공간·이전 꺼짐)·허용 사용자·봇 제어(재시작·업데이트)
+    가 들어간 전체 화면을 보여 준다. 공개 화면 HTML 에는 관리자 전용 카드·스크립트 조각이
+    아예 들어가지 않는다.
     """
+    version_core = version_text.rsplit(" ", 1)[-1] if " " in version_text else version_text
+    badge = "v" + version_core
     if authenticated:
         replacements = {
-            "__TOPBAR_AUTH__": ADMIN_TOPBAR_HTML,
+            "__VERSION_BADGE__": badge,
+            "__STATUS_PANEL__": STATUS_PANEL_HTML,
+            "__ADMIN_PANEL__": ADMIN_PANEL_AUTH_HTML,
             "__ADMIN_STYLE__": ADMIN_STYLE_CSS,
-            "__ADMIN_STATUS_CARDS__": ADMIN_STATUS_CARDS_HTML,
-            "__UPTIME_SUB__": ADMIN_UPTIME_SUB_HTML,
-            "__LOCKED_STATUS_CARD__": "",
-            "__CONTROL_SECTION__": ADMIN_CONTROL_SECTION_HTML,
             "__ADMIN_SCRIPT__": ADMIN_SCRIPT_JS,
         }
     else:
         replacements = {
-            "__TOPBAR_AUTH__": PUBLIC_TOPBAR_HTML,
+            "__VERSION_BADGE__": badge,
+            "__STATUS_PANEL__": STATUS_PANEL_HTML,
+            "__ADMIN_PANEL__": GATE_ADMIN_HTML,
             "__ADMIN_STYLE__": "",
-            "__ADMIN_STATUS_CARDS__": "",
-            "__UPTIME_SUB__": PUBLIC_UPTIME_SUB_HTML,
-            "__LOCKED_STATUS_CARD__": PUBLIC_LOCKED_STATUS_CARD_HTML,
-            "__CONTROL_SECTION__": PUBLIC_LOCKED_CONTROL_SECTION_HTML,
             "__ADMIN_SCRIPT__": "",
         }
-    page = DASHBOARD_PAGE_HTML.replace("__VERSION_TEXT__", version_text)
+    page = DASHBOARD_PAGE_HTML
     for token, value in replacements.items():
         page = page.replace(token, value)
     return page
