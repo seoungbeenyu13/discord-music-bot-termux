@@ -1741,6 +1741,103 @@ def coerce_volume(value: Any) -> Optional[int]:
     return rounded
 
 
+def clamp_volume(value: Any) -> Optional[int]:
+    """Bot UI 12.4: WebSocket 볼륨 값을 0~100 정수로 보정한다 (숫자가 아니면 None)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return int(max(0, min(100, round(number))))
+
+
+def is_playlist_media_url(url: str) -> bool:
+    """Bot UI 12.4: 재생목록 URL 인지 (빠른 대기열 추가에서 제외하기 위한 검사)."""
+    try:
+        parsed = urllib.parse.urlparse(str(url or "").strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if parsed.path.rstrip("/").lower().endswith("/playlist"):
+        return True
+    if "list=" in (parsed.query or "") and (
+        host.endswith("youtube.com") or host == "youtu.be"
+    ):
+        return True
+    return False
+
+
+def quick_add_metadata(
+    url: Any,
+    *,
+    title: Any = None,
+    uploader: Any = None,
+    duration: Any = None,
+    thumbnail: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """Bot UI 12.4: 검색 결과에서 이미 아는 메타데이터로 지연 대기열 추가용 정보를 만든다.
+
+    제목과 허용된 단일 영상 URL 이 없으면 None (기존 추출 경로로 폴백).
+    """
+    if not isinstance(title, str) or not title.strip():
+        return None
+    url_text = str(url or "").strip()
+    if not is_allowed_media_url(url_text) or is_playlist_media_url(url_text):
+        return None
+    duration_seconds: Optional[float] = None
+    if duration is not None and not isinstance(duration, bool):
+        try:
+            candidate = float(duration)
+            if math.isfinite(candidate) and candidate >= 0:
+                duration_seconds = candidate
+        except (TypeError, ValueError):
+            duration_seconds = None
+    uploader_text = None
+    if isinstance(uploader, str) and uploader.strip():
+        uploader_text = _short_text(uploader.strip(), 80)
+    thumb = _safe_http_url(thumbnail) if isinstance(thumbnail, str) else None
+    return {
+        "url": url_text,
+        "title": _short_text(title.strip(), 200),
+        "uploader": uploader_text,
+        "duration": duration_seconds,
+        "thumbnail": thumb,
+    }
+
+
+def schedule_status_broadcast(bot: Any, guild_id: Any = None) -> None:
+    """봇 코드(재생 시작·종료 등)에서 대시보드 WebSocket 상태 푸시를 안전하게 예약한다.
+
+    대시보드가 없거나 꺼져 있거나 연결된 WebSocket 클라이언트가 없으면 아무 일도 하지 않는다.
+    """
+    try:
+        dashboard = getattr(bot, "web_dashboard", None)
+        if dashboard is None or not getattr(dashboard, "is_running", False):
+            return
+        if not getattr(dashboard, "_ws_clients", None):
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None:
+            # 강한 참조를 유지해 태스크가 중간에 GC 되지 않게 한다
+            scheduler = getattr(dashboard, "schedule_status_broadcast", None)
+            if callable(scheduler):
+                scheduler(guild_id)
+            else:
+                running.create_task(dashboard.broadcast_status(guild_id))
+            return
+        loop = getattr(bot, "loop", None)
+        if loop is not None and not loop.is_closed():
+            asyncio.run_coroutine_threadsafe(dashboard.broadcast_status(guild_id), loop)
+    except Exception:
+        logger.debug("WebSocket 상태 푸시 예약 실패(무시)", exc_info=True)
+
+
 def is_allowed_media_url(url: str) -> bool:
     """담기를 허용할 유튜브 영상 주소인지 확인한다."""
     if not isinstance(url, str):
@@ -2039,6 +2136,10 @@ async def perform_add(
     channel_id: Optional[int] = None,
     requester_name: Optional[str] = None,
     discord_user_id: Optional[str] = None,
+    title: Optional[str] = None,
+    uploader: Optional[str] = None,
+    duration: Optional[Any] = None,
+    thumbnail: Optional[str] = None,
 ) -> Dict[str, Any]:
     """검색 결과·URL·검색어를 대기열에 담고, 유휴 상태면 재생을 시작한다.
 
@@ -2097,6 +2198,63 @@ async def perform_add(
         and not _call_bool(vc, "is_playing")
         and not _call_bool(vc, "is_paused")
     )
+
+    # Bot UI 12.4 — 이미 재생 중일 때 검색 결과의 메타데이터가 함께 오면 yt-dlp 추출을
+    # 기다리지 않고 지연 Track 을 곧바로 대기열에 넣는다 (~0.1초). 스트림은 재생 직전에
+    # resolve_track_stream 이 채우고, 미리 풀기(prefetch)는 백그라운드로 걸어 둔다.
+    quick_meta = quick_add_metadata(
+        target,
+        title=title,
+        uploader=uploader,
+        duration=duration,
+        thumbnail=thumbnail,
+    )
+    active_playback = (
+        state.current is not None
+        or _call_bool(vc, "is_playing")
+        or _call_bool(vc, "is_paused")
+    )
+    if quick_meta is not None and not need_join and not was_idle and active_playback:
+        queue = getattr(state, "queue", None)
+        if queue is not None and hasattr(queue, "append"):
+            bot_mod = _bot_module()
+            lazy_track = bot_mod.Track(
+                title=quick_meta["title"],
+                stream_url="",
+                webpage_url=quick_meta["url"],
+                duration=quick_meta["duration"],
+                requester=WebRequester(requester_name),
+                uploader=quick_meta["uploader"],
+                thumbnail=quick_meta["thumbnail"],
+            )
+            queue.append(lazy_track)
+            # 공백 재생 전에 스트림이 준비되도록 미리 풀기를 백그라운드로 시작한다
+            ensure_prefetch = getattr(bot, "_ensure_prefetch_task", None)
+            if callable(ensure_prefetch):
+                try:
+                    ensure_prefetch(quick_meta["url"])
+                except Exception:
+                    logger.debug("빠른 추가 미리 풀기 예약 실패(무시)", exc_info=True)
+            elif callable(getattr(bot, "prefetch_track_stream", None)):
+                try:
+                    asyncio.create_task(bot.prefetch_track_stream(quick_meta["url"]))
+                except Exception:
+                    logger.debug("빠른 추가 미리 풀기 예약 실패(무시)", exc_info=True)
+            # 디스코드 플레이어 메시지의 대기열 표시도 백그라운드로 가볍게 갱신한다
+            schedule_update = getattr(bot, "request_player_update", None)
+            if callable(schedule_update):
+                try:
+                    schedule_update(state, create_if_missing=False)
+                except Exception:
+                    logger.debug("빠른 추가 플레이어 메시지 갱신 예약 실패(무시)", exc_info=True)
+            return {
+                "ok": True,
+                "action": "add",
+                "added": [serialize_track(lazy_track)],
+                "queue_count": len(queue),
+                "message": f"➕ 대기열에 추가했어요: {_safe_title(lazy_track.title, 60)}",
+                "fast_path": True,
+            }
     started = time.monotonic()
 
     async def _extract_target():
@@ -2899,6 +3057,8 @@ class DashboardServer:
         self._tasks: Set[asyncio.Task] = set()
         self._maintenance_busy = False
         self._last_update: Dict[str, Any] = self._load_persisted_last_update()
+        # Bot UI 12.4: 실시간 WebSocket(/ws/control) 클라이언트 → 구독·권한 정보
+        self._ws_clients: Dict[Any, Dict[str, Any]] = {}
 
     # ----- 웹 업데이트 진행·결과 상태 (관리자 전용 /api/status.last_update) -----
     def _load_persisted_last_update(self) -> Dict[str, Any]:
@@ -3029,6 +3189,8 @@ class DashboardServer:
         app.router.add_get("/api/search", self.handle_search_get)
         app.router.add_post("/api/search", self.handle_search_post)
         app.router.add_post("/api/action", self.handle_action)
+        # Bot UI 12.4: 실시간 볼륨·상태 WebSocket
+        app.router.add_get("/ws/control", self.handle_ws_control)
         # Bot UI 12.0: 소식(공개) · 관리자 소식 작성(관리자) · Discord OAuth2 · 로그아웃
         app.router.add_get("/api/changelog", self.handle_changelog)
         app.router.add_post("/api/notices", self.handle_notice_create)
@@ -3089,6 +3251,13 @@ class DashboardServer:
                 continue
             task.cancel()
         self._tasks.clear()
+        for socket in list(self._ws_clients.keys()):
+            try:
+                if not socket.closed:
+                    await socket.close(code=1001, message=b"dashboard stopping")
+            except Exception:
+                pass
+        self._ws_clients.clear()
         if runner is not None:
             try:
                 await runner.cleanup()
@@ -3647,6 +3816,11 @@ class DashboardServer:
                         requester_name=discord_user.get("display_name"),
                         # Bot UI 12.3: Discord 로그인 사용자는 음성 채널에 있을 때만 담을 수 있다
                         discord_user_id=discord_user.get("id") or None,
+                        # Bot UI 12.4: 검색 결과 메타데이터 — 이미 재생 중이면 지연 대기열 추가
+                        title=data.get("title"),
+                        uploader=data.get("uploader"),
+                        duration=data.get("duration", data.get("duration_seconds")),
+                        thumbnail=data.get("thumbnail"),
                     )
                 elif action in ("loop", "repeat"):
                     result = await perform_loop(self.bot, guild_id, data.get("mode"))
@@ -3695,6 +3869,12 @@ class DashboardServer:
                         result["status"] = status_payload
                     except Exception:
                         logger.exception("웹 대시보드 액션 후 상태를 만들지 못했어요")
+                # Bot UI 12.4: 연결된 WebSocket 클라이언트(폰·폴더블·PC)에 새 상태를 즉시 푸시한다
+                if self._ws_clients:
+                    try:
+                        await self.broadcast_status(guild_id)
+                    except Exception:
+                        logger.debug("WebSocket 상태 푸시 실패(무시)", exc_info=True)
                 return json_response(result)
 
             # 봇 전체 제어 (재시작·업데이트) — 응답을 먼저 돌려주고 조금 뒤에 실행한다
@@ -3726,6 +3906,307 @@ class DashboardServer:
         except Exception:
             logger.exception("웹 대시보드 액션 처리 중 오류: %s", action)
             return _error_response("명령을 처리하지 못했어요.", 500)
+
+    # ----- Bot UI 12.4: 실시간 WebSocket (/ws/control) -----
+    WS_MAX_MESSAGE_BYTES = 16 * 1024
+
+    def _ws_require_auth(self, request: web.Request) -> bool:
+        """Discord OAuth2 가 켜져 있으면 로그인 세션 쿠키가 있어야 한다."""
+        if not discord_oauth_configured(self._environ):
+            return True
+        return self.get_discord_session(request) is not None
+
+    def _ws_client_context(self, request: web.Request) -> Dict[str, Any]:
+        user = self.discord_user_payload(request) or {}
+        return {
+            "authenticated": is_authenticated(request),
+            "visible_guild_ids": self.visible_guild_ids_for(request),
+            "discord_user_id": user.get("id") or None,
+            # 이 클라이언트가 실시간으로 보고 있는 서버 (None = 아직 구독 전)
+            "guild_id": None,
+        }
+
+    def _ws_guild_allowed(self, meta: Dict[str, Any], guild_id: int) -> bool:
+        visible = meta.get("visible_guild_ids")
+        if visible is None:
+            return True
+        return str(guild_id) in visible
+
+    async def _ws_send(self, ws: Any, payload: Dict[str, Any]) -> bool:
+        try:
+            if ws.closed:
+                return False
+            await ws.send_json(payload)
+            return True
+        except Exception:
+            return False
+
+    async def handle_ws_control(self, request: web.Request) -> web.StreamResponse:
+        """`GET /ws/control` — 볼륨 실시간 제어·상태 즉시 푸시용 WebSocket."""
+        if not self._ws_require_auth(request):
+            return _error_response("Discord 로그인이 필요해요.", 401)
+        ws = web.WebSocketResponse(heartbeat=30.0, max_msg_size=self.WS_MAX_MESSAGE_BYTES)
+        await ws.prepare(request)
+        meta = self._ws_client_context(request)
+        self._ws_clients[ws] = meta
+        try:
+            async for msg in ws:
+                if msg.type == web.WSMsgType.TEXT:
+                    await self._handle_ws_text(ws, meta, msg.data)
+                elif msg.type == web.WSMsgType.ERROR:
+                    break
+                elif msg.type in (
+                    web.WSMsgType.CLOSE,
+                    web.WSMsgType.CLOSING,
+                    web.WSMsgType.CLOSED,
+                ):
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("WebSocket 처리 중 오류(무시)", exc_info=True)
+        finally:
+            self._ws_clients.pop(ws, None)
+            if not ws.closed:
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
+        return ws
+
+    async def _handle_ws_text(self, ws: Any, meta: Dict[str, Any], raw: str) -> None:
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            await self._ws_send(
+                ws, {"type": "error", "ok": False, "error": "JSON 메시지를 읽지 못했어요."}
+            )
+            return
+        if not isinstance(data, dict):
+            await self._ws_send(
+                ws, {"type": "error", "ok": False, "error": "JSON 객체가 필요해요."}
+            )
+            return
+        msg_type = data.get("type")
+        if msg_type == "subscribe":
+            raw_gid = data.get("guild_id")
+            if raw_gid in (None, "", 0):
+                meta["guild_id"] = None
+                await self._ws_send(ws, {"type": "subscribed", "guild_id": None, "ok": True})
+                return
+            guild_id = coerce_guild_id(raw_gid)
+            if guild_id is None:
+                await self._ws_send(
+                    ws, {"type": "error", "ok": False, "error": "guild_id 가 필요해요."}
+                )
+                return
+            if not self._ws_guild_allowed(meta, guild_id):
+                await self._ws_send(
+                    ws,
+                    {
+                        "type": "error",
+                        "ok": False,
+                        "guild_id": str(guild_id),
+                        "error": "이 서버를 볼 권한이 없어요.",
+                    },
+                )
+                return
+            meta["guild_id"] = str(guild_id)
+            await self._ws_send(
+                ws, {"type": "subscribed", "guild_id": str(guild_id), "ok": True}
+            )
+            return
+        if msg_type == "volume":
+            await self._handle_ws_volume(ws, meta, data)
+            return
+        if msg_type == "ping":
+            await self._ws_send(ws, {"type": "pong"})
+            return
+        await self._ws_send(
+            ws, {"type": "error", "ok": False, "error": "알 수 없는 메시지 종류예요."}
+        )
+
+    async def _handle_ws_volume(
+        self, ws: Any, meta: Dict[str, Any], data: Dict[str, Any]
+    ) -> None:
+        guild_id = coerce_guild_id(data.get("guild_id"))
+        gid_text = str(guild_id) if guild_id is not None else None
+        if guild_id is None:
+            await self._ws_send(
+                ws,
+                {
+                    "type": "volume_ack",
+                    "ok": False,
+                    "guild_id": None,
+                    "error": "guild_id 가 필요해요.",
+                },
+            )
+            return
+        if not self._ws_guild_allowed(meta, guild_id):
+            await self._ws_send(
+                ws,
+                {
+                    "type": "volume_ack",
+                    "ok": False,
+                    "guild_id": gid_text,
+                    "error": "이 서버를 볼 권한이 없어요.",
+                },
+            )
+            return
+        clamped = clamp_volume(data.get("volume", data.get("level")))
+        if clamped is None:
+            await self._ws_send(
+                ws,
+                {
+                    "type": "volume_ack",
+                    "ok": False,
+                    "guild_id": gid_text,
+                    "error": "볼륨은 0~100 숫자로 보내 주세요.",
+                },
+            )
+            return
+        try:
+            # quiet=True: 무거운 상태 스냅샷·디스코드 메시지 수정을 기다리지 않고
+            # state.volume·source.volume 만 즉시 메모리에서 바꾼다 (디스크 쓰기 없음)
+            result = await perform_volume(self.bot, guild_id, clamped, quiet=True)
+        except ActionError as exc:
+            await self._ws_send(
+                ws,
+                {
+                    "type": "volume_ack",
+                    "ok": False,
+                    "guild_id": gid_text,
+                    "error": exc.message,
+                },
+            )
+            return
+        except Exception:
+            logger.exception("WebSocket 볼륨 처리 중 오류")
+            await self._ws_send(
+                ws,
+                {
+                    "type": "volume_ack",
+                    "ok": False,
+                    "guild_id": gid_text,
+                    "error": "볼륨을 바꾸지 못했어요.",
+                },
+            )
+            return
+        applied = int(result.get("volume", clamped))
+        # 볼륨을 보낸 클라이언트는 이 서버의 실시간 상태 푸시를 자동으로 받는다
+        if meta.get("guild_id") is None:
+            meta["guild_id"] = gid_text
+        is_final = bool(data.get("final"))
+        await self._ws_send(
+            ws,
+            {
+                "type": "volume_ack",
+                "guild_id": gid_text,
+                "volume": applied,
+                "ok": True,
+                "final": is_final,
+                "message": f"🔊 볼륨을 {applied}%로 설정했어요." if is_final else "",
+            },
+        )
+        # 같은 서버를 보고 있는 다른 기기(PC·폰)에도 새 볼륨을 즉시 전파한다
+        await self.broadcast_volume(guild_id, applied, exclude=ws)
+        if is_final:
+            await self.broadcast_status(guild_id)
+
+    def schedule_status_broadcast(
+        self, guild_id: Any = None
+    ) -> Optional[asyncio.Task]:
+        """현재 이벤트 루프에 상태 푸시 태스크를 예약한다 (강한 참조 유지)."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        task = loop.create_task(self.broadcast_status(guild_id))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def broadcast_volume(self, guild_id: Any, volume: int, *, exclude: Any = None) -> int:
+        """같은 길드를 보는 다른 WebSocket 클라이언트에게 볼륨 변경을 전파한다."""
+        gid = coerce_guild_id(guild_id)
+        gid_text = str(gid) if gid is not None else None
+        payload = {"type": "volume", "guild_id": gid_text, "volume": int(volume)}
+        sent = 0
+        for client_ws, meta in list(self._ws_clients.items()):
+            if client_ws is exclude:
+                continue
+            watched = meta.get("guild_id")
+            if gid_text is not None and watched not in (None, gid_text):
+                continue
+            if await self._ws_send(client_ws, payload):
+                sent += 1
+        return sent
+
+    async def broadcast_status(
+        self,
+        guild_id: Any = None,
+        *,
+        status_payload: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        """연결된 WebSocket 클라이언트에게 최신 상태 스냅샷을 즉시 푸시한다.
+
+        클라이언트마다 로그인·Discord 세션·볼 수 있는 서버가 다르므로 각자 권한에 맞는
+        스냅샷을 만들어 보낸다. `guild_id` 가 없으면 각 클라이언트가 구독한 서버 기준.
+        """
+        clients = [
+            (ws, meta) for ws, meta in list(self._ws_clients.items()) if not ws.closed
+        ]
+        if not clients:
+            return 0
+        target_gid = coerce_guild_id(guild_id) if guild_id is not None else None
+        cache: Dict[Any, Dict[str, Any]] = {}
+        sent = 0
+        for ws, meta in clients:
+            watched = meta.get("guild_id")
+            if target_gid is not None:
+                if watched is not None and watched != str(target_gid):
+                    continue
+                gid = target_gid
+            else:
+                gid = coerce_guild_id(watched) if watched else None
+            visible = meta.get("visible_guild_ids")
+            if gid is not None and not self._ws_guild_allowed(meta, gid):
+                continue
+            authenticated = bool(meta.get("authenticated"))
+            key = (
+                authenticated,
+                meta.get("discord_user_id"),
+                tuple(sorted(visible)) if visible is not None else None,
+                str(gid) if gid is not None else None,
+            )
+            payload = cache.get(key)
+            if payload is None:
+                if status_payload is not None and len(clients) == 1:
+                    payload = status_payload
+                else:
+                    try:
+                        payload = await asyncio.to_thread(
+                            build_status_payload,
+                            self.bot,
+                            authenticated=authenticated,
+                            guild_id=gid,
+                            visible_guild_ids=visible,
+                            discord_user_id=meta.get("discord_user_id"),
+                        )
+                    except Exception:
+                        logger.exception("WebSocket 상태 스냅샷을 만들지 못했어요")
+                        continue
+                    payload["ok"] = True
+                    payload["discord_oauth"] = self._discord_oauth_info()
+                    if authenticated:
+                        payload["last_update"] = self.get_last_update()
+                cache[key] = payload
+            gid_text = str(gid) if gid is not None else None
+            if await self._ws_send(
+                ws, {"type": "status", "guild_id": gid_text, "status": payload}
+            ):
+                sent += 1
+        return sent
 
     # ----- 유지보수 태스크 (재시작·업데이트) -----
     def _schedule_maintenance(self, runner_factory, delay: float) -> None:
@@ -3900,13 +4381,16 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --avatar-bg: linear-gradient(135deg, #2b2b31, #18181b);
   --thumb-bg: linear-gradient(135deg, #232328, #161618);
   --art-bg: linear-gradient(135deg, #26262b, #141416);
-  --scrim: linear-gradient(180deg, rgba(11,11,12,0.52) 0%, rgba(11,11,12,0.82) 55%, rgba(11,11,12,0.96) 100%);
+  --scrim: linear-gradient(180deg, rgba(11,11,12,0.36) 0%, rgba(11,11,12,0.66) 55%, rgba(11,11,12,0.88) 100%);
   --sheet-handle: rgba(255,255,255,0.3);
   --backdrop: rgba(0,0,0,0.6);
   --shadow: 0 10px 28px rgba(0,0,0,0.45);
   --shadow-sm: 0 4px 12px rgba(0,0,0,0.45);
   --shadow-mini: 0 8px 22px rgba(0,0,0,0.42);
   --shadow-sheet: 0 -18px 50px rgba(0,0,0,0.55);
+  /* Bot UI 12.4: 검색창에 이어 붙는 결과 드롭다운 표면 */
+  --surface-dropdown: rgba(20,20,23,0.97);
+  --shadow-dropdown: 0 18px 42px rgba(0,0,0,0.55);
 }
 [data-theme="light"] {
   color-scheme: light;
@@ -3933,11 +4417,13 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --avatar-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
   --thumb-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
   --art-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
-  --scrim: linear-gradient(180deg, rgba(243,244,246,0.78) 0%, rgba(243,244,246,0.92) 55%, rgba(243,244,246,1) 100%);
+  --scrim: linear-gradient(180deg, rgba(243,244,246,0.62) 0%, rgba(243,244,246,0.82) 55%, rgba(243,244,246,0.96) 100%);
   --sheet-handle: rgba(17,18,20,0.25);
   --backdrop: rgba(17,18,20,0.32);
   --shadow: 0 10px 28px rgba(17,18,20,0.14);
   --shadow-sm: 0 4px 12px rgba(17,18,20,0.16);
+  --surface-dropdown: #ffffff;
+  --shadow-dropdown: 0 16px 36px rgba(17,18,20,0.16);
   --shadow-mini: 0 8px 22px rgba(17,18,20,0.12);
   --shadow-sheet: 0 -18px 50px rgba(17,18,20,0.18);
 }
@@ -3957,10 +4443,11 @@ h2, h3, p { margin: 0; }
 .ambient-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: var(--bg); }
 .ambient-layer {
   position: absolute; inset: -10%; background-size: cover; background-position: center;
-  transform: scale(1.2); filter: blur(70px) saturate(1.45); opacity: 0;
+  transform: scale(1.2); filter: blur(68px) saturate(1.65); opacity: 0;
   transition: opacity 0.9s ease; will-change: opacity; pointer-events: none;
 }
-.ambient-layer.active { opacity: 0.28; }
+/* Bot UI 12.4: 앨범 아트 색을 더 진하고 선명하게 뒤 배경에 깔아 준다 */
+.ambient-layer.active { opacity: 0.55; }
 .ambient-scrim {
   position: absolute; inset: 0; pointer-events: none;
   background: var(--scrim);
@@ -4018,12 +4505,51 @@ h2, h3, p { margin: 0; }
   border-bottom: 1px solid var(--border);
 }
 .search-form { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+/* Bot UI 12.4: 검색창 + 결과 드롭다운을 하나로 이어 붙인 통합 검색 위젯 */
+.search-shell { position: relative; flex: 1 1 auto; min-width: 0; display: flex; align-items: center; }
+.search-shell .search-form { flex: 1 1 auto; width: 100%; }
 .search-input {
   flex: 1 1 auto; min-width: 0; height: 38px; padding: 0 13px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 0.88rem;
 }
 .search-input::placeholder { color: var(--muted-2); }
 .search-input:focus { outline: none; border-color: var(--border-strong); background: var(--card-3); }
+/* 열린 상태: 검색창 하단 모서리를 평평하게 펴고 결과 패널을 바로 아래에 맞춰 붙인다 */
+.search-shell.is-open .search-form { gap: 0; }
+.search-shell.is-open .search-input {
+  border-top-right-radius: 0; border-bottom-right-radius: 0; border-bottom-left-radius: 0;
+  border-right: 0; border-color: var(--border-strong); background: var(--card-3);
+}
+.search-shell.is-open .search-form .btn-white {
+  border-top-left-radius: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+}
+.search-results-panel {
+  position: absolute; left: 0; right: 0; top: 100%; z-index: 45;
+  display: flex; flex-direction: column; gap: 4px;
+  margin: 0; padding: 10px 14px 12px;
+  background: var(--surface-dropdown); backdrop-filter: blur(18px);
+  border: 1px solid var(--border-strong); border-top: 0;
+  border-top-left-radius: 0; border-top-right-radius: 0; border-radius: 0 0 14px 14px;
+  box-shadow: var(--shadow-dropdown);
+  min-width: 0;
+}
+.search-results-panel .card-head { margin-bottom: 2px; }
+.search-results-panel .track-list { max-height: min(48vh, 360px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; transition: opacity 0.15s ease; }
+.search-results-panel .track-list.is-loading { opacity: 0.5; pointer-events: none; }
+.search-live-status {
+  display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px;
+  background: var(--surface-tint); border: 1px solid var(--border); color: var(--muted);
+  font-size: 0.66rem; font-weight: 700; letter-spacing: 0;
+}
+.search-live-status::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--white);
+  animation: searchPulse 0.75s ease-in-out infinite alternate;
+}
+@keyframes searchPulse { from { opacity: 0.25; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .search-live-status::before { animation: none; }
+  .search-results-panel .track-list { transition: none; }
+}
 .btn-white {
   appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 38px; padding: 0 14px; border-radius: 10px; border: 0; background: var(--white);
@@ -4070,6 +4596,9 @@ h2, h3, p { margin: 0; }
   font-size: 0.78rem; padding: 6px 11px; border-radius: 8px; cursor: pointer; white-space: nowrap;
 }
 .btn-add:disabled { opacity: 0.45; cursor: default; }
+/* Bot UI 12.4: + 추가 즉시 반응하는 대기·완료 상태 */
+.btn-add.is-pending { opacity: 0.72; cursor: progress; }
+.btn-add.is-added { background: var(--ok); color: var(--ink); opacity: 1; }
 /* Bot UI 12.3: Discord 로그인 사용자가 음성 채널에 없을 때 + 추가를 흐리게 — 누르면 안내 토스트 */
 .btn-add.is-blocked, .btn-add[aria-disabled="true"] { opacity: 0.4; filter: grayscale(1); cursor: not-allowed; }
 .btn-x { appearance: none; border: 0; background: transparent; color: var(--muted-2); width: 30px; height: 30px; border-radius: 8px; cursor: pointer; font-size: 0.8rem; flex: 0 0 30px; }
@@ -4303,6 +4832,7 @@ __ADMIN_STYLE__
   .nav-btn { padding: 7px 9px; font-size: 0.82rem; }
   .topbar { padding: 8px 14px; gap: 8px; flex-wrap: wrap; }
   .search-form { flex: 1 1 240px; }
+  .search-shell { flex: 1 1 240px; }
   .voice-controls { flex: 0 1 auto; }
   .voice-controls .select { min-width: 126px; max-width: 170px; }
   .content { padding: 12px 14px; }
@@ -4339,8 +4869,18 @@ __ADMIN_STYLE__
     padding: 6px 12px 8px; background: var(--surface-topbar-solid); border-bottom: 0;
   }
   .search-form { flex: 0 0 auto; width: 100%; gap: 6px; }
+  .search-shell { flex: 0 0 auto; width: 100%; }
   .search-input { height: 38px; border-radius: 999px; padding: 0 14px; font-size: 0.84rem; background: var(--card); border-color: transparent; }
   .search-form .btn-white { height: 38px; border-radius: 999px; padding: 0 14px; font-size: 0.82rem; }
+  .search-shell.is-open .search-input {
+    border-top-left-radius: 999px; border-top-right-radius: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+    background: var(--card-3); border-color: var(--border-strong);
+  }
+  .search-shell.is-open .search-form .btn-white {
+    border-top-right-radius: 999px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+  }
+  .search-results-panel { padding: 8px 10px 10px; max-width: 100%; }
+  .search-results-panel .track-list { max-height: min(46vh, 320px); }
   .voice-controls { flex: 0 0 auto; width: 100%; gap: 6px; }
   .voice-controls .select { flex: 1 1 auto; max-width: none; min-width: 0; width: auto; height: 36px; border-radius: 10px; font-size: 0.8rem; background: var(--card); border-color: transparent; }
   .voice-controls .btn-ghost { height: 36px; border-radius: 10px; padding: 0 12px; font-size: 0.8rem; border-color: transparent; background: var(--card); }
@@ -4567,7 +5107,7 @@ __ADMIN_STYLE__
 .settings-foot { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 0.72rem; color: var(--muted-2); text-align: center; }
 
 /* 라이트 테마 세부 보정 (모바일 규칙 뒤에 둬서 기존 선택자가 먼저 잡히게 한다) */
-[data-theme="light"] .ambient-layer.active { opacity: 0.14; }
+[data-theme="light"] .ambient-layer.active { opacity: 0.30; }
 [data-theme="light"] .toast.error { color: #ffffff; }
 [data-theme="light"] .st-bar.st-online, [data-theme="light"] .st-swatch.online { background: #141518; }
 [data-theme="light"] .st-bar.st-unknown { background: #141518; }
@@ -4650,11 +5190,20 @@ __ADMIN_STYLE__
       <button type="button" class="mh-settings" id="settings-btn-m" aria-label="설정" title="설정">⚙️</button>
     </header>
     <header class="topbar">
-      <form class="search-form" id="search-form" role="search">
-        <label class="sr-only" for="search-input">노래 검색</label>
-        <input id="search-input" class="search-input" type="search" autocomplete="off" maxlength="200" placeholder="노래 제목, 아티스트 또는 YouTube URL 검색...">
-        <button type="submit" class="btn-white" id="search-btn">검색</button>
-      </form>
+      <div class="search-shell" id="search-shell">
+        <form class="search-form" id="search-form" role="search">
+          <label class="sr-only" for="search-input">노래 검색</label>
+          <input id="search-input" class="search-input" type="search" autocomplete="off" maxlength="200" placeholder="노래 제목, 아티스트 또는 YouTube URL 검색...">
+          <button type="submit" class="btn-white" id="search-btn">검색</button>
+        </form>
+        <article class="search-results-panel" id="search-results-card" role="region" aria-label="검색 결과" hidden>
+          <div class="card-head">
+            <h2>🔎 검색 결과 <span class="search-live-status" id="search-live-status" hidden>검색 중…</span></h2>
+            <button type="button" class="btn-text" id="search-close">닫기</button>
+          </div>
+          <div id="search-results" class="track-list"></div>
+        </article>
+      </div>
       <div class="voice-controls">
         <label class="sr-only" for="voice-select">음성 채널 선택</label>
         <select id="voice-select" class="select" aria-label="음성 채널 선택"></select>
@@ -4664,14 +5213,6 @@ __ADMIN_STYLE__
 
     <main class="content">
       <section class="panel" data-panel="music" aria-label="뮤직 대시보드">
-        <article class="card" id="search-results-card" hidden>
-          <div class="card-head">
-            <h2>🔎 검색 결과</h2>
-            <button type="button" class="btn-text" id="search-close">닫기</button>
-          </div>
-          <div id="search-results" class="track-list"></div>
-        </article>
-
         <article class="card now-card" aria-label="지금 재생 중">
           <div class="now-art" id="now-art">
             <span id="now-art-fallback" aria-hidden="true">🎵</span>
@@ -4952,6 +5493,8 @@ __ADMIN_STYLE__
   // 볼륨 실시간 페이더: 드래그 중 ~80ms 마다 조용히 반영하고, 마지막 명령 뒤에는
   // 잠금 시간 동안 늦게 도착한 폴링이 슬라이더를 옛 값으로 되돌리지 못하게 한다
   var VOLUME_LIVE_THROTTLE_MS = 80;
+  // Bot UI 12.4: WebSocket 이 열려 있을 때는 ~28ms(프레임 단위)로 바로바로 보낸다
+  var VOLUME_WS_THROTTLE_MS = 28;
   // 볼륨 잠금: 드래그·터치 시작부터 2.5초 동안, 또는 서버가 새 볼륨(target)을 확인해 줄
   // 때까지 늦게 도착한 폴링·옛 응답이 슬라이더·수치를 옛 값으로 되돌리지 못하게 한다
   var VOLUME_LOCK_MS = 2500;
@@ -5399,11 +5942,58 @@ __ADMIN_STYLE__
   updateNewsDots();
   loadChangelog();
 
-  // ----- 검색 -----
+  // ----- 검색 (Bot UI 12.4: 검색창에 붙은 드롭다운 + 250ms 디바운스 실시간 검색) -----
   var searchInput = $("search-input");
   var searchBtn = $("search-btn");
+  var searchShell = $("search-shell");
   var searchCard = $("search-results-card");
   var searchList = $("search-results");
+  var searchLiveStatus = $("search-live-status");
+  var SEARCH_LIVE_DEBOUNCE_MS = 250;
+  var searchDebounceTimer = null;
+  var searchAbortController = null;
+  var searchSeq = 0;
+  var searchBusy = false;
+  var searchComposing = false;
+  var lastSearchQuery = "";
+
+  function isSearchOpen() {
+    return !!(searchCard && !searchCard.hidden);
+  }
+  function setSearchBusy(busy) {
+    searchBusy = !!busy;
+    if (searchLiveStatus) { searchLiveStatus.hidden = !searchBusy; }
+    if (searchList) { searchList.classList.toggle("is-loading", searchBusy); }
+  }
+  function openSearchDropdown() {
+    if (!searchCard) { return; }
+    searchCard.hidden = false;
+    if (searchShell) { searchShell.classList.add("is-open"); }
+  }
+  function closeSearchDropdown(clearResults) {
+    if (searchCard) { searchCard.hidden = true; }
+    if (searchShell) { searchShell.classList.remove("is-open"); }
+    setSearchBusy(false);
+    if (clearResults && searchList) { searchList.replaceChildren(); }
+  }
+  function clearSearchDebounce() {
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+  }
+  function abortSearchRequest() {
+    if (searchAbortController) {
+      try { searchAbortController.abort(); } catch (err) {}
+      searchAbortController = null;
+    }
+  }
+  function looksLikeUrl(text) {
+    return /^https?:\\/\\//i.test(String(text || "").trim());
+  }
+  function resetSearchState() {
+    clearSearchDebounce();
+    abortSearchRequest();
+    searchSeq += 1;
+    lastSearchQuery = "";
+  }
 
   function thumbNode(url, extraClass) {
     var box = document.createElement("div");
@@ -5478,7 +6068,41 @@ __ADMIN_STYLE__
         var voiceSel = $("voice-select");
         var channelId = voiceSel && voiceSel.value ? voiceSel.value : "";
         if (!channelId) { channelId = preferredUserVoiceChannelId(); }
-        sendAction({ action: "add", guild_id: guildId, url: item.webpage_url, channel_id: channelId || null }, addBtn);
+        if (addBtn.disabled) { return; }
+        // Bot UI 12.4: 누르자마자 추가 중... 표시 — 이미 재생 중이면 서버가 지연 Track 을
+        // 곧바로 대기열에 넣고 status 를 WebSocket 으로 즉시 푸시한다
+        addBtn.disabled = true;
+        addBtn.classList.add("is-pending");
+        addBtn.textContent = "추가 중...";
+        var payload = {
+          action: "add",
+          guild_id: guildId,
+          url: item.webpage_url,
+          channel_id: channelId || null,
+          title: item.title || "",
+          uploader: item.uploader || "",
+          duration: item.duration_seconds,
+          thumbnail: item.thumbnail || ""
+        };
+        Promise.resolve(sendAction(payload, addBtn)).then(function (ok) {
+          addBtn.classList.remove("is-pending");
+          if (!ok) {
+            addBtn.textContent = "+ 추가";
+            addBtn.disabled = false;
+            syncSearchAddButtons();
+            return;
+          }
+          addBtn.classList.add("is-added");
+          addBtn.textContent = "✓ 추가됨";
+          addBtn.disabled = true;
+          setTimeout(function () {
+            if (!document.body.contains(addBtn)) { return; }
+            addBtn.classList.remove("is-added");
+            addBtn.textContent = "+ 추가";
+            addBtn.disabled = false;
+            syncSearchAddButtons();
+          }, 900);
+        });
       });
       row.appendChild(addBtn);
       searchList.appendChild(row);
@@ -5513,41 +6137,119 @@ __ADMIN_STYLE__
     }
   }
 
-  async function doSearch() {
+  async function doSearch(options) {
+    var opts = options || {};
+    var live = !!opts.live;
+    clearSearchDebounce();
     var q = searchInput ? searchInput.value.trim() : "";
-    if (!q) { showToast("검색어를 입력해 주세요.", "error"); if (searchInput) { searchInput.focus(); } return; }
-    if (searchBtn) { searchBtn.disabled = true; searchBtn.textContent = "검색 중…"; }
+    if (!q) {
+      if (live) {
+        // 입력이 비거나 공백만 남으면 드롭다운을 바로 닫는다
+        resetSearchState();
+        closeSearchDropdown(true);
+        return;
+      }
+      showToast("검색어를 입력해 주세요.", "error");
+      if (searchInput) { searchInput.focus(); }
+      return;
+    }
+    if (live && looksLikeUrl(q)) {
+      // URL 은 붙여넣는 도중에 자동 검색하지 않는다 (검색·담기 버튼으로 제출할 때만)
+      resetSearchState();
+      closeSearchDropdown(true);
+      return;
+    }
+    abortSearchRequest();
+    var controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    searchAbortController = controller;
+    var seq = ++searchSeq;
+    lastSearchQuery = q;
+    setSearchBusy(true);
+    if (live) {
+      // 기존 결과가 있으면 흐리게 둔 채 새 결과로 조용히 교체한다 (깜빡임 없음)
+      openSearchDropdown();
+      if (searchList && !searchList.children.length) {
+        var waiting = document.createElement("p");
+        waiting.className = "empty";
+        waiting.textContent = "검색 중…";
+        searchList.appendChild(waiting);
+      }
+    } else if (searchBtn) {
+      searchBtn.disabled = true;
+      searchBtn.textContent = "검색 중…";
+    }
     try {
       var res = await fetch("/api/search?q=" + encodeURIComponent(q), {
         credentials: "same-origin",
-        headers: { "Accept": "application/json" }
+        headers: { "Accept": "application/json" },
+        signal: controller ? controller.signal : undefined
       });
       var body = {};
       try { body = await res.json(); } catch (err) { body = {}; }
+      if (seq !== searchSeq) { return; }  // 늦게 도착한 옛 응답은 버린다
       if (!res.ok || body.ok === false) {
-        showToast(body.error || "검색하지 못했어요.", "error");
+        if (!live) { showToast(body.error || "검색하지 못했어요.", "error"); }
         return;
       }
       renderSearchResults(body.results || []);
-      if (searchCard) { searchCard.hidden = false; }
-      if (searchCard && searchCard.scrollIntoView) { searchCard.scrollIntoView({ behavior: "smooth", block: "start" }); }
+      openSearchDropdown();
     } catch (err) {
+      if (err && err.name === "AbortError") { return; }
+      if (seq !== searchSeq) { return; }
       showToast("서버에 연결하지 못했어요.", "error");
     } finally {
-      if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = "검색"; }
+      if (seq === searchSeq) {
+        setSearchBusy(false);
+        searchAbortController = null;
+        if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = "검색"; }
+      }
     }
   }
+
+  function scheduleLiveSearch() {
+    clearSearchDebounce();
+    var q = searchInput ? searchInput.value.trim() : "";
+    if (!q || looksLikeUrl(q)) { doSearch({ live: true }); return; }
+    // 공백만 붙거나 같은 검색어면 불필요한 요청·취소 없이 그대로 둔다
+    if (q === lastSearchQuery && (isSearchOpen() || searchBusy)) { return; }
+    searchDebounceTimer = setTimeout(function () {
+      searchDebounceTimer = null;
+      doSearch({ live: true });
+    }, SEARCH_LIVE_DEBOUNCE_MS);
+  }
+
   var searchForm = $("search-form");
   if (searchForm) {
+    // Enter · 검색 버튼은 디바운스 없이 바로 검색한다
     searchForm.addEventListener("submit", function (ev) { ev.preventDefault(); doSearch(); });
+  }
+  if (searchInput) {
+    searchInput.addEventListener("compositionstart", function () { searchComposing = true; });
+    searchInput.addEventListener("compositionend", function () { searchComposing = false; scheduleLiveSearch(); });
+    searchInput.addEventListener("input", function (ev) {
+      if (searchComposing || (ev && ev.isComposing)) { return; }
+      scheduleLiveSearch();
+    });
   }
   var searchClose = $("search-close");
   if (searchClose) {
     searchClose.addEventListener("click", function () {
-      if (searchCard) { searchCard.hidden = true; }
-      if (searchList) { searchList.replaceChildren(); }
+      resetSearchState();
+      closeSearchDropdown(true);
     });
   }
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && isSearchOpen()) {
+      resetSearchState();
+      closeSearchDropdown(true);
+    }
+  });
+  document.addEventListener("pointerdown", function (ev) {
+    if (!isSearchOpen()) { return; }
+    if (searchShell && ev.target && searchShell.contains(ev.target)) { return; }
+    resetSearchState();
+    closeSearchDropdown(true);
+  });
 
   // ----- 서버 · 음성 채널 선택 -----
   var guildSelects = [$("guild-select"), $("guild-select-m")].filter(Boolean);
@@ -5564,6 +6266,8 @@ __ADMIN_STYLE__
       guildSelects.forEach(function (other) {
         if (other !== sel) { other.value = sel.value; }
       });
+      wsSubscribedGuildId = "";
+      subscribeControlWs(state.selectedGuildId);
       refreshStatus();
     });
   });
@@ -6396,7 +7100,9 @@ __ADMIN_STYLE__
     if (state.volumePending === null) { return; }
     var guildId = currentGuildId();
     if (!guildId) { state.volumePending = null; state.volumePendingFinal = false; return; }
-    var wait = state.volumePendingFinal ? 0 : (VOLUME_LIVE_THROTTLE_MS - (Date.now() - state.volumeLastSentAt));
+    var wsReady = wsIsOpen();
+    var throttleMs = wsReady ? VOLUME_WS_THROTTLE_MS : VOLUME_LIVE_THROTTLE_MS;
+    var wait = state.volumePendingFinal ? 0 : (throttleMs - (Date.now() - state.volumeLastSentAt));
     if (wait > 0) {
       if (!state.volumeTimer) {
         state.volumeTimer = setTimeout(function () {
@@ -6411,6 +7117,15 @@ __ADMIN_STYLE__
     var isFinal = !!state.volumePendingFinal && !state.volumeDragging;
     state.volumePending = null;
     state.volumePendingFinal = false;
+    if (wsReady && sendVolumeOverWs(guildId, level, isFinal)) {
+      // Bot UI 12.4: WebSocket 이 열려 있으면 HTTP POST 없이 즉시 보낸다.
+      // 결과(volume_ack)와 상태 푸시도 WebSocket 으로 따라온다 (HTTP POST 는 자동 폴백).
+      state.volumeLastSentAt = Date.now();
+      state.volumeSeq += 1;
+      state.volumeLockUntil = Math.max(state.volumeLockUntil, Date.now() + VOLUME_LOCK_MS);
+      if (state.volumePending !== null) { flushVolumeSend(); }
+      return;
+    }
     var seq = ++state.volumeSeq;
     state.volumeLastSentAt = Date.now();
     state.volumeInFlight = true;
@@ -6523,6 +7238,131 @@ __ADMIN_STYLE__
   bindVolumeSlider($("volume-slider"));
   bindVolumeSlider($("sheet-volume-slider"));
 
+  // ----- Bot UI 12.4: 실시간 WebSocket (/ws/control) — 볼륨 즉시 반영 + 상태 실시간 푸시 -----
+  var controlWs = null;
+  var wsReconnectAttempts = 0;
+  var wsReconnectTimer = null;
+  var wsSubscribedGuildId = "";
+  var wsLastStatusAt = 0;
+  var WS_ALIVE_POLL_MS = 12000;
+
+  function wsIsOpen() {
+    return !!(controlWs && controlWs.readyState === 1); // WebSocket.OPEN === 1
+  }
+  function controlWsUrl() {
+    var scheme = (window.location.protocol === "https:") ? "wss://" : "ws://";
+    return scheme + window.location.host + "/ws/control";
+  }
+  function sendControlWs(payload) {
+    if (!wsIsOpen()) { return false; }
+    try {
+      controlWs.send(JSON.stringify(payload));
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+  function subscribeControlWs(guildId) {
+    var gid = String(guildId || "");
+    if (!wsIsOpen()) { wsSubscribedGuildId = ""; return; }
+    if (gid === wsSubscribedGuildId) { return; }
+    wsSubscribedGuildId = gid;
+    sendControlWs({ type: "subscribe", guild_id: gid || null });
+  }
+  function sendVolumeOverWs(guildId, level, isFinal) {
+    if (!wsIsOpen()) { return false; }
+    var payload = { type: "volume", guild_id: String(guildId), volume: level };
+    if (isFinal) { payload.final = true; }
+    return sendControlWs(payload);
+  }
+  function scheduleControlWsReconnect() {
+    if (wsReconnectTimer) { return; }
+    // 지수 백오프: 0.5s → 1s → 2s → 4s → 8s → 15s (최대 15초)
+    var delay = Math.min(15000, 500 * Math.pow(2, Math.min(wsReconnectAttempts, 6)));
+    wsReconnectAttempts += 1;
+    wsReconnectTimer = setTimeout(function () {
+      wsReconnectTimer = null;
+      connectControlWs();
+    }, delay);
+  }
+  function handleControlWsMessage(msg) {
+    if (!msg || typeof msg !== "object") { return; }
+    if (msg.type === "status" && msg.status && typeof msg.status === "object") {
+      var incomingGuild = String(msg.status.selected_guild_id || msg.guild_id || "");
+      var activeGuild = currentGuildId();
+      if (incomingGuild && activeGuild && incomingGuild !== activeGuild) { return; }
+      wsLastStatusAt = Date.now();
+      // 진행 중인 HTTP 폴링·액션 응답이 늦게 도착해 새 상태를 덮지 못하게 seq 를 앞지르게 한다
+      appliedSeq = ++statusSeq;
+      if (statusController && statusController.abort) {
+        try { statusController.abort(); } catch (err) {}
+        statusController = null;
+      }
+      applyStatus(msg.status);
+      setSync("실시간 연결 · " + timeText() + " 갱신", false);
+      return;
+    }
+    if (msg.type === "volume_ack" || msg.type === "volume") {
+      if (msg.guild_id && currentGuildId() && String(msg.guild_id) !== currentGuildId()) { return; }
+      if (msg.type === "volume_ack" && msg.ok === false) {
+        if (msg.error) { showToast(msg.error, "error"); }
+        state.volumeLockUntil = Math.max(state.volumeLockUntil, Date.now() + VOLUME_CONFIRM_LOCK_MS);
+        return;
+      }
+      var vol = Number(msg.volume);
+      if (!isFinite(vol)) { return; }
+      if (msg.type === "volume_ack") {
+        // 내가 보낸 볼륨의 응답: target 과 같을 때만 잠금을 풀고 반영한다
+        syncVolumeUi(vol);
+        if (msg.final && msg.message) { showToast(msg.message, "ok"); }
+      } else if (!state.volumeDragging && Date.now() >= state.volumeLockUntil) {
+        // 다른 기기에서 바꾼 볼륨이 실시간으로 따라온다 (드래그·잠금 중에는 슬라이더를 빼앗지 않는다)
+        state.volumeLockUntil = 0;
+        state.volumeTarget = Math.round(vol);
+        syncVolumeUi(vol);
+      }
+      return;
+    }
+    if (msg.type === "error" && msg.error) {
+      showToast(msg.error, "error");
+    }
+  }
+  function connectControlWs() {
+    if (typeof WebSocket === "undefined") { return; }
+    if (controlWs && (controlWs.readyState === 0 || controlWs.readyState === 1)) { return; }
+    var socket = null;
+    try { socket = new WebSocket(controlWsUrl()); } catch (err) { scheduleControlWsReconnect(); return; }
+    controlWs = socket;
+    wsSubscribedGuildId = "";
+    socket.onopen = function () {
+      if (socket !== controlWs) { return; }
+      wsReconnectAttempts = 0;
+      var gid = currentGuildId();
+      if (gid) { subscribeControlWs(gid); }
+      if (state.volumePending !== null) { flushVolumeSend(); }
+      refreshStatus(true);
+    };
+    socket.onmessage = function (ev) {
+      if (socket !== controlWs) { return; }
+      var msg = null;
+      try { msg = JSON.parse(ev.data); } catch (err) { return; }
+      handleControlWsMessage(msg);
+    };
+    socket.onclose = function () {
+      if (socket !== controlWs) { return; }
+      controlWs = null;
+      wsSubscribedGuildId = "";
+      scheduleControlWsReconnect();
+      // WebSocket 이 끊기면 1.5초 HTTP 폴링이 자동으로 다시 살아난다
+      refreshStatus(true);
+    };
+    socket.onerror = function () {
+      if (socket !== controlWs) { return; }
+      try { socket.close(); } catch (err) {}
+    };
+  }
+  connectControlWs();
+
   function toggleMute(btn) {
     var guildId = currentGuildId();
     if (!guildId) { return; }
@@ -6624,6 +7464,7 @@ __ADMIN_STYLE__
   // ----- 공통 액션 전송 -----
   async function sendAction(payload, button) {
     if (button) { button.disabled = true; }
+    var actionOk = false;
     try {
       var res = await fetch("/api/action", {
         method: "POST",
@@ -6637,6 +7478,7 @@ __ADMIN_STYLE__
         showToast(body.error || "명령을 처리하지 못했어요.", "error");
         if (res.status === 401) { refreshStatus(true); }
       } else {
+        actionOk = true;
         showToast(body.message || "완료했어요.", "ok");
         if (body.status && typeof body.status === "object") {
           // 액션 응답에 담긴 최신 스냅샷으로 폴링을 기다리지 않고 즉시 화면을 갱신한다
@@ -6649,7 +7491,7 @@ __ADMIN_STYLE__
         }
       }
       if (typeof onActionDone === "function" && onActionDone(payload)) {
-        return;
+        return actionOk;
       }
       refreshStatus(true);
     } catch (err) {
@@ -6657,6 +7499,7 @@ __ADMIN_STYLE__
     } finally {
       if (button && document.body.contains(button)) { button.disabled = false; }
     }
+    return actionOk;
   }
 
   // ----- 상태 적용 -----
@@ -6694,6 +7537,7 @@ __ADMIN_STYLE__
     applyPublicStatus(data);
     renderGuildSelect(data);
     renderVoiceSelect(data);
+    if (wsIsOpen()) { subscribeControlWs(currentGuildId()); }
     // Bot UI 12.3: 로그인 사용자의 음성 채널 입장 여부에 따라 검색 결과 `+ 추가` 모양 갱신
     syncSearchAddButtons();
     if (data.player) { renderPlayer(data.player); }
@@ -6708,6 +7552,9 @@ __ADMIN_STYLE__
   var pollTimer = null;
   async function refreshStatus(force) {
     if (document.hidden && !force) { return; }
+    // Bot UI 12.4: WebSocket 실시간 푸시가 살아 있으면 1.5초 폴링은 쉬고 가끔만 안전 확인한다
+    // (WebSocket 이 끊기면 wsIsOpen() 이 false 가 되어 곧바로 1.5초 HTTP 폴링으로 폴백된다)
+    if (!force && wsIsOpen() && (Date.now() - wsLastStatusAt) < WS_ALIVE_POLL_MS) { return; }
     var seq = ++statusSeq;
     if (statusController && statusController.abort) {
       try { statusController.abort(); } catch (err) {}

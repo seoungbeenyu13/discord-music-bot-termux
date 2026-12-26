@@ -69,7 +69,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "12.3"
+DEFAULT_BOT_UI_VERSION = "12.4"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -102,7 +102,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(12.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(12.4)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -113,19 +113,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 12.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 12.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟒*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -8245,6 +8245,16 @@ class MusicBot(commands.Bot):
             logger.exception("슬래시 명령어 동기화 실패 — 봇은 계속 실행합니다.")
 
     # ----- 실시간 웹 대시보드 (web_dashboard.py) -----
+    def _notify_dashboard_status(self, guild_id: Optional[int] = None) -> None:
+        """Bot UI 12.4: 재생·대기열 변화를 웹 대시보드 WebSocket 클라이언트에 즉시 푸시한다.
+
+        대시보드가 없거나 오류가 나도 재생 흐름을 막지 않도록 모든 예외를 삼킨다.
+        """
+        try:
+            web_dashboard.schedule_status_broadcast(self, guild_id)
+        except Exception:
+            logger.debug("웹 대시보드 상태 푸시 예약 실패(무시)", exc_info=True)
+
     async def start_web_dashboard(self) -> bool:
         """실시간 웹 대시보드 서버를 시작한다. 이미 떠 있으면 다시 켜지 않는다.
 
@@ -9538,6 +9548,8 @@ class MusicBot(commands.Bot):
             return
         state = self.get_state(guild_id)
         await self.advance(guild, state, finished_token=token, error=error)
+        # Bot UI 12.4: 곡이 끝나 다음 곡으로 넘어간 직후 대시보드에 즉시 알린다
+        self._notify_dashboard_status(guild_id)
 
     @staticmethod
     def _snapshot_pipe_failure(
@@ -10074,6 +10086,8 @@ class MusicBot(commands.Bot):
                     if callable(start_reader):
                         start_reader()
                     state.current_started_at = time.monotonic()
+                    # Bot UI 12.4: 곡이 시작되자마자 웹 대시보드에 새 상태를 푸시한다
+                    self._notify_dashboard_status(guild.id)
                     # 단계별 소요 시간을 Termux 로그 한 줄로 남긴다 (다음 ?재생 때 병목 진단용)
                     logger.info(
                         "%s",
@@ -10126,6 +10140,8 @@ class MusicBot(commands.Bot):
             state.current_started_at = None
             state.token += 1
             self.request_player_update(state, create_if_missing=True)
+            # Bot UI 12.4: 곡이 끝나 멈출 때도 대시보드에 즉시 알린다
+            self._notify_dashboard_status(guild.id)
 
     async def seek_current(
         self, guild: discord.Guild, state: GuildState, position_seconds: float
@@ -11029,7 +11045,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟒*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
