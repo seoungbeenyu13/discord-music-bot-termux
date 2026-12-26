@@ -532,7 +532,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v12.0" in page
+        assert "v12.1" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -596,7 +596,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
             SECRET_TOKEN_SENTINEL,
         ):
             assert hidden not in page, hidden
-        # Bot UI 12.0: ⚙️ 설정 모달의 로그아웃 버튼은 로그인 전에는 숨겨져 있다
+        # Bot UI 12.1: ⚙️ 설정 모달의 로그아웃 버튼은 로그인 전에는 숨겨져 있다
         assert 'id="settings-logout-btn" hidden' in page
         assert "confirm(" not in page
         assert "<script src" not in page
@@ -610,7 +610,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 12.0"
+        assert payload["version"] == "Bot UI 12.1"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -756,7 +756,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 12.0"
+        assert payload["version"] == "Bot UI 12.1"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -816,7 +816,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v12.0" in page
+        assert "Bot UI" in page and "v12.1" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1004,7 +1004,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
 
     payload = web_dashboard.build_status_payload(bot, authenticated=False)
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 12.0"
+    assert payload["version"] == "Bot UI 12.1"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2194,7 +2194,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 12.0",
+        "Bot UI 12.1",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2213,7 +2213,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 12.0",
+        "Bot UI 12.1",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2234,8 +2234,8 @@ def test_dashboard_documents_env_gitignore_and_readme():
 
 
 def test_rendered_pages_have_responsive_mobile_ui_and_3tab_structure():
-    pub = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
-    adm = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=True)
+    pub = web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=True)
 
     for page in (pub, adm):
         # 3탭 구조와 반응형 브레이크포인트
@@ -2306,7 +2306,7 @@ def test_search_normalize_and_media_url_helpers():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 12.0 — 실제 봇 이름 표시 · 모바일 탭/오버레이 · 앰비언트 배경 · 빠른 갱신
+# Bot UI 12.1 — 실제 봇 이름 표시 · 모바일 탭/오버레이 · 앰비언트 배경 · 빠른 갱신
 # ---------------------------------------------------------------------------
 def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
     bot, guild, _vc, _state = make_playing_bot(tmp_path)
@@ -2343,11 +2343,11 @@ def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
 
     # 서버 렌더 초기값도 HTML 이스케이프한다
     escaped = web_dashboard.render_dashboard_html(
-        "Bot UI 12.0", authenticated=False, bot_name="<b>x&y</b>"
+        "Bot UI 12.1", authenticated=False, bot_name="<b>x&y</b>"
     )
     assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in escaped
     assert "<b>x&y</b>" not in escaped
-    assert web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
+    assert web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
 
 
 def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
@@ -2355,7 +2355,7 @@ def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 12.0", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.1", authenticated=auth, bot_name="리마인"
         )
         # 모바일 하단 탭 버튼 3개가 모두 유효한 data-tab 을 갖고 JS 가 함께 바인딩한다
         for tab in ("music", "status", "admin"):
@@ -2432,7 +2432,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 12.0"
+        assert body["status"]["version"] == "Bot UI 12.1"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -2443,7 +2443,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
     run_with_client(server, scenario)
 
     assert web_dashboard.AUTO_REFRESH_SECONDS == 1.5
-    page = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
+    page = web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=False)
     for needle in (
         "POLL_INTERVAL_MS = 1500",
         "new AbortController()",
@@ -2634,7 +2634,7 @@ def test_seek_offset_ffmpeg_before_options():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 12.0 — 가동일수 누적 저장 (KST 달력 날짜 기준) · 누적 가동시간
+# Bot UI 12.1 — 가동일수 누적 저장 (KST 달력 날짜 기준) · 누적 가동시간
 # ---------------------------------------------------------------------------
 KST_TZ = datetime.timezone(datetime.timedelta(hours=9))
 
@@ -2796,7 +2796,7 @@ def test_status_tab_cards_show_cumulative_days_and_session_clock():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 12.0", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.1", authenticated=auth, bot_name="리마인"
         )
         assert 'id="uptime-days"' in page
         assert 'id="uptime-clock"' in page
@@ -2823,14 +2823,14 @@ def test_status_tab_cards_show_cumulative_days_and_session_clock():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 12.0 — 볼륨 실시간 페이더 · 탐색(seek) 잠금 · 재생 아이콘 · 웹 업데이트 상태
+# Bot UI 12.1 — 볼륨 실시간 페이더 · 탐색(seek) 잠금 · 재생 아이콘 · 웹 업데이트 상태
 # ---------------------------------------------------------------------------
 def test_volume_slider_is_live_throttled_with_stale_poll_protection():
     import esprima
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 12.0", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.1", authenticated=auth, bot_name="리마인"
         )
         # 드래그(input) 중에도 조용히 ~80ms 마다 서버 볼륨을 바꾼다
         assert "VOLUME_LIVE_THROTTLE_MS = 80" in page
@@ -2871,7 +2871,7 @@ def test_volume_slider_is_live_throttled_with_stale_poll_protection():
 def test_seek_slider_has_lock_and_sequence_protection():
     import esprima
 
-    page = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
+    page = web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=False)
     assert "SEEK_LOCK_MS = 2500" in page
     assert "SEEK_CONFIRM_LOCK_MS = 1800" in page
     assert "seekLockUntil" in page and "seekSeq" in page and "state.seeking" in page
@@ -2900,10 +2900,10 @@ def test_seek_slider_has_lock_and_sequence_protection():
 
 
 def test_volume_lock_is_not_reset_on_success_and_pointer_touchstart_guard_wired():
-    """Bot UI 12.0 — 볼륨 잠금이 성공 응답에서 0 으로 풀리지 않고, 포인터·터치 시작 즉시 잡히는지."""
+    """Bot UI 12.1 — 볼륨 잠금이 성공 응답에서 0 으로 풀리지 않고, 포인터·터치 시작 즉시 잡히는지."""
     import esprima
 
-    page = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
+    page = web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=False)
 
     # 2.5초 잠금 + 서버 확인 뒤 1.8초 유지
     assert "VOLUME_LOCK_MS = 2500" in page
@@ -2993,8 +2993,8 @@ def test_rapid_volume_actions_update_state_and_source_in_order(tmp_path):
 def test_play_pause_svg_icons_toggle_via_attributes_not_hidden_property():
     import esprima
 
-    pub = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
-    adm = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=True)
+    pub = web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=True)
     for page in (pub, adm):
         # SVGElement 는 el.hidden 프로퍼티가 hidden 속성으로 이어지지 않는다 — 쓰지 않는다
         assert "pauseIcon.hidden" not in page
@@ -3129,7 +3129,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "12.0"
+    assert stages[-1]["version"] == "12.1"
     assert bot.restart_calls == 1
 
 
@@ -3141,13 +3141,13 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
     bot.resolve_startup_greeting_channel_id = lambda: 777000111
 
     saved = web_dashboard.persist_web_update_note(
-        bot, commits=["새 기능"], version="12.0"
+        bot, commits=["새 기능"], version="12.1"
     )
     assert saved is True
     record = json.loads(status_path.read_text(encoding="utf-8"))
     assert record["startup_channel_id"] == 777000111
     assert record["last_web_update"]["commits"] == ["새 기능"]
-    assert record["last_web_update"]["version"] == "12.0"
+    assert record["last_web_update"]["version"] == "12.1"
     assert record["last_web_update"]["status"] == "updated"
 
     # 저장된 메모는 재시작 뒤 새 대시보드 서버의 last_update 로 이어진다
@@ -3155,7 +3155,7 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
     info = server.get_last_update()
     assert info["status"] == "updated"
     assert info["commits"] == ["새 기능"]
-    assert info["version"] == "12.0"
+    assert info["version"] == "12.1"
     assert info["updated_at"] is not None and info["updated_at_text"]
 
     # 채널을 모르면 새 채널을 지어내지 않는다
@@ -3163,7 +3163,7 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
     bot2 = DummyBot(tmp_path)
     bot2.status_file_path = str(status_path2)
     bot2.resolve_startup_greeting_channel_id = lambda: None
-    web_dashboard.persist_web_update_note(bot2, commits=["x"], version="12.0")
+    web_dashboard.persist_web_update_note(bot2, commits=["x"], version="12.1")
     record2 = json.loads(status_path2.read_text(encoding="utf-8"))
     assert "startup_channel_id" not in record2
     # 생존·종료 기록을 다시 써도 시작 채널·업데이트 메모가 유지된다
@@ -3178,9 +3178,9 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 12.0 — 소식(CHANGELOG · 관리자 공지) · 테마/설정 · Discord OAuth2
+# Bot UI 12.1 — 소식(CHANGELOG · 관리자 공지) · 테마/설정 · Discord OAuth2
 # ---------------------------------------------------------------------------
-def test_changelog_api_returns_ordered_entries_starting_with_12_0(tmp_path):
+def test_changelog_api_returns_ordered_entries_starting_with_12_1(tmp_path):
     bot = DummyBot(tmp_path)
     server = make_server(bot, tmp_path)
 
@@ -3190,24 +3190,29 @@ def test_changelog_api_returns_ordered_entries_starting_with_12_0(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        assert entries[0]["version"] == "12.0"
-        assert entries[0]["id"] == "v12.0"
-        assert entries[0]["title"].startswith("[Bot UI 12.0]")
-        assert "배속" in entries[0]["title"]
+        assert entries[0]["version"] == "12.1"
+        assert entries[0]["id"] == "v12.1"
+        assert entries[0]["title"].startswith("[Bot UI 12.1]")
+        assert "설정" in entries[0]["title"]
+        assert "로그인" in entries[0]["title"]
         assert entries[0]["date"] == "2026-12-26"
         assert entries[0]["date_text"] == "12. 26."
         assert entries[0]["date_full"] == "2026년 12월 26일"
         assert entries[0]["tag"] == "업데이트"
         assert entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 4
+        # 12.0 항목은 그대로 남아 있다
+        assert entries[1]["version"] == "12.0"
+        assert entries[1]["id"] == "v12.0"
+        assert "배속" in entries[1]["title"]
         versions = [entry["version"] for entry in entries if entry["version"]]
-        assert versions[:6] == ["12.0", "11.5", "11.4", "11.3", "11.2", "11.1"]
+        assert versions[:7] == ["12.1", "12.0", "11.5", "11.4", "11.3", "11.2", "11.1"]
         for expected in ("11.0", "10.5", "10.4", "10.3", "10.2", "10.1"):
             assert expected in versions
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "12.0"
+        assert body["latest_version"] == "12.1"
 
     run_with_client(server, scenario)
 
@@ -3215,8 +3220,8 @@ def test_changelog_api_returns_ordered_entries_starting_with_12_0(tmp_path):
 def test_dashboard_12_0_has_news_tab_settings_theme_and_red_dot_ui():
     import esprima
 
-    pub = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False, bot_name="리마인")
-    adm = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=True, bot_name="리마인")
+    pub = web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=False, bot_name="리마인")
+    adm = web_dashboard.render_dashboard_html("Bot UI 12.1", authenticated=True, bot_name="리마인")
     for page in (pub, adm):
         # 4탭(뮤직 · 소식 · 상태 · 관리) — 데스크톱 사이드바와 모바일 하단 탭 바 모두
         for tab in ("music", "news", "status", "admin"):
@@ -3348,7 +3353,7 @@ def test_admin_notices_crud_persist_to_notices_json_and_appear_in_changelog(tmp_
         # entries 맨 위에 사용자 소식이 온다
         assert body["entries"][0]["id"] == notice["id"]
         assert body["entries"][0]["custom"] is True
-        assert any(e["version"] == "12.0" for e in body["entries"])
+        assert any(e["version"] == "12.1" for e in body["entries"])
 
         # 로그아웃해도 공개 /api/changelog 에서 보인다
         await client.post("/api/logout")
@@ -3369,7 +3374,7 @@ def test_admin_notices_crud_persist_to_notices_json_and_appear_in_changelog(tmp_
         assert not any(e["id"] == notice["id"] for e in del_body["entries"])
         # CHANGELOG.json 항목은 지워지지 않는다
         assert any(
-            e["version"] == "12.0" and e["custom"] is False for e in del_body["entries"]
+            e["version"] == "12.1" and e["custom"] is False for e in del_body["entries"]
         )
         stored_after = json.loads(notices_path.read_text(encoding="utf-8"))
         assert stored_after["notices"] == []
@@ -3399,6 +3404,8 @@ def test_discord_oauth_falls_back_gracefully_when_env_missing(tmp_path):
         assert status["discord_oauth"]["configured"] is False
         # 대시보드 HTML 은 기존처럼 공개 모드로 동작한다 (로그인 버튼은 설정 안내만)
         page = await (await client.get("/")).text()
+        assert 'id="login-gate"' not in page
+        assert 'class="app"' in page
         assert 'id="discord-login-btn"' in page
         assert 'id="settings-login-note"' in page
         assert "Discord 로그인은 .env 에 DISCORD_CLIENT_ID" in page
@@ -3542,3 +3549,410 @@ def test_discord_oauth_login_callback_session_guild_filter_requester_and_logout(
         assert [g["id"] for g in after["guilds"]] == [str(guild_a.id), str(guild_b.id)]
 
     run_with_client(server, scenario)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 12.1 — 사이드바 설정 버튼 가림 수정 · 로그인 게이트 · 소식 알림 · 음성 채널 자동 선택
+# ---------------------------------------------------------------------------
+def test_sidebar_clears_fixed_player_bar_and_mobile_settings_is_tappable():
+    page = web_dashboard.render_dashboard_html(
+        "Bot UI 12.1", authenticated=True, bot_name="리마인"
+    )
+    sidebar = re.search(r"(?m)^\.sidebar\s*\{([^}]*)\}", page, re.S).group(1)
+    # 하단 고정 플레이어 바(72px) 위에서 사이드바가 끝나고, 내부는 flx 로 줄어들며 스크롤된다
+    assert "inset: 0 auto var(--player-h, 72px) 0" in sidebar
+    assert "max-height: calc(100vh - var(--player-h, 72px))" in sidebar
+    assert "overflow: hidden" in sidebar
+    nav = re.search(r"(?m)^\.nav\s*\{([^}]*)\}", page, re.S).group(1)
+    assert "min-height: 0" in nav and "overflow-y: auto" in nav
+    foot = re.search(r"(?m)^\.side-foot\s*\{([^}]*)\}", page, re.S).group(1)
+    assert "flex: 0 0 auto" in foot
+    # 폴더블(<=1024px) 규칙도 padding 단축 속성으로 바닥 여백을 덮지 않는다
+    foldable = page.split("@media (max-width: 1024px)", 1)[1].split(
+        "@media (max-width: 640px)", 1
+    )[0]
+    fold_sidebar = re.search(r"\.sidebar\s*\{([^}]*)\}", foldable, re.S).group(1)
+    assert "padding: 12px 10px 14px" in fold_sidebar
+    # 설정 버튼과 모바일 헤더 설정 버튼이 존재하고 터치 영역이 충분하다
+    assert 'id="settings-btn">⚙️ 설정</button>' in page
+    assert 'id="settings-btn-m"' in page
+    mh_settings = re.search(r"(?m)^\.mh-settings\s*\{([^}]*)\}", page, re.S).group(1)
+    assert "display: inline-flex" in mh_settings
+    assert "width: 38px" in mh_settings and "height: 38px" in mh_settings
+    # 플레이어 바는 그대로 하단 고정 72px
+    player_bar = re.search(r"(?m)^\.player-bar\s*\{([^}]*)\}", page, re.S).group(1)
+    assert "position: fixed" in player_bar and "bottom: 0" in player_bar
+    assert "height: var(--player-h)" in player_bar
+
+
+def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeypatch):
+    import esprima
+
+    bot = DummyBot(tmp_path)
+    bot.user = types.SimpleNamespace(
+        display_name="리마인",
+        display_avatar=types.SimpleNamespace(
+            url="https://cdn.discordapp.com/avatars/155/abc.png"
+        ),
+    )
+    env = {
+        "DISCORD_CLIENT_ID": "1555953956918919199",
+        "DISCORD_CLIENT_SECRET": "discord-client-secret-SENTINEL",
+        "DISCORD_REDIRECT_URI": "https://ysb131211.dev/api/auth/callback",
+    }
+    server = make_server(bot, tmp_path, environ=env)
+    sentinel_token = "discord-access-token-GATE-123"
+
+    async def fake_exchange(config, code):
+        return {"access_token": sentinel_token, "token_type": "Bearer"}
+
+    async def fake_user(access_token):
+        assert access_token == sentinel_token
+        return {
+            "id": "555444333222111000",
+            "username": "seoungbeenyu13",
+            "global_name": "성빈",
+            "avatar": "abc",
+        }
+
+    async def fake_guilds(access_token):
+        return []
+
+    monkeypatch.setattr(web_dashboard, "exchange_discord_oauth_code", fake_exchange)
+    monkeypatch.setattr(web_dashboard, "fetch_discord_oauth_user", fake_user)
+    monkeypatch.setattr(web_dashboard, "fetch_discord_oauth_guilds", fake_guilds)
+
+    async def scenario(client):
+        # 로그아웃 상태: 대시보드 대신 전체 화면 로그인 게이트
+        gate_resp = await client.get("/", allow_redirects=False)
+        assert gate_resp.status == 200
+        assert gate_resp.content_type == "text/html"
+        assert "no-store" in gate_resp.headers["Cache-Control"]
+        gate = await gate_resp.text()
+        assert 'id="login-gate"' in gate
+        assert 'href="/api/auth/login"' in gate
+        assert "Discord로 로그인" in gate
+        assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
+        assert "리마인" in gate and "v12.1" in gate
+        assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
+        assert 'id="login-theme-toggle"' in gate
+        assert "다크" in gate and "라이트" in gate
+        assert '[data-theme="light"] {' in gate
+        assert "botui_theme" in gate
+        # 게이트에는 대시보드 DOM 이 아예 없다
+        for absent in (
+            'class="app"',
+            'id="player-bar"',
+            'class="mobile-tabbar"',
+            'id="mini-player"',
+            "id=\"settings-modal\"",
+            'id="search-input"',
+            'id="voice-select"',
+        ):
+            assert absent not in gate, absent
+        scripts = re.findall(r"<script>(.*?)</script>", gate, re.S)
+        assert scripts
+        for script in scripts:
+            esprima.parseScript(script)
+
+        # 관리자 비밀번호 세션만으로는 Discord 로그인 게이트를 건너뛰지 않는다
+        assert (await do_login(client)).status == 303
+        still_gate = await (await client.get("/")).text()
+        assert 'id="login-gate"' in still_gate
+        assert 'class="app"' not in still_gate
+
+        # Discord OAuth2 콜백으로 로그인하면 대시보드가 열린다
+        login = await client.get("/api/auth/login", allow_redirects=False)
+        assert login.status == 302
+        state = urllib.parse.parse_qs(
+            urllib.parse.urlparse(login.headers["Location"]).query
+        )["state"][0]
+        callback = await client.get(
+            "/api/auth/callback?code=good-code&state=" + urllib.parse.quote(state),
+            allow_redirects=False,
+        )
+        assert callback.status == 302 and callback.headers["Location"] == "/"
+        dash = await (await client.get("/")).text()
+        assert 'class="app"' in dash
+        assert 'id="player-bar"' in dash
+        assert 'id="settings-btn">⚙️ 설정</button>' in dash
+        assert 'id="login-gate"' not in dash
+
+        # 로그아웃하면 관리자·Discord 세션이 지워지고 로그인 게이트로 돌아온다
+        logout = await client.post("/api/logout")
+        assert logout.status == 200
+        gate_again = await (await client.get("/")).text()
+        assert 'id="login-gate"' in gate_again
+        assert 'class="app"' not in gate_again
+
+    run_with_client(server, scenario)
+
+    # 직접 렌더링할 때도 이름은 이스케이프하고 http(s) 가 아닌 아바타 주소는 버린다
+    escaped = web_dashboard.render_login_gate_html(
+        "Bot UI 12.1", bot_name="<b>x&y</b>", avatar_url="javascript:alert(1)"
+    )
+    assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in escaped
+    assert "<b>x&y</b>" not in escaped
+    assert "javascript:" not in escaped
+
+
+def test_status_includes_user_voice_channel_for_logged_in_discord_member(tmp_path):
+    guild, channel_a, channel_b, _vc = make_guild_with_channels(
+        guild_id=1111111111111111111, name="춘천 서버"
+    )
+    user_id = 555444333222111000
+    member = types.SimpleNamespace(
+        id=user_id, voice=types.SimpleNamespace(channel=channel_b)
+    )
+    guild.get_member = lambda member_id: member if int(member_id) == user_id else None
+    bot = DummyBot(tmp_path, guilds=[guild])
+    server = make_server(bot, tmp_path)
+    token = server.create_discord_session(
+        {
+            "id": str(user_id),
+            "username": "seoungbeenyu13",
+            "display_name": "성빈",
+            "avatar_url": "",
+        },
+        [str(guild.id)],
+    )
+    cookie = {"Cookie": "botui_discord_session=" + token}
+
+    async def scenario(client):
+        # 로그인한 사용자가 음성 채널(게임방)에 있으면 그 채널 id·이름을 내려 준다
+        data = await (await client.get("/api/status", headers=cookie)).json()
+        assert data["user"]["id"] == str(user_id)
+        assert data["user_voice_channel_id"] == str(channel_b.id)
+        assert data["user_voice_channel_name"] == "게임방"
+
+        # 음성 채널에 없으면 None
+        member.voice = types.SimpleNamespace(channel=None)
+        data2 = await (await client.get("/api/status", headers=cookie)).json()
+        assert data2["user_voice_channel_id"] is None
+        assert data2["user_voice_channel_name"] is None
+
+        # Discord 로그인 상태가 아니면 서버가 get_member 로 찾을 수 있어도 내려 주지 않는다
+        member.voice = types.SimpleNamespace(channel=channel_b)
+        data3 = await (await client.get("/api/status")).json()
+        assert data3["user"] is None
+        assert data3["user_voice_channel_id"] is None
+        assert data3["user_voice_channel_name"] is None
+
+        # 다른 Discord 사용자(이 서버의 음성방에 없음)도 None
+        token_other = server.create_discord_session(
+            {"id": "999999999999999999", "username": "other"}, [str(guild.id)]
+        )
+        data4 = await (
+            await client.get(
+                "/api/status",
+                headers={"Cookie": "botui_discord_session=" + token_other},
+            )
+        ).json()
+        assert data4["user"]["id"] == "999999999999999999"
+        assert data4["user_voice_channel_id"] is None
+
+    run_with_client(server, scenario)
+
+
+def test_voice_select_frontend_auto_priority_and_add_join_defaults():
+    import esprima
+
+    page = web_dashboard.render_dashboard_html(
+        "Bot UI 12.1", authenticated=False, bot_name="리마인"
+    )
+    for needle in (
+        "user_voice_channel_id",
+        "voiceManualChannelId",
+        "function preferredVoiceChannelId(data, channels)",
+        "var order = [userVoiceId, botChannelId, manualId, firstId];",
+        "function preferredUserVoiceChannelId()",
+        "if (!channelId) { channelId = preferredUserVoiceChannelId(); }",
+        "(내 음성 채널)",
+    ):
+        assert needle in page, needle
+    scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+    assert scripts
+    for script in scripts:
+        esprima.parseScript(script)
+
+
+def test_admin_notice_form_has_discord_notify_checkbox_checked_by_default():
+    pub = web_dashboard.render_dashboard_html(
+        "Bot UI 12.1", authenticated=False, bot_name="리마인"
+    )
+    adm = web_dashboard.render_dashboard_html(
+        "Bot UI 12.1", authenticated=True, bot_name="리마인"
+    )
+    assert 'id="notice-notify-discord" checked' in adm
+    assert "디스코드에도 알림 보내기" in adm
+    assert "notify_discord: notifyDiscord" in adm
+    assert 'id="notice-notify-discord"' not in pub
+
+
+class _RecordingNoticeChannel:
+    def __init__(self, channel_id=424242, error=None):
+        self.id = channel_id
+        self.error = error
+        self.sent = []
+
+    async def send(self, **kwargs):
+        if self.error is not None:
+            raise self.error
+        self.sent.append(kwargs)
+        return types.SimpleNamespace(id=len(self.sent))
+
+
+def test_admin_notice_create_sends_discord_notification_when_enabled(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
+    bot = DummyBot(tmp_path)
+    channel = _RecordingNoticeChannel()
+    bot.resolve_startup_greeting_channel_id = lambda: channel.id
+    bot.get_channel = lambda cid: channel if str(cid) == str(channel.id) else None
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        assert (await do_login(client)).status == 303
+        # notify_discord 를 생략하면 기본 true 로 디스코드 알림을 보낸다
+        resp = await client.post(
+            "/api/notices",
+            json={
+                "title": "서버 점검",
+                "body": "오늘 밤 11시에 점검해요.\n잠시 끊겨요.",
+                "tag": "공지",
+            },
+        )
+        assert resp.status == 200
+        body = await resp.json()
+        assert body["ok"] is True
+        assert body["discord_notified"] is True
+        assert body["discord_notify_error"] == ""
+        assert "디스코드" in body["message"]
+        assert len(channel.sent) == 1
+        embed = channel.sent[0]["embed"]
+        assert embed.title == "📢 [공지] 서버 점검"
+        assert embed.description == "오늘 밤 11시에 점검해요.\n잠시 끊겨요."
+        assert embed.footer.text == "https://ysb131211.dev"
+        assert embed.timestamp is not None
+
+        # 업데이트 태그는 ✨ [업데이트] 제목으로 보낸다
+        resp2 = await client.post(
+            "/api/notices",
+            json={
+                "title": "새 기능",
+                "body": "새 기능이 추가됐어요.",
+                "tag": "업데이트",
+                "notify_discord": True,
+            },
+        )
+        assert resp2.status == 200
+        body2 = await resp2.json()
+        assert body2["ok"] is True and body2["discord_notified"] is True
+        assert len(channel.sent) == 2
+        embed2 = channel.sent[1]["embed"]
+        assert embed2.title == "✨ [업데이트] 새 기능"
+        assert embed2.description == "새 기능이 추가됐어요."
+
+        stored = json.loads((tmp_path / ".notices.json").read_text(encoding="utf-8"))
+        assert [n["title"] for n in stored["notices"]] == ["새 기능", "서버 점검"]
+
+    run_with_client(server, scenario)
+
+
+def test_admin_notice_create_skips_discord_notification_when_disabled(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
+    bot = DummyBot(tmp_path)
+    channel = _RecordingNoticeChannel()
+    bot.resolve_startup_greeting_channel_id = lambda: channel.id
+    bot.get_channel = lambda cid: channel if str(cid) == str(channel.id) else None
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        assert (await do_login(client)).status == 303
+        resp = await client.post(
+            "/api/notices",
+            json={
+                "title": "조용한 공지",
+                "body": "디스코드 알림 없이 올려요.",
+                "tag": "공지",
+                "notify_discord": False,
+            },
+        )
+        assert resp.status == 200
+        body = await resp.json()
+        assert body["ok"] is True
+        assert body["discord_notified"] is False
+        assert body["discord_notify_error"] == ""
+        assert channel.sent == []
+        stored = json.loads((tmp_path / ".notices.json").read_text(encoding="utf-8"))
+        assert stored["notices"][0]["title"] == "조용한 공지"
+
+    run_with_client(server, scenario)
+
+
+def test_admin_notice_create_still_succeeds_when_discord_notification_fails(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
+    bot = DummyBot(tmp_path)
+    failing = _RecordingNoticeChannel(error=RuntimeError("Discord 500: 알림 실패"))
+    bot.resolve_startup_greeting_channel_id = lambda: failing.id
+    bot.get_channel = lambda cid: failing if str(cid) == str(failing.id) else None
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        assert (await do_login(client)).status == 303
+        resp = await client.post(
+            "/api/notices",
+            json={
+                "title": "실패해도 저장",
+                "body": "알림이 실패해도 소식은 남아요.",
+                "tag": "공지",
+                "notify_discord": True,
+            },
+        )
+        assert resp.status == 200
+        body = await resp.json()
+        assert body["ok"] is True
+        assert body["discord_notified"] is False
+        assert "Discord 500" in body["discord_notify_error"]
+        assert body["notice"]["title"] == "실패해도 저장"
+        assert body["entries"][0]["id"] == body["notice"]["id"]
+        stored = json.loads((tmp_path / ".notices.json").read_text(encoding="utf-8"))
+        assert stored["notices"][0]["title"] == "실패해도 저장"
+
+    run_with_client(server, scenario)
+
+
+def test_notice_discord_channel_selection_and_embed_limits(tmp_path):
+    startup = _RecordingNoticeChannel(channel_id=777)
+    guild_a_channel = _RecordingNoticeChannel(channel_id=801)
+    guild_b_channel = _RecordingNoticeChannel(channel_id=802)
+
+    # 저장된 시작 채널이 있으면 그곳 하나에만 보낸다
+    bot = DummyBot(tmp_path)
+    bot.resolve_startup_greeting_channel_id = lambda: 777
+    bot.get_channel = lambda cid: startup if str(cid) == "777" else None
+    bot.collect_low_battery_alert_channels = lambda: [guild_a_channel, guild_b_channel]
+    channels = asyncio.run(web_dashboard.collect_notice_discord_channels(bot))
+    assert channels == [startup]
+
+    # 시작 채널이 없으면 서버마다 1곳씩, 같은 채널은 한 번만
+    bot2 = DummyBot(tmp_path)
+    bot2.collect_low_battery_alert_channels = (
+        lambda: [guild_a_channel, guild_a_channel, guild_b_channel]
+    )
+    channels2 = asyncio.run(web_dashboard.collect_notice_discord_channels(bot2))
+    assert channels2 == [guild_a_channel, guild_b_channel]
+
+    # 본문은 Discord 임베드 한도(4096자)에 맞게 안전하게 잘린다
+    embed = web_dashboard.build_notice_discord_embed(
+        {"title": "긴 소식", "body": "가" * 5000, "tag": "공지"}
+    )
+    assert embed.title == "📢 [공지] 긴 소식"
+    assert len(embed.description) == 4096
+    assert embed.description.endswith("…")
+    assert embed.footer.text == "https://ysb131211.dev"

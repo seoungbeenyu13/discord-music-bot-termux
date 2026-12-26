@@ -23,6 +23,7 @@ import datetime
 import hashlib
 import hmac
 import html
+import inspect
 import json
 import logging
 import math
@@ -287,6 +288,12 @@ MAX_NOTICE_TITLE_LENGTH = 80
 MAX_NOTICE_BODY_LENGTH = 2000
 MAX_NOTICES = 100
 NOTICE_TAGS = ("공지", "업데이트")
+# Bot UI 12.1 — 소식 등록 시 디스코드 알림 (임베드 한도·짧은 전송 타임아웃)
+NOTICE_DISCORD_TITLE_LIMIT = 256
+NOTICE_DISCORD_BODY_LIMIT = 4096
+NOTICE_DISCORD_FOOTER_URL = "https://ysb131211.dev"
+NOTICE_DISCORD_TIMEOUT_SECONDS = 5.0
+NOTICE_DISCORD_COLORS = {"공지": 0xF59E0B, "업데이트": 0x5865F2}
 KST = datetime.timezone(datetime.timedelta(hours=9))
 
 
@@ -494,6 +501,179 @@ def merge_changelog_and_notices(
     merged = list(changelog_entries) + [notice_to_entry(notice) for notice in notices]
     merged.sort(key=lambda entry: float(entry.get("created_at") or 0.0), reverse=True)
     return merged
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 12.1 — 소식 디스코드 알림 (Discord 임베드 + 기존 알림 채널 재사용)
+# ---------------------------------------------------------------------------
+def truncate_discord_text(text: Any, limit: int) -> str:
+    """Discord 임베드 글자 수 한도에 맞게 안전하게 자른다 (초과 시 말줄임표)."""
+    raw = str(text if text is not None else "")
+    if limit <= 0:
+        return ""
+    if len(raw) <= limit:
+        return raw
+    if limit == 1:
+        return "…"
+    return raw[: limit - 1].rstrip() + "…"
+
+
+def coerce_notice_notify_flag(data: Dict[str, Any]) -> bool:
+    """`notify_discord` 는 기본 true — false/0/off 같은 값만 끔으로 본다."""
+    if not isinstance(data, dict) or "notify_discord" not in data:
+        return True
+    raw = data.get("notify_discord")
+    if raw is None:
+        return True
+    if isinstance(raw, str):
+        return raw.strip().lower() not in DISABLED_ENV_VALUES
+    return bool(raw)
+
+
+def build_notice_discord_embed(notice: Dict[str, Any]) -> Any:
+    """관리자 소식용 Discord 임베드 (📢 공지 · ✨ 업데이트, 본문 4096자 제한, 푸터 링크)."""
+    bot_mod = _bot_module()
+    discord_mod = getattr(bot_mod, "discord", None)
+    embed_cls = getattr(discord_mod, "Embed", None)
+    if embed_cls is None:
+        raise RuntimeError("Discord 임베드를 만들 수 없어요.")
+    tag = notice.get("tag") if notice.get("tag") in NOTICE_TAGS else "공지"
+    prefix = "✨ [업데이트]" if tag == "업데이트" else "📢 [공지]"
+    title = f"{prefix} {_short_text(notice.get('title') or '', MAX_NOTICE_TITLE_LENGTH)}"
+    embed = embed_cls(
+        title=truncate_discord_text(title, NOTICE_DISCORD_TITLE_LIMIT),
+        description=truncate_discord_text(
+            notice.get("body") or "", NOTICE_DISCORD_BODY_LIMIT
+        ),
+        color=NOTICE_DISCORD_COLORS.get(tag, NOTICE_DISCORD_COLORS["공지"]),
+        timestamp=datetime.datetime.now(datetime.timezone.utc),
+    )
+    embed.set_footer(text=NOTICE_DISCORD_FOOTER_URL)
+    return embed
+
+
+def _iter_bot_guilds(bot: Any) -> List[Any]:
+    guilds = getattr(bot, "guilds", None)
+    if guilds is None:
+        return []
+    try:
+        return list(guilds)
+    except Exception:
+        return []
+
+
+async def _resolve_bot_channel(bot: Any, channel_id: Any) -> Any:
+    """채널 ID 를 봇의 캐시(get_channel) → fetch_channel 순으로 찾는다."""
+    if channel_id is None:
+        return None
+    resolver = getattr(bot, "_resolve_channel_by_id", None)
+    if callable(resolver):
+        try:
+            result = resolver(channel_id)
+            if inspect.isawaitable(result):
+                result = await result
+            if result is not None:
+                return result
+        except Exception:
+            logger.debug("알림 채널(%s) 해석 실패", channel_id, exc_info=True)
+    getter = getattr(bot, "get_channel", None)
+    if callable(getter):
+        try:
+            result = getter(channel_id)
+            if inspect.isawaitable(result):
+                result = await result
+            if result is not None:
+                return result
+        except Exception:
+            logger.debug("알림 채널(%s) 캐시 조회 실패", channel_id, exc_info=True)
+    fetcher = getattr(bot, "fetch_channel", None)
+    if callable(fetcher):
+        try:
+            result = fetcher(channel_id)
+            if inspect.isawaitable(result):
+                result = await result
+            return result
+        except Exception:
+            logger.debug("알림 채널(%s) 가져오기 실패", channel_id, exc_info=True)
+    return None
+
+
+async def collect_notice_discord_channels(bot: Any) -> List[Any]:
+    """소식 알림을 보낼 디스코드 채널을 고른다 (스팸 없이 1곳씩).
+
+    1. 봇이 기억하는 시작/알림 채널(`resolve_startup_greeting_channel_id`)이 있으면 그곳만.
+    2. 없으면 배터리 부족 알림과 같은 방식(`collect_low_battery_alert_channels` /
+       `choose_guild_alert_channel`)으로 서버마다 전송 가능한 채널 1곳씩.
+    같은 채널이 여러 번 잡히지 않도록 id 로 중복을 제거한다.
+    """
+    channels: List[Any] = []
+    seen_ids: Set[str] = set()
+
+    def add(channel: Any) -> None:
+        if channel is None:
+            return
+        raw_id = getattr(channel, "id", None)
+        if raw_id is not None:
+            key = str(raw_id)
+            if key in seen_ids:
+                return
+            seen_ids.add(key)
+        elif any(channel is existing for existing in channels):
+            return
+        channels.append(channel)
+
+    bot_mod = _bot_module()
+    coerce = getattr(bot_mod, "coerce_channel_id", None)
+
+    startup_channel = None
+    startup_resolver = getattr(bot, "resolve_startup_greeting_channel_id", None)
+    if callable(startup_resolver):
+        try:
+            startup_id = startup_resolver()
+            if inspect.isawaitable(startup_id):
+                startup_id = await startup_id
+            if callable(coerce):
+                startup_id = coerce(startup_id)
+            startup_channel = await _resolve_bot_channel(bot, startup_id)
+        except Exception:
+            logger.debug("시작 알림 채널을 확인하지 못했어요", exc_info=True)
+    if startup_channel is None:
+        picker = getattr(bot, "pick_startup_channel", None)
+        if callable(picker):
+            try:
+                picked = picker()
+                if inspect.isawaitable(picked):
+                    picked = await picked
+                if picked is not None and not isinstance(picked, (int, str)):
+                    startup_channel = picked
+                elif picked is not None:
+                    picked_id = coerce(picked) if callable(coerce) else picked
+                    startup_channel = await _resolve_bot_channel(bot, picked_id)
+            except Exception:
+                logger.debug("pick_startup_channel 호출 실패", exc_info=True)
+    if startup_channel is not None:
+        add(startup_channel)
+        return channels
+
+    collector = getattr(bot, "collect_low_battery_alert_channels", None)
+    if callable(collector):
+        try:
+            collected = collector()
+            if inspect.isawaitable(collected):
+                collected = await collected
+            for channel in list(collected or []):
+                add(channel)
+        except Exception:
+            logger.debug("서버별 알림 채널을 모으지 못했어요", exc_info=True)
+    if not channels:
+        chooser = getattr(bot_mod, "choose_guild_alert_channel", None)
+        if callable(chooser):
+            for guild in _iter_bot_guilds(bot):
+                try:
+                    add(chooser(guild))
+                except Exception:
+                    logger.debug("서버 알림 채널 선택 실패", exc_info=True)
+    return channels
 
 
 # ---------------------------------------------------------------------------
@@ -962,6 +1142,44 @@ def collect_voice_channels(guild: Any) -> List[Dict[str, Any]]:
     return result
 
 
+def resolve_user_voice_channel(
+    guild: Any, discord_user_id: Optional[str]
+) -> Tuple[Optional[str], Optional[str]]:
+    """Discord 로그인 사용자가 선택한 서버에서 지금 들어가 있는 음성 채널 (id, 이름).
+
+    `guild.get_member(int(user_id))` → `member.voice.channel` 순으로 찾고, 음성방에
+    없거나 로그아웃 상태면 `(None, None)` 을 돌려준다.
+    """
+    if guild is None or discord_user_id is None:
+        return None, None
+    raw_id = str(discord_user_id).strip()
+    if not raw_id:
+        return None, None
+    try:
+        member_id = int(raw_id)
+    except (TypeError, ValueError):
+        return None, None
+    get_member = getattr(guild, "get_member", None)
+    if not callable(get_member):
+        return None, None
+    try:
+        member = get_member(member_id)
+    except Exception:
+        return None, None
+    if member is None:
+        return None, None
+    voice = getattr(member, "voice", None)
+    channel = getattr(voice, "channel", None) if voice is not None else None
+    if channel is None:
+        return None, None
+    channel_id = getattr(channel, "id", None)
+    if channel_id is None:
+        return None, None
+    return str(channel_id), _short_text(
+        getattr(channel, "name", None) or "음성 채널"
+    )
+
+
 def collect_bot_profile(bot: Any) -> Dict[str, Any]:
     """사이드바 아바타용 봇 프로필 (이름·아바타 URL)."""
     name = "Bot UI"
@@ -1271,6 +1489,7 @@ def build_public_status_payload(
     guild_id: Optional[int] = None,
     *,
     visible_guild_ids: Optional[Set[str]] = None,
+    discord_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """대시보드 `GET /api/status` 의 공개 부분 — 로그인 없이 누구나 보는 값.
 
@@ -1315,6 +1534,10 @@ def build_public_status_payload(
     latency = getattr(bot, "latency", None)
     ping_ms = _coerce_latency_ms(latency)
 
+    user_voice_channel_id, user_voice_channel_name = resolve_user_voice_channel(
+        selected_guild, discord_user_id
+    )
+
     return {
         "version": bot_mod.format_bot_ui_version(),
         "bot_name": bot_profile["name"],
@@ -1324,6 +1547,8 @@ def build_public_status_payload(
             str(selected_guild_id) if selected_guild_id is not None else None
         ),
         "voice_channels": collect_voice_channels(selected_guild),
+        "user_voice_channel_id": user_voice_channel_id,
+        "user_voice_channel_name": user_voice_channel_name,
         "player": player,
         "players": players,
         "ping_ms": ping_ms,
@@ -1354,6 +1579,7 @@ def build_status_payload(
     authenticated: bool = True,
     guild_id: Optional[int] = None,
     visible_guild_ids: Optional[Set[str]] = None,
+    discord_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """대시보드 `GET /api/status` 응답 (비밀값은 절대 넣지 않는다).
 
@@ -1363,7 +1589,10 @@ def build_status_payload(
     """
     bot_mod = _bot_module()
     payload = build_public_status_payload(
-        bot, guild_id=guild_id, visible_guild_ids=visible_guild_ids
+        bot,
+        guild_id=guild_id,
+        visible_guild_ids=visible_guild_ids,
+        discord_user_id=discord_user_id,
     )
     payload["authenticated"] = bool(authenticated)
     if not authenticated:
@@ -2811,6 +3040,64 @@ class DashboardServer:
             return None, _error_response("JSON 객체가 필요해요.", 400)
         return data, None
 
+    async def send_notice_discord_notification(
+        self, notice: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """소식 임베드를 디스코드로 비동기 전송한다 — 실패해도 예외를 밖으로 던지지 않는다."""
+        try:
+            channels = await collect_notice_discord_channels(self.bot)
+            if not channels:
+                return {
+                    "notified": False,
+                    "error": "알림을 보낼 디스코드 채널을 찾지 못했어요.",
+                }
+            embed = build_notice_discord_embed(notice)
+        except Exception as exc:
+            logger.warning("소식 디스코드 알림 준비 실패: %s", exc)
+            return {
+                "notified": False,
+                "error": _short_text(str(exc) or "알림 준비 실패", 120),
+            }
+
+        async def _send(channel: Any) -> None:
+            send = getattr(channel, "send", None)
+            if not callable(send):
+                raise RuntimeError("채널에 메시지를 보낼 수 없어요.")
+            result = send(embed=embed)
+            if inspect.isawaitable(result):
+                await asyncio.wait_for(
+                    result, timeout=NOTICE_DISCORD_TIMEOUT_SECONDS
+                )
+
+        results = await asyncio.gather(
+            *(_send(channel) for channel in channels), return_exceptions=True
+        )
+        sent_count = 0
+        first_error = ""
+        for channel, result in zip(channels, results):
+            if isinstance(result, BaseException):
+                if isinstance(result, asyncio.TimeoutError):
+                    detail = "Discord 응답 시간이 초과됐어요."
+                else:
+                    detail = _short_text(
+                        str(result) or result.__class__.__name__, 120
+                    )
+                logger.warning(
+                    "소식 디스코드 알림 전송 실패 (channel=%s): %s",
+                    getattr(channel, "id", "?"),
+                    detail,
+                )
+                if not first_error:
+                    first_error = detail
+            else:
+                sent_count += 1
+        if sent_count > 0:
+            return {"notified": True, "error": ""}
+        return {
+            "notified": False,
+            "error": first_error or "디스코드 알림을 보내지 못했어요.",
+        }
+
     async def handle_notice_create(self, request: web.Request) -> web.Response:
         """관리자 전용 — 소식(공지/업데이트)을 `.notices.json` 에 추가한다."""
         if not is_authenticated(request):
@@ -2818,6 +3105,7 @@ class DashboardServer:
         data, error = await self._read_json_object(request)
         if error is not None:
             return error
+        notify_discord = coerce_notice_notify_flag(data)
         title = str(data.get("title") or "").strip()
         body = str(data.get("body") or "").strip()
         tag = str(data.get("tag") or "공지").strip()
@@ -2844,13 +3132,24 @@ class DashboardServer:
         except OSError:
             logger.exception("관리자 소식을 저장하지 못했어요")
             return _error_response("소식을 저장하지 못했어요.", 500)
+        discord_notified = False
+        discord_notify_error = ""
+        if notify_discord:
+            result = await self.send_notice_discord_notification(notice)
+            discord_notified = bool(result.get("notified"))
+            discord_notify_error = str(result.get("error") or "")
         entries = self._collect_news_entries()
+        message = "📢 소식을 등록했어요."
+        if discord_notified:
+            message = "📢 소식을 등록하고 디스코드에도 알렸어요."
         return json_response(
             {
                 "ok": True,
                 "notice": notice_to_entry(notice),
                 "entries": entries,
-                "message": "📢 소식을 등록했어요.",
+                "message": message,
+                "discord_notified": discord_notified,
+                "discord_notify_error": discord_notify_error,
             }
         )
 
@@ -3070,10 +3369,23 @@ class DashboardServer:
 
     # ----- 대시보드 페이지 -----
     async def handle_dashboard_page(self, request: web.Request) -> web.StreamResponse:
-        # 공개 대시보드는 로그인 없이 바로 보여 주고, 로그인했으면 관리자 화면(상태·관리 페이지)을 연다
+        # Bot UI 12.1: Discord OAuth2 가 켜져 있으면 Discord 로그인 전에는 전체 화면
+        # 로그인 게이트(#login-gate)를 먼저 보여 주고, 로그인 후에만 대시보드를 연다.
+        # OAuth2 키가 없으면 예전처럼 공개 + 관리자 비밀번호 대시보드를 바로 연다.
         bot_mod = _bot_module()
         version_text = html.escape(bot_mod.format_bot_ui_version())
-        bot_name = collect_bot_profile(self.bot)["name"]
+        profile = collect_bot_profile(self.bot)
+        bot_name = profile["name"]
+        if (
+            discord_oauth_configured(self._environ)
+            and self.get_discord_session(request) is None
+        ):
+            page = render_login_gate_html(
+                version_text,
+                bot_name=bot_name,
+                avatar_url=profile.get("avatar_url"),
+            )
+            return web.Response(text=page, content_type="text/html", charset="utf-8")
         page = render_dashboard_html(
             version_text, authenticated=is_authenticated(request), bot_name=bot_name
         )
@@ -3084,6 +3396,9 @@ class DashboardServer:
         authenticated = is_authenticated(request)
         guild_id = coerce_guild_id(request.query.get("guild_id"))
         visible_guild_ids = self.visible_guild_ids_for(request)
+        # Bot UI 12.1: Discord 로그인 사용자의 현재 음성 채널을 그 사람에게만 내려 준다
+        user_payload = self.discord_user_payload(request)
+        discord_user_id = (user_payload or {}).get("id") or None
         try:
             payload = await asyncio.to_thread(
                 build_status_payload,
@@ -3091,13 +3406,14 @@ class DashboardServer:
                 authenticated=authenticated,
                 guild_id=guild_id,
                 visible_guild_ids=visible_guild_ids,
+                discord_user_id=discord_user_id,
             )
         except Exception:
             logger.exception("웹 대시보드 상태를 만들지 못했어요")
             return _error_response("상태를 읽지 못했어요.", 500)
         payload["ok"] = True
         # Bot UI 12.0: 로그인한 Discord 사용자 최소 정보(토큰 없음)와 로그인 설정 여부
-        payload["user"] = self.discord_user_payload(request)
+        payload["user"] = user_payload
         payload["discord_oauth"] = self._discord_oauth_info()
         # 마지막 웹 업데이트 상태·결과는 관리자(/api/status 인증됨)에게만 내려준다
         if authenticated:
@@ -3216,15 +3532,17 @@ class DashboardServer:
                 if not skip_snapshot:
                     try:
                         status_authenticated = is_authenticated(request)
+                        status_user = self.discord_user_payload(request)
                         status_payload = await asyncio.to_thread(
                             build_status_payload,
                             self.bot,
                             authenticated=status_authenticated,
                             guild_id=guild_id,
                             visible_guild_ids=self.visible_guild_ids_for(request),
+                            discord_user_id=(status_user or {}).get("id") or None,
                         )
                         status_payload["ok"] = True
-                        status_payload["user"] = self.discord_user_payload(request)
+                        status_payload["user"] = status_user
                         status_payload["discord_oauth"] = self._discord_oauth_info()
                         if status_authenticated:
                             status_payload["last_update"] = self.get_last_update()
@@ -3502,12 +3820,14 @@ h2, h3, p { margin: 0; }
   background: var(--scrim);
 }
 .app { position: relative; z-index: 1; min-height: 100vh; display: flex; }
+/* 사이드바는 하단 고정 플레이어 바(.player-bar, 72px) 위에서 끝나 설정 버튼·계정 배지가 가리지 않는다 */
 .sidebar {
-  position: fixed; inset: 0 auto 0 0; z-index: 20; width: var(--side-w); flex: 0 0 var(--side-w);
-  display: flex; flex-direction: column; gap: 10px; padding: 14px 12px;
+  position: fixed; inset: 0 auto var(--player-h, 72px) 0; z-index: 20; width: var(--side-w); flex: 0 0 var(--side-w);
+  display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 16px;
+  max-height: calc(100vh - var(--player-h, 72px)); overflow: hidden;
   background: var(--surface-sidebar); backdrop-filter: blur(12px); border-right: 1px solid var(--border);
 }
-.brand { display: flex; align-items: center; gap: 9px; padding: 2px 2px 4px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 9px; padding: 2px 2px 4px; min-width: 0; flex: 0 0 auto; }
 .avatar {
   width: 34px; height: 34px; flex: 0 0 34px; border-radius: 50%; overflow: hidden;
   background: var(--avatar-bg); border: 1px solid var(--border-strong);
@@ -3524,15 +3844,15 @@ h2, h3, p { margin: 0; }
   background: var(--surface-tint); border: 1px solid var(--border); color: var(--text); white-space: nowrap;
   line-height: 1.25;
 }
-.side-label { font-size: 0.66rem; font-weight: 700; color: var(--muted-2); padding: 0 6px; letter-spacing: 0.04em; }
-.guild-wrap { padding: 0 2px; }
+.side-label { font-size: 0.66rem; font-weight: 700; color: var(--muted-2); padding: 0 6px; letter-spacing: 0.04em; flex: 0 0 auto; }
+.guild-wrap { padding: 0 2px; flex: 0 0 auto; }
 .select {
   width: 100%; background: var(--card-2); color: var(--text); border: 1px solid var(--border);
   border-radius: 9px; padding: 8px 10px; font-size: 0.84rem; font-weight: 600; cursor: pointer;
   min-width: 0;
 }
 .select:focus { outline: none; border-color: var(--border-strong); }
-.nav { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+.nav { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .nav-btn {
   appearance: none; display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
   border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--muted);
@@ -3541,7 +3861,7 @@ h2, h3, p { margin: 0; }
 .nav-btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
 .nav-btn:hover { background: var(--surface-hover); color: var(--text); }
 .nav-btn.active { background: var(--white); color: var(--ink); }
-.side-foot { margin-top: auto; padding: 6px 4px 0; border-top: 1px solid var(--border); }
+.side-foot { margin-top: auto; padding: 6px 4px 0; border-top: 1px solid var(--border); flex: 0 0 auto; }
 .sync { font-size: 0.68rem; color: var(--muted-2); word-break: break-word; }
 .sync.error { color: var(--warn); font-weight: 700; }
 
@@ -3742,7 +4062,7 @@ __ADMIN_STYLE__
 /* ── 폴더블·태블릿 (641px ~ 1024px) ── */
 @media (max-width: 1024px) {
   :root { --side-w: 184px; }
-  .sidebar { padding: 12px 10px; gap: 8px; }
+  .sidebar { padding: 12px 10px 14px; gap: 8px; }
   .brand { gap: 7px; }
   .brand .avatar { width: 30px; height: 30px; flex-basis: 30px; font-size: 14px; }
   .brand-title { font-size: 0.9rem; }
@@ -3973,7 +4293,7 @@ __ADMIN_STYLE__
 .side-account-sub { font-size: 0.66rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
 .side-settings-btn { appearance: none; display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); font-size: 0.84rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap; }
 .side-settings-btn:hover { background: var(--surface-hover); }
-.mh-settings { appearance: none; border: 0; background: var(--card); color: var(--text); width: 32px; height: 32px; border-radius: 50%; font-size: 15px; cursor: pointer; flex: 0 0 32px; align-items: center; justify-content: center; padding: 0; }
+.mh-settings { appearance: none; display: inline-flex; border: 0; background: var(--card); color: var(--text); width: 38px; height: 38px; border-radius: 50%; font-size: 17px; cursor: pointer; flex: 0 0 38px; align-items: center; justify-content: center; padding: 0; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 
 /* ── Bot UI 12.0: ⚙️ 설정 모달 (테마 · 계정 · 로그아웃) ── */
 .settings-backdrop { position: fixed; inset: 0; z-index: 70; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
@@ -4349,6 +4669,7 @@ __ADMIN_STYLE__
     status: null,
     selectedGuildId: null,
     selectedChannelId: "",
+    voiceManualChannelId: "",
     volumeDragging: false,
     volumeTarget: 100,
     volumeSeq: 0,
@@ -4567,8 +4888,7 @@ __ADMIN_STYLE__
           headers: { "Accept": "application/json" }
         });
       } catch (err) {}
-      window.location.href = "/";
-      window.location.reload();
+      window.location.replace("/");
     });
   }
   function renderAvatarBox(box, url, fallbackText) {
@@ -4896,8 +5216,9 @@ __ADMIN_STYLE__
         var guildId = currentGuildId();
         if (!guildId) { showToast("접속 서버를 먼저 선택해 주세요.", "error"); return; }
         var voiceSel = $("voice-select");
-        var channelId = voiceSel && voiceSel.value ? voiceSel.value : null;
-        sendAction({ action: "add", guild_id: guildId, url: item.webpage_url, channel_id: channelId }, addBtn);
+        var channelId = voiceSel && voiceSel.value ? voiceSel.value : "";
+        if (!channelId) { channelId = preferredUserVoiceChannelId(); }
+        sendAction({ action: "add", guild_id: guildId, url: item.webpage_url, channel_id: channelId || null }, addBtn);
       });
       row.appendChild(addBtn);
       searchList.appendChild(row);
@@ -4948,6 +5269,7 @@ __ADMIN_STYLE__
     sel.addEventListener("change", function () {
       state.selectedGuildId = sel.value;
       state.selectedChannelId = "";
+      state.voiceManualChannelId = "";
       var voiceSel = $("voice-select");
       if (voiceSel) { voiceSel.setAttribute("data-key", ""); voiceSel.value = ""; }
       storeValue("botui_guild", state.selectedGuildId);
@@ -4959,7 +5281,15 @@ __ADMIN_STYLE__
   });
   var voiceSelect = $("voice-select");
   if (voiceSelect) {
-    voiceSelect.addEventListener("change", function () { state.selectedChannelId = voiceSelect.value; });
+    voiceSelect.addEventListener("change", function () {
+      state.selectedChannelId = voiceSelect.value;
+      // 사용자가 드롭다운에서 직접 고른 채널은 자동 선택보다 뒤 우선순위로 기억한다
+      state.voiceManualChannelId = voiceSelect.value || "";
+    });
+  }
+  function preferredUserVoiceChannelId() {
+    var status = state.status || {};
+    return status.user_voice_channel_id ? String(status.user_voice_channel_id) : "";
   }
   var joinBtn = $("join-btn");
   if (joinBtn) {
@@ -4967,6 +5297,7 @@ __ADMIN_STYLE__
       var guildId = currentGuildId();
       if (!guildId) { showToast("접속 서버를 먼저 선택해 주세요.", "error"); return; }
       var channelId = voiceSelect && voiceSelect.value ? voiceSelect.value : "";
+      if (!channelId) { channelId = preferredUserVoiceChannelId(); }
       if (!channelId) { showToast("음성 채널을 먼저 선택해 주세요.", "error"); return; }
       sendAction({ action: "join", guild_id: guildId, channel_id: channelId }, joinBtn);
     });
@@ -5007,13 +5338,29 @@ __ADMIN_STYLE__
     }
   }
 
+  function preferredVoiceChannelId(data, channels) {
+    // ① 로그인 사용자의 현재 음성 채널 → ② 봇이 연결된 음성 채널 →
+    // ③ 사용자가 직접 고른 채널 → ④ 첫 번째 음성 채널
+    var userVoiceId = data.user_voice_channel_id ? String(data.user_voice_channel_id) : "";
+    var botChannelId = data.player && data.player.channel_id ? String(data.player.channel_id) : "";
+    var manualId = state.voiceManualChannelId ? String(state.voiceManualChannelId) : "";
+    var firstId = channels.length ? String(channels[0].id) : "";
+    var order = [userVoiceId, botChannelId, manualId, firstId];
+    for (var i = 0; i < order.length; i++) {
+      var candidate = order[i];
+      if (!candidate) { continue; }
+      for (var j = 0; j < channels.length; j++) {
+        if (String(channels[j].id) === candidate) { return candidate; }
+      }
+    }
+    return "";
+  }
   function renderVoiceSelect(data) {
     if (!voiceSelect) { return; }
     var channels = data.voice_channels || [];
-    var key = channels.map(function (c) { return c.id + ":" + c.name; }).join("|");
+    var userVoiceId = data.user_voice_channel_id ? String(data.user_voice_channel_id) : "";
+    var key = channels.map(function (c) { return c.id + ":" + c.name; }).join("|") + "|uv:" + userVoiceId;
     if (voiceSelect.getAttribute("data-key") !== key) {
-      var prev = state.selectedChannelId || voiceSelect.value || "";
-      var connectedId = data.player && data.player.channel_id ? String(data.player.channel_id) : "";
       voiceSelect.replaceChildren();
       var def = document.createElement("option");
       def.value = "";
@@ -5021,19 +5368,15 @@ __ADMIN_STYLE__
       voiceSelect.appendChild(def);
       channels.forEach(function (c) {
         var opt = document.createElement("option");
-        opt.value = c.id;
-        opt.textContent = c.name;
+        opt.value = String(c.id);
+        opt.textContent = c.name + (userVoiceId && userVoiceId === String(c.id) ? " (내 음성 채널)" : "");
         voiceSelect.appendChild(opt);
       });
       voiceSelect.setAttribute("data-key", key);
-      var keep = prev || connectedId || "";
-      var found = false;
-      for (var i = 0; i < voiceSelect.options.length; i++) {
-        if (voiceSelect.options[i].value === keep) { found = true; break; }
-      }
-      voiceSelect.value = found ? keep : "";
-      state.selectedChannelId = voiceSelect.value;
     }
+    var wanted = preferredVoiceChannelId(data, channels);
+    if (voiceSelect.value !== wanted) { voiceSelect.value = wanted; }
+    state.selectedChannelId = voiceSelect.value;
   }
 
   // ----- 재생 UI -----
@@ -6122,6 +6465,10 @@ ADMIN_PANEL_AUTH_HTML = """<div class="panel-head" data-admin-authenticated="1">
     <input id="notice-title" class="notice-input" type="text" maxlength="80" placeholder="소식 제목 (예: 이번 주 서버 점검 안내)" autocomplete="off" required>
     <label class="sr-only" for="notice-body">소식 내용</label>
     <textarea id="notice-body" class="notice-textarea" maxlength="2000" placeholder="소식 내용을 적어 주세요. 줄바꿈도 그대로 보여요." required></textarea>
+    <label class="notice-notify" for="notice-notify-discord">
+      <input type="checkbox" id="notice-notify-discord" checked>
+      <span>디스코드에도 알림 보내기</span>
+    </label>
     <div class="notice-row">
       <label class="sr-only" for="notice-tag">소식 태그</label>
       <select id="notice-tag" class="select" aria-label="소식 태그">
@@ -6171,6 +6518,8 @@ ADMIN_STYLE_CSS = """#shutdown-card .big { font-size: 0.95rem; font-weight: 700;
 .notice-row { display: flex; gap: 8px; align-items: center; }
 .notice-row .select { width: auto; min-width: 104px; }
 .notice-row .btn-white { height: 38px; padding: 0 16px; }
+.notice-notify { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; font-size: 0.8rem; font-weight: 700; color: var(--muted); cursor: pointer; user-select: none; }
+.notice-notify input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: #5865F2; cursor: pointer; }
 .notice-input, .notice-textarea { width: 100%; background: var(--card-2); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; font-size: 0.86rem; font-family: inherit; }
 .notice-input:focus, .notice-textarea:focus { outline: none; border-color: var(--border-strong); }
 .notice-textarea { min-height: 82px; resize: vertical; line-height: 1.5; }
@@ -6421,10 +6770,12 @@ ADMIN_SCRIPT_JS = """
       var titleEl = $("notice-title");
       var bodyEl = $("notice-body");
       var tagEl = $("notice-tag");
+      var notifyEl = $("notice-notify-discord");
       var submitBtn = $("notice-submit");
       var title = titleEl ? titleEl.value.trim() : "";
       var text = bodyEl ? bodyEl.value.trim() : "";
       var tag = tagEl ? tagEl.value : "공지";
+      var notifyDiscord = notifyEl ? !!notifyEl.checked : true;
       if (!title) { showToast("소식 제목을 입력해 주세요.", "error"); if (titleEl) { titleEl.focus(); } return; }
       if (!text) { showToast("소식 내용을 입력해 주세요.", "error"); if (bodyEl) { bodyEl.focus(); } return; }
       if (submitBtn) { submitBtn.disabled = true; }
@@ -6433,7 +6784,7 @@ ADMIN_SCRIPT_JS = """
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json", "Accept": "application/json" },
-          body: JSON.stringify({ title: title, body: text, tag: tag })
+          body: JSON.stringify({ title: title, body: text, tag: tag, notify_discord: notifyDiscord })
         });
         var data = {};
         try { data = await res.json(); } catch (err) { data = {}; }
@@ -6441,7 +6792,11 @@ ADMIN_SCRIPT_JS = """
           showToast(data.error || "소식을 등록하지 못했어요.", "error");
           return;
         }
-        showToast(data.message || "📢 소식을 등록했어요.", "ok");
+        if (notifyDiscord && data.discord_notified === false && data.discord_notify_error) {
+          showToast("소식은 등록했어요. 디스코드 알림 실패: " + data.discord_notify_error, "error");
+        } else {
+          showToast(data.message || "📢 소식을 등록했어요.", "ok");
+        }
         if (titleEl) { titleEl.value = ""; }
         if (bodyEl) { bodyEl.value = ""; }
         if (Array.isArray(data.entries)) {
@@ -6481,6 +6836,217 @@ ADMIN_SCRIPT_JS = """
     }
   }
 """
+
+
+# Bot UI 12.1 — Discord OAuth2 로그인 전용 전체 화면 (#login-gate)
+LOGIN_GATE_HTML = """<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b0b0c">
+<meta name="robots" content="noindex, nofollow">
+<title>__BOT_NAME__ · Discord 로그인</title>
+<script>
+(function () {
+  "use strict";
+  try {
+    var saved = window.localStorage.getItem("botui_theme") || "dark";
+    var pref = (saved === "light" || saved === "system") ? saved : "dark";
+    var resolved = pref;
+    if (pref === "system") {
+      resolved = (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", resolved);
+    document.documentElement.setAttribute("data-theme-pref", pref);
+  } catch (err) {
+    document.documentElement.setAttribute("data-theme", "dark");
+    document.documentElement.setAttribute("data-theme-pref", "dark");
+  }
+})();
+</script>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b0b0c;
+  --surface-card: rgba(24,24,27,0.86);
+  --text: #f5f5f7;
+  --muted: #9b9ba3;
+  --muted-2: #6f6f78;
+  --border: rgba(255,255,255,0.08);
+  --border-strong: rgba(255,255,255,0.16);
+  --avatar-bg: linear-gradient(135deg, #2b2b31, #18181b);
+  --shadow: 0 18px 48px rgba(0,0,0,0.52);
+  --login-glow: rgba(88,101,242,0.24);
+  --login-glow-2: rgba(124,58,237,0.14);
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f4f6;
+  --surface-card: #ffffff;
+  --text: #111214;
+  --muted: #5b6170;
+  --muted-2: #878d99;
+  --border: rgba(17,18,20,0.08);
+  --border-strong: rgba(17,18,20,0.18);
+  --avatar-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
+  --shadow: 0 18px 48px rgba(17,18,20,0.14);
+  --login-glow: rgba(88,101,242,0.16);
+  --login-glow-2: rgba(168,85,247,0.10);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--text);
+  font-family: system-ui, -apple-system, "Noto Sans KR", "Apple SD Gothic Neo", sans-serif;
+  line-height: 1.45; overflow-x: hidden; -webkit-text-size-adjust: 100%;
+}
+button { font-family: inherit; }
+.login-gate {
+  position: relative; isolation: isolate; min-height: 100vh; min-height: 100dvh;
+  display: flex; align-items: center; justify-content: center;
+  padding: 76px 20px 44px;
+}
+.login-gate::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(56vmax 42vmax at 50% 18%, var(--login-glow) 0%, transparent 68%),
+    radial-gradient(40vmax 34vmax at 86% 92%, var(--login-glow-2) 0%, transparent 70%);
+}
+.login-theme-toggle {
+  position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); right: calc(14px + env(safe-area-inset-right, 0px)); z-index: 2;
+  appearance: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--surface-card); color: var(--muted);
+  font-size: 0.78rem; font-weight: 700; cursor: pointer; backdrop-filter: blur(10px);
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.login-theme-toggle:hover { color: var(--text); border-color: var(--border-strong); }
+.login-theme-toggle:focus-visible { outline: 2px solid #5865F2; outline-offset: 2px; }
+.login-card {
+  width: min(100%, 392px); display: flex; flex-direction: column; align-items: center; text-align: center;
+  padding: 36px 28px 28px; border-radius: 24px; border: 1px solid var(--border);
+  background: var(--surface-card); box-shadow: var(--shadow); backdrop-filter: blur(18px);
+}
+.login-avatar {
+  width: 76px; height: 76px; flex: 0 0 76px; border-radius: 50%; overflow: hidden;
+  display: flex; align-items: center; justify-content: center; font-size: 32px;
+  background: var(--avatar-bg); border: 1px solid var(--border-strong);
+}
+.login-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.login-brand { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 16px; min-width: 0; }
+.login-name { font-size: 1.38rem; font-weight: 800; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.login-version {
+  flex: 0 0 auto; font-size: 0.68rem; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+  background: rgba(255,255,255,0.09); border: 1px solid var(--border); color: var(--text); white-space: nowrap;
+}
+[data-theme="light"] .login-version { background: rgba(17,18,20,0.06); }
+.login-subtitle { margin: 10px 0 24px; color: var(--muted); font-size: 0.92rem; line-height: 1.6; word-break: keep-all; }
+.login-discord-btn {
+  appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+  width: 100%; min-height: 50px; padding: 0 18px; border-radius: 14px;
+  background: #5865F2; color: #ffffff; font-size: 0.95rem; font-weight: 800; text-decoration: none;
+  box-shadow: 0 12px 28px rgba(88,101,242,0.32); transition: transform 0.15s ease, filter 0.15s ease;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.login-discord-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.login-discord-btn:active { transform: translateY(0); }
+.login-discord-btn:focus-visible { outline: 3px solid rgba(88,101,242,0.5); outline-offset: 2px; }
+.login-discord-btn svg { width: 20px; height: 20px; flex: 0 0 20px; }
+.login-foot { margin-top: 18px; font-size: 0.72rem; color: var(--muted-2); }
+@media (max-width: 480px) {
+  .login-gate { padding: 68px 16px 32px; }
+  .login-card { padding: 30px 20px 24px; border-radius: 20px; }
+  .login-avatar { width: 68px; height: 68px; flex-basis: 68px; font-size: 28px; }
+  .login-name { font-size: 1.25rem; }
+  .login-subtitle { font-size: 0.86rem; margin-bottom: 20px; }
+  .login-discord-btn { min-height: 48px; font-size: 0.92rem; }
+}
+@media (max-height: 430px) {
+  .login-gate { align-items: flex-start; padding-top: 58px; }
+  .login-card { padding: 20px 22px 18px; }
+  .login-avatar { width: 56px; height: 56px; flex-basis: 56px; font-size: 24px; }
+  .login-brand { margin-top: 10px; }
+  .login-subtitle { margin: 6px 0 14px; }
+  .login-foot { margin-top: 10px; }
+}
+</style>
+</head>
+<body>
+<main class="login-gate" id="login-gate" aria-label="Discord 로그인">
+  <button type="button" class="login-theme-toggle" id="login-theme-toggle" aria-label="테마 전환">☀️ 라이트</button>
+  <section class="login-card" aria-labelledby="login-bot-name">
+    <div class="login-avatar" id="login-bot-avatar" aria-hidden="true">__AVATAR_INNER__</div>
+    <div class="login-brand">
+      <span class="login-name" id="login-bot-name">__BOT_NAME__</span>
+      <span class="login-version">__VERSION_BADGE__</span>
+    </div>
+    <p class="login-subtitle">Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요.</p>
+    <a class="login-discord-btn" id="discord-login-cta" href="/api/auth/login">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 00-4.885-1.515.074.074 0 00-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 00-5.487 0 12.64 12.64 0 00-.617-1.25.077.077 0 00-.079-.037A19.736 19.736 0 003.677 4.37a.07.07 0 00-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 00.031.057 19.9 19.9 0 005.993 3.03.078.078 0 00.084-.028 14.09 14.09 0 001.226-1.994.076.076 0 00-.041-.106 13.107 13.107 0 01-1.872-.892.077.077 0 01-.008-.128 10.2 10.2 0 00.372-.292.074.074 0 01.077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 01.078.01c.12.098.246.198.373.292a.077.077 0 01-.006.127 12.299 12.299 0 01-1.873.892.077.077 0 00-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 00.084.028 19.839 19.839 0 006.002-3.03.077.077 0 00.032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 00-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+      <span>Discord로 로그인</span>
+    </a>
+    <p class="login-foot">Bot UI <span>__VERSION_BADGE__</span></p>
+  </section>
+</main>
+<script>
+(function () {
+  "use strict";
+  var root = document.documentElement;
+  var toggle = document.getElementById("login-theme-toggle");
+  function currentTheme() { return root.getAttribute("data-theme") === "light" ? "light" : "dark"; }
+  function syncToggle() {
+    if (!toggle) { return; }
+    var light = currentTheme() === "light";
+    toggle.textContent = light ? "🌙 다크" : "☀️ 라이트";
+    toggle.setAttribute("aria-label", light ? "다크 테마로 전환" : "라이트 테마로 전환");
+    toggle.setAttribute("aria-pressed", light ? "true" : "false");
+  }
+  syncToggle();
+  if (toggle) {
+    toggle.addEventListener("click", function () {
+      var next = currentTheme() === "light" ? "dark" : "light";
+      root.setAttribute("data-theme", next);
+      root.setAttribute("data-theme-pref", next);
+      try { window.localStorage.setItem("botui_theme", next); } catch (err) {}
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) { meta.setAttribute("content", next === "light" ? "#f3f4f6" : "#0b0b0c"); }
+      syncToggle();
+    });
+  }
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def render_login_gate_html(
+    version_text: str,
+    *,
+    bot_name: str = "Bot UI",
+    avatar_url: Optional[str] = None,
+) -> str:
+    """Discord OAuth2 로그인 전에 보여 주는 전체 화면 로그인 게이트 HTML.
+
+    대시보드 DOM(.app · .player-bar · .mobile-tabbar · .mini-player) 없이 깔끔한
+    로그인 카드만 그린다. `version_text` 는 `render_dashboard_html` 와 같이 이미
+    html.escape 된 값이다.
+    """
+    version_core = version_text.rsplit(" ", 1)[-1] if " " in version_text else version_text
+    badge = "v" + version_core
+    safe_bot_name = html.escape(str(bot_name).strip()) if str(bot_name or "").strip() else "Bot UI"
+    safe_avatar_url = _safe_http_url(str(avatar_url or "")) or ""
+    if safe_avatar_url:
+        avatar_inner = f'<img src="{html.escape(safe_avatar_url, quote=True)}" alt="">'
+    else:
+        avatar_inner = '<span aria-hidden="true">🎵</span>'
+    return (
+        LOGIN_GATE_HTML
+        .replace("__BOT_NAME__", safe_bot_name)
+        .replace("__VERSION_BADGE__", badge)
+        .replace("__AVATAR_INNER__", avatar_inner)
+    )
 
 
 def render_dashboard_html(
