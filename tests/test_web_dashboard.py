@@ -8653,3 +8653,196 @@ def test_dashboard_14_5_lyrics_panel_quickjs_boot_and_click_to_seek_smoke():
     assert ctx_empty.eval("__text('lyrics-empty')") == "이 곡의 가사를 찾지 못했어요."
     assert ctx_empty.eval("__el('lyrics-list').hidden") is True
     assert ctx_empty.eval("__el('lyrics-plain').hidden") is True
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 14.5 후속 수정 — 허용 사용자 이름 캐시·백그라운드 조회 · 모바일 🔍 FAB 탭 제한
+# ---------------------------------------------------------------------------
+def test_dashboard_14_5_allowed_user_name_cache_and_background_fetch_after_restart(tmp_path):
+    # 1) 재시작 직후처럼 Discord 인메모리 캐시(get_user/get_member)가 비어 있어도
+    #    /api/status 는 막지 않고(ID 폴백), 백그라운드 fetch_user 가 이름을 채워 캐시한다
+    bot, guild, _vc, _state = make_playing_bot(tmp_path)
+    path = tmp_path / ".update_allowed_users.json"
+    path.write_text(
+        json.dumps({"allowed_user_ids": [967552228317601792]}), encoding="utf-8"
+    )
+    bot.get_user = lambda uid: None          # 재시작 직후 — 봇 인메모리 캐시가 비어 있음
+    guild.get_member = lambda uid: None
+    fetch_calls = []
+    gate = None
+
+    class FakeUser:
+        def __init__(self, display_name):
+            self.display_name = display_name
+
+    async def fake_fetch_user(uid):
+        fetch_calls.append(uid)
+        if uid == 967552228317601792:
+            # 테스트가 열어 줄 때까지 기다린다 — /api/status 가 이걸 기다리면 안 된다
+            await gate.wait()
+            return FakeUser("F2X")
+        return FakeUser("성빈")
+
+    bot.fetch_user = fake_fetch_user
+    server = make_server(bot, tmp_path)      # __init__ 에서 이름 캐시 초기화
+
+    async def scenario(client):
+        nonlocal gate
+        gate = asyncio.Event()
+        assert (await do_login(client)).status == 303
+
+        # 첫 요청: fetch_user 가 아직 안 끝났는데도 즉시 응답 (ID 폴백)
+        first = await client.get("/api/status")
+        assert first.status == 200
+        first_body = await first.json()
+        entries = {u["id"]: u for u in first_body["allowed_users"]}
+        assert entries["967552228317601792"]["name"] == "967552228317601792"
+        # 백그라운드 조회가 시작됐는지 확인 — 게이트가 닫혀 있어도 응답은 이미 돌아왔다
+        for _ in range(20):
+            if 967552228317601792 in fetch_calls:
+                break
+            await asyncio.sleep(0)
+        assert fetch_calls.count(967552228317601792) == 1
+        assert "967552228317601792" in web_dashboard._allowed_user_name_inflight
+
+        gate.set()
+        for _ in range(20):
+            if web_dashboard.cached_allowed_user_name("967552228317601792") == "F2X":
+                break
+            await asyncio.sleep(0)
+        assert web_dashboard.cached_allowed_user_name("967552228317601792") == "F2X"
+
+        # 다음 폴링부터는 F2X 로 풀려 내려온다 (캐시) · fetch_user 를 다시 부르지 않는다
+        second = await (await client.get("/api/status")).json()
+        entries2 = {u["id"]: u for u in second["allowed_users"]}
+        assert entries2["967552228317601792"]["name"] == "F2X"
+        await asyncio.sleep(0)
+        assert fetch_calls.count(967552228317601792) == 1
+
+    run_with_client(server, scenario)
+    # 봇 인메모리 캐시(get_user)가 비어 있어도 캐시된 이름으로 해석된다
+    assert web_dashboard.resolve_allowed_user_name(bot, "967552228317601792") == "F2X"
+
+
+def test_dashboard_14_5_allowed_user_name_cache_ttl_failure_and_retry_throttle(tmp_path):
+    web_dashboard.reset_allowed_user_name_cache()
+
+    # 이름 캐시 TTL 6시간 — 지나면 지워지고 다시 조회 대상이 된다
+    assert web_dashboard.ALLOWED_USER_NAME_CACHE_TTL_SECONDS == 6 * 60 * 60
+    web_dashboard.remember_allowed_user_name("42", "테스터")
+    assert web_dashboard.cached_allowed_user_name("42") == "테스터"
+    expired = time.time() + web_dashboard.ALLOWED_USER_NAME_CACHE_TTL_SECONDS + 1
+    assert web_dashboard.cached_allowed_user_name("42", now=expired) == ""
+    assert web_dashboard.cached_allowed_user_name("42") == ""   # 만료돼 지워졌다
+
+    class FailingBot:
+        def __init__(self):
+            self.guilds = []
+            self.calls = 0
+
+        async def fetch_user(self, uid):
+            self.calls += 1
+            raise RuntimeError("Discord 장애")
+
+    failing = FailingBot()
+
+    async def run_failure():
+        scheduled = web_dashboard.schedule_allowed_user_name_refresh(
+            failing, [{"id": "99", "name": "99", "is_owner": False}]
+        )
+        assert scheduled == ["99"]
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if "99" not in web_dashboard._allowed_user_name_inflight:
+                break
+        # 실패해도 예외 없이 조용히 끝나고, 60초 재시도 제한으로 연달아 다시 부르지 않는다
+        assert failing.calls == 1
+        again = web_dashboard.schedule_allowed_user_name_refresh(
+            failing, [{"id": "99", "name": "99", "is_owner": False}]
+        )
+        assert again == []
+        assert failing.calls == 1
+        assert web_dashboard.resolve_allowed_user_name(failing, "99") == "99"
+
+    asyncio.run(run_failure())
+
+    class GoodBot:
+        def __init__(self):
+            self.guilds = []
+            self.calls = 0
+
+        async def fetch_user(self, uid):
+            self.calls += 1
+            return types.SimpleNamespace(display_name="F2X")
+
+    with web_dashboard._allowed_user_name_cache_lock:
+        web_dashboard._allowed_user_name_last_attempt["99"] = 0.0
+    good = GoodBot()
+
+    async def run_success():
+        scheduled = web_dashboard.schedule_allowed_user_name_refresh(
+            good, [{"id": "99", "name": "99", "is_owner": False}]
+        )
+        assert scheduled == ["99"]
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if "99" not in web_dashboard._allowed_user_name_inflight:
+                break
+        assert good.calls == 1
+        assert web_dashboard.resolve_allowed_user_name(good, "99") == "F2X"
+        # 이미 풀린 이름은 캐시에 기억돼 다시 조회하지 않는다
+        assert web_dashboard.schedule_allowed_user_name_refresh(
+            good, [{"id": "99", "name": "99", "is_owner": False}]
+        ) == []
+        assert good.calls == 1
+
+    asyncio.run(run_success())
+    web_dashboard.reset_allowed_user_name_cache()
+
+
+def test_dashboard_14_5_mobile_search_fab_only_on_music_tab():
+    import esprima
+
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html(
+            "Bot UI 14.5", authenticated=auth, bot_name="리마인"
+        )
+        # 기본 html data-tab="music" · 모바일에서 뮤직 탭이 아니면 FAB 를 숨기는 CSS 규칙
+        assert '<html lang="ko" data-tab="music">' in page
+        mobile = page.split("@media (max-width: 640px) {", 1)[1].split(
+            "/* ── Bot UI 12.0: 소식 탭", 1
+        )[0]
+        assert (
+            'html:not([data-tab="music"]) .mobile-search-fab { display: none !important; }'
+            in mobile
+        )
+        # activateTab 이 탭마다 html[data-tab] 을 갱신한다
+        activate = page.split("function activateTab(name) {", 1)[1].split("\n  }", 1)[0]
+        assert 'document.documentElement.setAttribute("data-tab", name);' in activate
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        for script in scripts:
+            esprima.parseScript(script)
+
+    # QuickJS: 탭을 바꾸면 html[data-tab] 이 따라 바뀐다 (admin → news → status → music)
+    page = web_dashboard.render_dashboard_html(
+        "Bot UI 14.5", authenticated=True, bot_name="리마인"
+    )
+    mock = {
+        "/api/status": _smoke_status_payload("Bot UI 14.5"),
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "14.5", "last_seen": None},
+    }
+    ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock)
+    assert errors == [], f"dashboard boot threw: {errors}"
+    assert ctx.eval("document.documentElement.getAttribute('data-tab')") == "music"
+    for tab in ("admin", "news", "status", "music"):
+        ctx.eval(
+            "Array.prototype.slice.call(document.querySelectorAll('.mtab[data-tab]'))"
+            ".filter(function (b) { return b.getAttribute('data-tab') === '" + tab + "'; })[0].click()"
+        )
+        assert ctx.eval("document.documentElement.getAttribute('data-tab')") == tab
+        assert ctx.eval(
+            "!document.querySelector('[data-panel=\"" + tab + "\"]').hidden"
+        ) is True
+        assert ctx.eval(
+            "document.querySelector('[data-panel=\"" + tab + "\"]').hidden"
+        ) is False

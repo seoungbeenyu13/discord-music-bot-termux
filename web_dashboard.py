@@ -108,6 +108,12 @@ LYRICS_MAX_QUERY_LENGTH = 120
 LYRICS_DURATION_TOLERANCE_SECONDS = 2.5
 LYRICS_DURATION_MAX_DIFF_SECONDS = 15.0
 
+# Bot UI 14.5: 허용 사용자 이름 캐시 — 봇 재시작 직후 Discord 캐시가 비어 있어도
+# 백그라운드 `fetch_user` 조회로 이름(F2X 등)을 되찾아 캐시에 기억한다 (/api/status 는 기다리지 않음)
+ALLOWED_USER_NAME_CACHE_TTL_SECONDS = 6 * 60 * 60
+ALLOWED_USER_NAME_RETRY_SECONDS = 60.0
+ALLOWED_USER_NAME_FETCH_TIMEOUT_SECONDS = 6.0
+
 MAX_REQUEST_BODY_BYTES = 64 * 1024
 MAX_TEXT_LENGTH = 120
 
@@ -1482,11 +1488,19 @@ def _discord_user_display_name(user: Any) -> str:
 
 
 def resolve_allowed_user_name(bot: Any, user_id: str) -> str:
-    """Bot UI 14.0: 허용 사용자 ID → 봇 캐시/서버 멤버의 표시 이름. 못 찾으면 ID 그대로."""
+    """Bot UI 14.0 · 14.5: 허용 사용자 ID → 표시 이름.
+
+    이름 캐시 → `bot.get_user` → 서버 `guild.get_member` → ID 순서로 찾는다.
+    Discord 인메모리 캐시가 비어 있는 재시작 직후엔 ID 를 돌려주고,
+    대신 `schedule_allowed_user_name_refresh()` 가 백그라운드로 이름을 채워 캐시한다.
+    """
     try:
         uid = int(str(user_id).strip())
     except (TypeError, ValueError):
         return str(user_id)
+    cached = cached_allowed_user_name(uid)
+    if cached:
+        return cached
     getter = getattr(bot, "get_user", None)
     if callable(getter):
         try:
@@ -1494,6 +1508,7 @@ def resolve_allowed_user_name(bot: Any, user_id: str) -> str:
         except Exception:
             name = ""
         if name:
+            remember_allowed_user_name(uid, name)
             return name
     try:
         guilds = list(getattr(bot, "guilds", []) or [])
@@ -1508,8 +1523,152 @@ def resolve_allowed_user_name(bot: Any, user_id: str) -> str:
         except Exception:
             name = ""
         if name:
+            remember_allowed_user_name(uid, name)
             return name
     return str(uid)
+
+
+_allowed_user_name_cache_lock = threading.Lock()
+_allowed_user_name_cache: Dict[str, Tuple[str, float]] = {}
+_allowed_user_name_last_attempt: Dict[str, float] = {}
+_allowed_user_name_inflight: Set[str] = set()
+_allowed_user_name_tasks: Set["asyncio.Task[Any]"] = set()
+
+
+def reset_allowed_user_name_cache() -> None:
+    """Bot UI 14.5: 허용 사용자 이름 캐시를 비운다 (서버 생성·테스트용)."""
+    with _allowed_user_name_cache_lock:
+        _allowed_user_name_cache.clear()
+        _allowed_user_name_last_attempt.clear()
+        _allowed_user_name_inflight.clear()
+
+
+def remember_allowed_user_name(user_id: Any, name: Any) -> str:
+    """이름을 메모리 캐시에 저장한다 (빈 값은 무시)."""
+    uid_text = str(user_id if user_id is not None else "").strip()
+    text = str(name if name is not None else "").strip()
+    if not uid_text or not text:
+        return ""
+    with _allowed_user_name_cache_lock:
+        _allowed_user_name_cache[uid_text] = (text, time.time())
+    return text
+
+
+def cached_allowed_user_name(user_id: Any, now: Optional[float] = None) -> str:
+    """이름 캐시 조회 (6시간 TTL · 만료되면 지우고 빈 문자열)."""
+    uid_text = str(user_id if user_id is not None else "").strip()
+    if not uid_text:
+        return ""
+    current = time.time() if now is None else float(now)
+    with _allowed_user_name_cache_lock:
+        item = _allowed_user_name_cache.get(uid_text)
+        if not item:
+            return ""
+        name, stamp = item
+        if current - stamp >= ALLOWED_USER_NAME_CACHE_TTL_SECONDS:
+            _allowed_user_name_cache.pop(uid_text, None)
+            return ""
+        return name
+
+
+async def _fetch_allowed_user_name(bot: Any, uid_text: str) -> None:
+    """백그라운드에서 `await bot.fetch_user(uid)` 로 이름을 찾아 캐시한다 (/api/status 는 기다리지 않는다)."""
+    try:
+        try:
+            uid = int(uid_text)
+        except (TypeError, ValueError):
+            return
+        fetched = ""
+        fetcher = getattr(bot, "fetch_user", None)
+        if callable(fetcher):
+            try:
+                result = fetcher(uid)
+                if inspect.isawaitable(result):
+                    result = await asyncio.wait_for(
+                        result, timeout=ALLOWED_USER_NAME_FETCH_TIMEOUT_SECONDS
+                    )
+                fetched = _discord_user_display_name(result)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                fetched = ""
+        if not fetched:
+            guilds = list(getattr(bot, "guilds", []) or [])
+            for guild in guilds:
+                member_fetcher = getattr(guild, "fetch_member", None)
+                if not callable(member_fetcher):
+                    continue
+                try:
+                    result = member_fetcher(uid)
+                    if inspect.isawaitable(result):
+                        result = await asyncio.wait_for(
+                            result, timeout=ALLOWED_USER_NAME_FETCH_TIMEOUT_SECONDS
+                        )
+                    fetched = _discord_user_display_name(result)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    fetched = ""
+                if fetched:
+                    break
+        if fetched:
+            remember_allowed_user_name(uid_text, fetched)
+            logger.debug("허용 사용자 이름 백그라운드 조회 완료: %s → %s", uid_text, fetched)
+    finally:
+        with _allowed_user_name_cache_lock:
+            _allowed_user_name_inflight.discard(uid_text)
+            _allowed_user_name_last_attempt[uid_text] = time.time()
+
+
+def schedule_allowed_user_name_refresh(bot: Any, allowed_users: Any) -> List[str]:
+    """Bot UI 14.5: 이름이 ID 로만 내려온 허용 사용자를 백그라운드로 조회한다.
+
+    `/api/status` 요청 경로는 절대 기다리지 않는다 — `fetch_user` 코루틴을 백그라운드 태스크로
+    띄우기만 하고, 결과는 이름 캐시에 담겨 다음 폴링부터 `F2X (967552228317601792)` 처럼 보인다.
+    이미 풀린 이름도 캐시에 기억해 재시작 전까지는 다시 조회하지 않는다.
+    """
+    if not isinstance(allowed_users, list):
+        return []
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return []
+    guilds = list(getattr(bot, "guilds", []) or [])
+    has_member_fetcher = any(
+        callable(getattr(guild, "fetch_member", None)) for guild in guilds
+    )
+    has_user_fetcher = callable(getattr(bot, "fetch_user", None))
+    scheduled: List[str] = []
+    now = time.time()
+    for entry in allowed_users:
+        if not isinstance(entry, dict):
+            continue
+        uid_text = str(entry.get("id") or "").strip()
+        if not uid_text:
+            continue
+        name = str(entry.get("name") or "").strip()
+        if name and name != uid_text:
+            remember_allowed_user_name(uid_text, name)
+            continue
+        if not has_user_fetcher and not has_member_fetcher:
+            continue
+        with _allowed_user_name_cache_lock:
+            if uid_text in _allowed_user_name_inflight:
+                continue
+            last_attempt = float(_allowed_user_name_last_attempt.get(uid_text) or 0.0)
+            if last_attempt and (now - last_attempt) < ALLOWED_USER_NAME_RETRY_SECONDS:
+                continue
+            _allowed_user_name_inflight.add(uid_text)
+        try:
+            task = loop.create_task(_fetch_allowed_user_name(bot, uid_text))
+        except Exception:
+            with _allowed_user_name_cache_lock:
+                _allowed_user_name_inflight.discard(uid_text)
+            continue
+        _allowed_user_name_tasks.add(task)
+        task.add_done_callback(_allowed_user_name_tasks.discard)
+        scheduled.append(uid_text)
+    return scheduled
 
 
 def normalize_allowed_user_id(raw: Any) -> Optional[str]:
@@ -4138,6 +4297,8 @@ class DashboardServer:
         self._update_check_task: Optional[asyncio.Task] = None
         # Bot UI 14.1: 하드웨어 캐시 — 서버마다 깨끗하게 시작하고, 배경 갱신 루프를 돌린다
         reset_hardware_cache()
+        # Bot UI 14.5: 허용 사용자 이름 캐시도 서버마다 깨끗하게 시작한다
+        reset_allowed_user_name_cache()
         self._hardware_task: Optional[asyncio.Task] = None
         self._hardware_admin_seen = False
         # Bot UI 12.4: 실시간 WebSocket(/ws/control) 클라이언트 → 구독·권한 정보
@@ -5135,6 +5296,8 @@ class DashboardServer:
             payload["last_update"] = self.get_last_update()
             # Bot UI 13.4: 새 업데이트 여부는 관리자 인증 응답에만 (5분 캐시 · 백그라운드 확인 — 응답을 막지 않는다)
             self._attach_admin_update_info(payload)
+            # Bot UI 14.5: 이름이 ID 로만 내려온 허용 사용자는 백그라운드로 fetch_user 조회 (응답은 기다리지 않는다)
+            schedule_allowed_user_name_refresh(self.bot, payload.get("allowed_users"))
         return json_response(payload)
 
     # ----- Bot UI 14.0: 관리자 전용 업데이트 허용 사용자 추가·해제 -----
@@ -5198,6 +5361,7 @@ class DashboardServer:
         if authenticated:
             payload["last_update"] = self.get_last_update()
             self._attach_admin_update_info(payload)
+            schedule_allowed_user_name_refresh(self.bot, payload.get("allowed_users"))
         return payload
 
     async def handle_allowed_user_add(self, request: web.Request) -> web.Response:
@@ -5389,6 +5553,7 @@ class DashboardServer:
                 if status_authenticated:
                     status_payload["last_update"] = self.get_last_update()
                     self._attach_admin_update_info(status_payload)
+                    schedule_allowed_user_name_refresh(self.bot, status_payload.get("allowed_users"))
                 result["status"] = status_payload
             except Exception:
                 logger.exception("웹 대시보드 액션 후 상태를 만들지 못했어요")
@@ -5830,6 +5995,7 @@ class DashboardServer:
                     if authenticated:
                         payload["last_update"] = self.get_last_update()
                         self._attach_admin_update_info(payload)
+                        schedule_allowed_user_name_refresh(self.bot, payload.get("allowed_users"))
                 # Bot UI 14.0: WS 상태 푸시에도 로그인한 Discord 사용자 정보를 항상 싣는다
                 # (이전에는 빠져 있어서 applyStatus → renderAccount 가 계정 카드를 "관리자 / 관리자"로 덮어썼다)
                 client_user = meta.get("discord_user")
@@ -5968,7 +6134,7 @@ body {
 """
 
 DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-tab="music">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7013,6 +7179,8 @@ __ADMIN_STYLE__
   .mobile-search-fab:active { transform: scale(var(--motion-scale-from, 0.94)); }
   #mini-player.is-hidden ~ .mobile-search-fab { translate: 0 56px; }
   html[data-msearch="1"] .mobile-search-fab { opacity: 0; pointer-events: none; }
+  /* Bot UI 14.5: 🔍 검색 플로팅 버튼은 뮤직 탭에서만 — 소식·상태·관리 탭의 버튼(+ 추가 등)을 가리지 않는다 */
+  html:not([data-tab="music"]) .mobile-search-fab { display: none !important; }
 
   /* Bot UI 13.5: 전체 화면 모바일 검색 오버레이 — 상단 뒤로가기 · 가운데 결과/최근 검색 · 하단 입력 알약 */
   html[data-msearch="1"], html[data-msearch="1"] body { overflow: hidden; }
@@ -8234,6 +8402,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   var progressPaint = { pct: "", elapsed: null, total: null };
   function activateTab(name) {
     activeTab = name;
+    // Bot UI 14.5: 모바일 🔍 플로팅 검색 버튼은 뮤직 탭에서만 보인다 (다른 탭의 버튼·목록을 가리지 않도록)
+    document.documentElement.setAttribute("data-tab", name);
     tabButtons.forEach(function (btn) {
       var on = btn.getAttribute("data-tab") === name;
       btn.classList.toggle("active", on);
