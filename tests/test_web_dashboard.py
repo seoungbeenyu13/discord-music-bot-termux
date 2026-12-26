@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import hmac
 import json
 import logging
@@ -530,7 +531,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v11.3" in page
+        assert "v11.4" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -607,11 +608,14 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 11.3"
+        assert payload["version"] == "Bot UI 11.4"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
-        assert payload["uptime_days"] == 0
+        assert 1 <= payload["uptime_days"] <= 2  # 세션 시작일 기준 포괄 일차
+        assert payload["cumulative_uptime_seconds"] == payload["uptime_seconds"]
+        assert payload["first_started_at"] == payload["started_at"]
+        assert payload["first_started_at_text"] == payload["started_at_text"]
         assert payload["uptime_text"].startswith("1시간 2분")
         assert abs(payload["started_at"] - (time.time() - 3725)) < 10
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", payload["started_at_text"])
@@ -750,7 +754,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 11.3"
+        assert payload["version"] == "Bot UI 11.4"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -810,7 +814,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v11.3" in page
+        assert "Bot UI" in page and "v11.4" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -998,12 +1002,13 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
 
     payload = web_dashboard.build_status_payload(bot, authenticated=False)
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 11.3"
+    assert payload["version"] == "Bot UI 11.4"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
     assert payload["uptime_seconds"] >= 3725
-    assert payload["uptime_days"] == 0
+    assert 1 <= payload["uptime_days"] <= 2
+    assert payload["cumulative_uptime_seconds"] == payload["uptime_seconds"]
     assert isinstance(payload["started_at"], int)
     assert payload["started_at_text"]
     # 관리 페이지 전용 필드는 없다
@@ -2173,7 +2178,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 11.3",
+        "Bot UI 11.4",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2192,7 +2197,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 11.3",
+        "Bot UI 11.4",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2213,8 +2218,8 @@ def test_dashboard_documents_env_gitignore_and_readme():
 
 
 def test_rendered_pages_have_responsive_mobile_ui_and_3tab_structure():
-    pub = web_dashboard.render_dashboard_html("Bot UI 11.3", authenticated=False)
-    adm = web_dashboard.render_dashboard_html("Bot UI 11.3", authenticated=True)
+    pub = web_dashboard.render_dashboard_html("Bot UI 11.4", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 11.4", authenticated=True)
 
     for page in (pub, adm):
         # 3탭 구조와 반응형 브레이크포인트
@@ -2285,7 +2290,7 @@ def test_search_normalize_and_media_url_helpers():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 11.3 — 실제 봇 이름 표시 · 모바일 탭/오버레이 · 앰비언트 배경 · 빠른 갱신
+# Bot UI 11.4 — 실제 봇 이름 표시 · 모바일 탭/오버레이 · 앰비언트 배경 · 빠른 갱신
 # ---------------------------------------------------------------------------
 def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
     bot, guild, _vc, _state = make_playing_bot(tmp_path)
@@ -2322,11 +2327,11 @@ def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
 
     # 서버 렌더 초기값도 HTML 이스케이프한다
     escaped = web_dashboard.render_dashboard_html(
-        "Bot UI 11.3", authenticated=False, bot_name="<b>x&y</b>"
+        "Bot UI 11.4", authenticated=False, bot_name="<b>x&y</b>"
     )
     assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in escaped
     assert "<b>x&y</b>" not in escaped
-    assert web_dashboard.render_dashboard_html("Bot UI 11.3", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
+    assert web_dashboard.render_dashboard_html("Bot UI 11.4", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
 
 
 def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
@@ -2334,7 +2339,7 @@ def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 11.3", authenticated=auth, bot_name="리마인"
+            "Bot UI 11.4", authenticated=auth, bot_name="리마인"
         )
         # 모바일 하단 탭 버튼 3개가 모두 유효한 data-tab 을 갖고 JS 가 함께 바인딩한다
         for tab in ("music", "status", "admin"):
@@ -2411,7 +2416,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 11.3"
+        assert body["status"]["version"] == "Bot UI 11.4"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -2422,7 +2427,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
     run_with_client(server, scenario)
 
     assert web_dashboard.AUTO_REFRESH_SECONDS == 1.5
-    page = web_dashboard.render_dashboard_html("Bot UI 11.3", authenticated=False)
+    page = web_dashboard.render_dashboard_html("Bot UI 11.4", authenticated=False)
     for needle in (
         "POLL_INTERVAL_MS = 1500",
         "new AbortController()",
@@ -2610,3 +2615,192 @@ def test_seek_offset_ffmpeg_before_options():
     assert "-ss 30.000" in opts
     assert "-reconnect 1" in opts
     assert hasattr(bot_module.MusicBot, "seek_current")
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 11.4 — 가동일수 누적 저장 (KST 달력 날짜 기준) · 누적 가동시간
+# ---------------------------------------------------------------------------
+KST_TZ = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def _kst_ts(year, month, day, hour=0, minute=0, second=0):
+    return datetime.datetime(
+        year, month, day, hour, minute, second, tzinfo=KST_TZ
+    ).timestamp()
+
+
+class _FrozenClock:
+    """web_dashboard.time 대체용 — time.time() 만 지정한 에포크로 고정한다."""
+
+    def __init__(self, epoch):
+        self.epoch = float(epoch)
+
+    def time(self):
+        return self.epoch
+
+    def monotonic(self):
+        return time.monotonic()
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def test_compute_uptime_days_counts_kst_calendar_days_inclusive():
+    first = _kst_ts(2026, 12, 21)
+    assert bot_module.DEFAULT_BOT_FIRST_STARTED_AT == first
+    assert web_dashboard.compute_uptime_days(bot_module, first, _kst_ts(2026, 12, 21, 0, 0, 1)) == 1
+    assert web_dashboard.compute_uptime_days(bot_module, first, _kst_ts(2026, 12, 25, 23, 59, 59)) == 5
+    assert web_dashboard.compute_uptime_days(bot_module, first, _kst_ts(2026, 12, 26, 0, 0, 0)) == 6
+    assert web_dashboard.compute_uptime_days(bot_module, first, _kst_ts(2026, 12, 26, 18, 30)) == 6
+    assert web_dashboard.compute_uptime_days(bot_module, first, _kst_ts(2026, 12, 26, 23, 59, 59)) == 6
+    assert web_dashboard.compute_uptime_days(bot_module, first, _kst_ts(2026, 12, 27, 0, 0, 0)) == 7
+    # UTC 로는 아직 12-26 15:00 이지만 KST 로는 이미 12-27 00:00 → 7일차
+    utc_boundary = datetime.datetime(
+        2026, 12, 26, 15, 0, 0, tzinfo=datetime.timezone.utc
+    ).timestamp()
+    assert web_dashboard.compute_uptime_days(bot_module, first, utc_boundary) == 7
+    # 기준일보다 이전 시각이어도 최소 1일차
+    assert web_dashboard.compute_uptime_days(bot_module, first, _kst_ts(2026, 12, 20, 12, 0)) == 1
+
+
+def test_js_kst_day_index_matches_python_uptime_days():
+    import math
+
+    first = _kst_ts(2026, 12, 21)
+
+    def js_days(now_epoch):
+        def day_index(epoch_ms):
+            return math.floor((epoch_ms + 9 * 3600 * 1000) / 86400000)
+
+        return max(1, day_index(now_epoch * 1000) - day_index(first * 1000) + 1)
+
+    for ts in (
+        _kst_ts(2026, 12, 21, 0, 0, 0),
+        _kst_ts(2026, 12, 21, 23, 59, 59),
+        _kst_ts(2026, 12, 26, 0, 0, 0),
+        _kst_ts(2026, 12, 26, 18, 30, 15),
+        _kst_ts(2026, 12, 26, 23, 59, 59),
+        _kst_ts(2026, 12, 27, 0, 0, 0),
+        _kst_ts(2027, 1, 1, 0, 0, 0),
+    ):
+        assert js_days(ts) == web_dashboard.compute_uptime_days(bot_module, first, ts)
+
+
+def test_public_status_uses_cumulative_days_and_uptime_from_first_started_at(
+    tmp_path, monkeypatch
+):
+    first_started = _kst_ts(2026, 12, 21)
+    clock = _FrozenClock(_kst_ts(2026, 12, 26, 18, 30))
+    bot, guild, _vc, _state = make_playing_bot(tmp_path)
+    bot.first_started_at = first_started
+    bot.prior_uptime_seconds = 2.5 * 86400  # 이전 실행들의 누적 2.5일
+    monkeypatch.setattr(web_dashboard, "time", clock)
+
+    payload = web_dashboard.build_status_payload(bot, authenticated=False)
+    assert payload["uptime_days"] == 6  # 2026-12-21 → 2026-12-26 = 6일차
+    assert payload["first_started_at"] == int(first_started)
+    assert payload["first_started_at_text"] == "2026-12-21 00:00"
+    assert payload["cumulative_uptime_seconds"] >= int(2.5 * 86400 + 3725)
+    assert payload["cumulative_uptime_text"].startswith("2일")
+    # 이번 실행 가동시간(카드 2)은 세션 기준 그대로
+    assert payload["uptime_seconds"] >= 3725
+    assert payload["uptime_text"].startswith("1시간 2분")
+    for key in (
+        "cumulative_uptime_seconds",
+        "cumulative_uptime_text",
+        "first_started_at",
+        "first_started_at_text",
+        "uptime_days",
+    ):
+        assert key in payload
+
+    # 자정이 지나 12-27 이 되면 자동으로 7일차 · 기준일은 그대로
+    clock.epoch = _kst_ts(2026, 12, 27, 0, 5)
+    next_payload = web_dashboard.build_status_payload(bot, authenticated=False)
+    assert next_payload["uptime_days"] == 7
+    assert next_payload["first_started_at"] == int(first_started)
+    assert next_payload["first_started_at_text"] == "2026-12-21 00:00"
+
+
+def test_public_status_falls_back_when_bot_lacks_cumulative_fields(
+    tmp_path, monkeypatch
+):
+    clock = _FrozenClock(_kst_ts(2026, 12, 26, 18, 30))
+    bot, _guild, _vc, _state = make_playing_bot(tmp_path)
+    monkeypatch.setattr(web_dashboard, "time", clock)
+
+    payload = web_dashboard.build_status_payload(bot, authenticated=False)
+    assert payload["cumulative_uptime_seconds"] == payload["uptime_seconds"]
+    assert payload["first_started_at_text"] == payload["started_at_text"]
+    assert payload["uptime_days"] == 1  # 세션 시작(17:18)도 12-26 이라 1일차
+
+    # compute_cumulative_uptime_seconds 는 봇 메서드를 우선 사용한다
+    bot.current_cumulative_uptime_seconds = lambda: 123456.5
+    assert web_dashboard.compute_cumulative_uptime_seconds(bot) == 123456.5
+    assert web_dashboard.compute_cumulative_uptime_seconds(object()) == 0.0
+    # 봇 메서드가 예외를 내도 폴백한다
+    def broken():
+        raise RuntimeError("boom")
+
+    bot.current_cumulative_uptime_seconds = broken
+    assert web_dashboard.compute_cumulative_uptime_seconds(bot) == pytest.approx(
+        web_dashboard.compute_uptime_seconds(bot)
+    )
+
+
+def test_api_status_exposes_cumulative_uptime_over_http(tmp_path, monkeypatch):
+    first_started = _kst_ts(2026, 12, 21)
+    clock = _FrozenClock(_kst_ts(2026, 12, 26, 18, 30))
+    bot, guild, _vc, _state = make_playing_bot(tmp_path)
+    bot.first_started_at = first_started
+    bot.prior_uptime_seconds = 2.5 * 86400
+    server = make_server(bot, tmp_path)
+    monkeypatch.setattr(web_dashboard, "time", clock)
+
+    async def scenario(client):
+        payload = await (await client.get("/api/status")).json()
+        assert payload["authenticated"] is False
+        assert payload["uptime_days"] == 6
+        assert payload["first_started_at"] == int(first_started)
+        assert payload["first_started_at_text"] == "2026-12-21 00:00"
+        assert payload["cumulative_uptime_seconds"] >= int(2.5 * 86400 + 3725)
+        assert payload["cumulative_uptime_text"].startswith("2일")
+        assert payload["uptime_seconds"] >= 3725
+
+        clock.epoch = _kst_ts(2026, 12, 27, 0, 0, 1)
+        next_payload = await (await client.get("/api/status")).json()
+        assert next_payload["uptime_days"] == 7
+        assert next_payload["first_started_at"] == int(first_started)
+
+    run_with_client(server, scenario)
+
+
+def test_status_tab_cards_show_cumulative_days_and_session_clock():
+    import esprima
+
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html(
+            "Bot UI 11.4", authenticated=auth, bot_name="리마인"
+        )
+        assert 'id="uptime-days"' in page
+        assert 'id="uptime-clock"' in page
+        assert 'id="started-at"' in page
+        assert "이번 실행 · 실시간으로 올라가요" in page
+        assert 'setText("uptime-days", days + "일차")' in page
+        assert "누적 " in page and " 시작" in page
+        assert "0일차" not in page and "일째" not in page
+        assert "kstDayIndex" in page
+        assert "cumulativeBase" in page and "firstStartedAt" in page
+        assert "data.first_started_at_text" in page
+        assert "data.cumulative_uptime_seconds" in page
+        assert "data.first_started_at" in page
+        # 카드 2(가동시간)는 이번 실행 세션 업타임만 센다
+        assert (
+            "var secs = state.uptimeBase + Math.max(0, (perfNow - state.uptimeBaseAt) / 1000);"
+            in page
+        )
+        # JS 문법 검증
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        assert scripts
+        for script in scripts:
+            esprima.parseScript(script)

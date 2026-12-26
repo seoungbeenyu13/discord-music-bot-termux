@@ -68,7 +68,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "11.3"
+DEFAULT_BOT_UI_VERSION = "11.4"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -101,7 +101,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.4)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -112,19 +112,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 11.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 11.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟑*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟒*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -3434,6 +3434,11 @@ BATTERY_READ_FAILED_MESSAGE = (
 )
 GIB = 1024 ** 3
 KST = timezone(timedelta(hours=9))
+# 누적 가동일수 기준일 — Bot UI 를 처음 켠 날(2026-12-21 00:00 KST).
+# `.bot_status.json` 에 first_started_at 이 생기면 그 값을 쓰고, 없을 때만 이 값으로 시드한다.
+DEFAULT_BOT_FIRST_STARTED_AT = datetime(
+    2026, 12, 21, 0, 0, 0, tzinfo=KST
+).timestamp()
 
 BATTERY_STATUS_LABELS = {
     "charging": "충전 중",
@@ -3890,6 +3895,39 @@ def extract_low_battery_alerted(record: Dict[str, object]) -> bool:
     return record.get("low_battery_alerted") is True
 
 
+def coerce_uptime_seconds(value: object) -> Optional[float]:
+    """0 이상의 유한한 실수만 업타임 누적 초로 인정한다 (음수·NaN·bool 거부)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+    elif isinstance(value, str):
+        try:
+            seconds = float(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds
+
+
+def extract_first_started_at(record: Dict[str, object]) -> Optional[float]:
+    """`.bot_status.json` 에 저장된 누적 가동일수 기준 시각(에포크 초)을 꺼낸다."""
+    if not isinstance(record, dict):
+        return None
+    return _coerce_epoch(record.get("first_started_at"))
+
+
+def extract_accumulated_uptime_seconds(record: Dict[str, object]) -> float:
+    """`.bot_status.json` 에 저장된 이전 실행들의 누적 가동시간(초)을 꺼낸다."""
+    if not isinstance(record, dict):
+        return 0.0
+    seconds = coerce_uptime_seconds(record.get("accumulated_uptime_seconds"))
+    return seconds if seconds is not None else 0.0
+
+
 def save_low_battery_alerted(alerted: bool, path: Optional[str] = None) -> bool:
     """배터리 부족 알림 발송 상태를 `.bot_status.json` 에 저장한다(다른 필드는 보존)."""
     target = path or STATUS_FILE_PATH
@@ -3924,10 +3962,14 @@ def write_status_record(
     last_alive_at: float,
     stopped_at: Optional[float] = None,
     startup_channel_id: Optional[int] = None,
+    first_started_at: Optional[float] = None,
+    accumulated_uptime_seconds: Optional[float] = None,
 ) -> bool:
     """`.bot_status.json` 에 생존(또는 정상 종료) 시각을 원자적으로 기록한다.
 
-    기존 파일에 `startup_channel_id` 가 있으면 함께 보존한다(스키마 하위 호환).
+    기존 파일에 `startup_channel_id`·`first_started_at`·`accumulated_uptime_seconds`
+    가 있으면 함께 보존한다(스키마 하위 호환). 누적 가동일수 기준 시각과 누적
+    가동시간은 인자로 넘기면 그 값으로 갱신하고, 없으면 기존 값을 유지한다.
     """
     target = path or STATUS_FILE_PATH
     existing = read_status_record(target)
@@ -3941,6 +3983,18 @@ def write_status_record(
         payload["startup_channel_id"] = resolved_channel_id
     if extract_low_battery_alerted(existing):
         payload["low_battery_alerted"] = True
+    resolved_first_started_at = _coerce_epoch(first_started_at)
+    if resolved_first_started_at is None:
+        resolved_first_started_at = extract_first_started_at(existing)
+    if resolved_first_started_at is not None:
+        payload["first_started_at"] = resolved_first_started_at
+    resolved_accumulated = coerce_uptime_seconds(accumulated_uptime_seconds)
+    if resolved_accumulated is None and isinstance(existing, dict):
+        resolved_accumulated = coerce_uptime_seconds(
+            existing.get("accumulated_uptime_seconds")
+        )
+    if resolved_accumulated is not None:
+        payload["accumulated_uptime_seconds"] = resolved_accumulated
     temp_path = f"{target}.tmp"
     try:
         with open(temp_path, "w", encoding="utf-8") as fh:
@@ -7188,6 +7242,9 @@ class MusicBot(commands.Bot):
         self._background_tasks: Set[asyncio.Task] = set()
         # 업타임 기준 시각 (단조 시계라 시스템 시계가 바뀌어도 흔들리지 않는다)
         self.started_at: float = time.monotonic()
+        # 누적 가동일수·가동시간 (.bot_status.json 에 저장되어 재시작 후에도 이어진다)
+        self.first_started_at: float = DEFAULT_BOT_FIRST_STARTED_AT
+        self.prior_uptime_seconds: float = 0.0
         # 마지막으로 꺼져 있던 시각·시간 (.bot_status.json 에서 읽어 채운다)
         self.status_file_path: str = STATUS_FILE_PATH
         self.last_offline_at: Optional[float] = None
@@ -9569,8 +9626,35 @@ class MusicBot(commands.Bot):
         return True
 
     # ----- 봇·폰 상태 (?상태) -----
+    def current_session_uptime_seconds(self) -> float:
+        """이번 실행이 켜져 있던 시간(초) — 재시작하면 0부터 다시 올라간다."""
+        try:
+            return max(0.0, time.monotonic() - float(self.started_at))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def current_cumulative_uptime_seconds(self) -> float:
+        """이전 실행들의 누적 가동시간 + 이번 실행 시간(초)."""
+        prior = coerce_uptime_seconds(getattr(self, "prior_uptime_seconds", 0.0)) or 0.0
+        return prior + self.current_session_uptime_seconds()
+
+    def status_uptime_fields(self) -> Dict[str, float]:
+        """`.bot_status.json` 에 함께 기록할 누적 가동일수 기준 시각·누적 가동시간."""
+        first_started = _coerce_epoch(getattr(self, "first_started_at", None))
+        if first_started is None:
+            first_started = DEFAULT_BOT_FIRST_STARTED_AT
+        return {
+            "first_started_at": first_started,
+            "accumulated_uptime_seconds": self.current_cumulative_uptime_seconds(),
+        }
+
     def record_startup_status(self, now: Optional[float] = None) -> None:
-        """이전 실행 기록으로 꺼져 있던 시간을 계산하고, 새 생존 시각을 기록한다."""
+        """이전 실행 기록으로 꺼져 있던 시간을 계산하고, 새 생존 시각을 기록한다.
+
+        `.bot_status.json` 의 `first_started_at`(누적 가동일수 기준일)과
+        `accumulated_uptime_seconds`(이전 실행들의 누적 가동시간)를 읽어 이어받는다.
+        기준일이 없으면 `DEFAULT_BOT_FIRST_STARTED_AT`(2026-12-21 00:00 KST)로 시드한다.
+        """
         current = time.time() if now is None else now
         record = read_status_record(self.status_file_path)
         offline_at = extract_last_offline_at(record)
@@ -9580,8 +9664,17 @@ class MusicBot(commands.Bot):
         else:
             self.last_offline_at = None
             self.last_downtime_seconds = None
+        first_started = extract_first_started_at(record)
+        if first_started is None:
+            first_started = DEFAULT_BOT_FIRST_STARTED_AT
+        self.first_started_at = first_started
+        self.prior_uptime_seconds = extract_accumulated_uptime_seconds(record)
         self._status_tracking = True
-        write_status_record(self.status_file_path, last_alive_at=current)
+        write_status_record(
+            self.status_file_path,
+            last_alive_at=current,
+            **self.status_uptime_fields(),
+        )
         if self.last_offline_at is not None:
             logger.info(
                 "이전 종료: %s (%s 동안 꺼짐)",
@@ -9591,12 +9684,19 @@ class MusicBot(commands.Bot):
 
     def write_alive_heartbeat(self, now: Optional[float] = None) -> bool:
         current = time.time() if now is None else now
-        return write_status_record(self.status_file_path, last_alive_at=current)
+        return write_status_record(
+            self.status_file_path,
+            last_alive_at=current,
+            **self.status_uptime_fields(),
+        )
 
     def mark_clean_shutdown(self, now: Optional[float] = None) -> bool:
         current = time.time() if now is None else now
         return write_status_record(
-            self.status_file_path, last_alive_at=current, stopped_at=current
+            self.status_file_path,
+            last_alive_at=current,
+            stopped_at=current,
+            **self.status_uptime_fields(),
         )
 
     async def _status_heartbeat_loop(self) -> None:
@@ -9751,7 +9851,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟑*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟒*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:

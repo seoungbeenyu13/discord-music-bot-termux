@@ -806,6 +806,63 @@ def compute_uptime_seconds(bot: Any) -> float:
         return 0.0
 
 
+def compute_cumulative_uptime_seconds(bot: Any) -> float:
+    """누적 가동시간(초) = 이전 실행들의 누적 + 이번 실행 시간.
+
+    봇이 `current_cumulative_uptime_seconds()` 를 제공하면 그 값을 쓰고,
+    없으면 `prior_uptime_seconds` + 이번 세션 업타임으로 계산한다.
+    """
+    getter = getattr(bot, "current_cumulative_uptime_seconds", None)
+    if callable(getter):
+        try:
+            value = float(getter())
+            if math.isfinite(value) and value >= 0:
+                return value
+        except Exception:
+            pass
+    prior = getattr(bot, "prior_uptime_seconds", None)
+    try:
+        prior_seconds = max(0.0, float(prior)) if prior is not None else 0.0
+    except (TypeError, ValueError):
+        prior_seconds = 0.0
+    if not math.isfinite(prior_seconds):
+        prior_seconds = 0.0
+    return prior_seconds + compute_uptime_seconds(bot)
+
+
+def compute_first_started_at_epoch(bot: Any, fallback_start_epoch: float) -> float:
+    """누적 가동일수 기준 시각(에포크 초). 없으면 이번 세션 시작 시각으로 폴백."""
+    candidate = getattr(bot, "first_started_at", None)
+    try:
+        epoch = float(candidate)
+    except (TypeError, ValueError):
+        return float(fallback_start_epoch)
+    if not math.isfinite(epoch) or epoch <= 0:
+        return float(fallback_start_epoch)
+    return epoch
+
+
+def compute_uptime_days(
+    bot_mod: Any, first_started_at: float, now_epoch: Optional[float] = None
+) -> int:
+    """KST(Asia/Seoul) 기준 `first_started_at` 날부터 오늘까지 며칠째인지 (1일차부터).
+
+    예: 2026-12-21 에 처음 켰다면 2026-12-26 은 6일차, 2026-12-27 은 7일차.
+    """
+    tz = getattr(bot_mod, "KST", None) or datetime.timezone(
+        datetime.timedelta(hours=9)
+    )
+    now = time.time() if now_epoch is None else float(now_epoch)
+    try:
+        first_date = datetime.datetime.fromtimestamp(
+            float(first_started_at), tz=tz
+        ).date()
+        now_date = datetime.datetime.fromtimestamp(now, tz=tz).date()
+    except (OverflowError, OSError, TypeError, ValueError):
+        return 1
+    return max(1, (now_date - first_date).days + 1)
+
+
 def format_started_at_text(bot_mod: Any, start_epoch: float) -> str:
     """봇 시작 시각을 KST `YYYY-MM-DD HH:MM` 로 표시한다."""
     tz = getattr(bot_mod, "KST", None)
@@ -838,8 +895,10 @@ def build_public_status_payload(
     players = collect_players(bot)
 
     uptime_seconds = compute_uptime_seconds(bot)
+    cumulative_uptime_seconds = compute_cumulative_uptime_seconds(bot)
     now = time.time()
     start_epoch = now - uptime_seconds
+    first_started_epoch = compute_first_started_at_epoch(bot, start_epoch)
     latency = getattr(bot, "latency", None)
     ping_ms = _coerce_latency_ms(latency)
 
@@ -858,9 +917,13 @@ def build_public_status_payload(
         "ping_text": bot_mod.format_ping(latency),
         "started_at": int(start_epoch),
         "started_at_text": format_started_at_text(bot_mod, start_epoch),
+        "first_started_at": int(first_started_epoch),
+        "first_started_at_text": format_started_at_text(bot_mod, first_started_epoch),
         "uptime_seconds": int(uptime_seconds),
-        "uptime_days": int(uptime_seconds // 86400),
+        "uptime_days": compute_uptime_days(bot_mod, first_started_epoch, now),
         "uptime_text": bot_mod.format_uptime(uptime_seconds),
+        "cumulative_uptime_seconds": int(cumulative_uptime_seconds),
+        "cumulative_uptime_text": bot_mod.format_uptime(cumulative_uptime_seconds),
         "guild_count": len(guilds),
         "connected_voice_count": len(players),
         "playing_count": sum(
@@ -3014,7 +3077,10 @@ __ADMIN_STYLE__
     playerKey: "",
     uptimeBase: 0,
     uptimeBaseAt: 0,
-    startedAtText: "",
+    cumulativeBase: 0,
+    cumulativeBaseAt: 0,
+    firstStartedAt: 0,
+    firstStartedAtText: "",
     seekDragging: false,
     seekPreview: null
   };
@@ -3467,20 +3533,49 @@ __ADMIN_STYLE__
   setInterval(renderProgress, 250);
 
   // ----- 공개 상태 탭 (가동일수 · 가동시간 · 핑) -----
+  var KST_OFFSET_MS = 9 * 3600 * 1000;
+  function kstDayIndex(epochMs) {
+    return Math.floor((epochMs + KST_OFFSET_MS) / 86400000);
+  }
+  function fmtUptimeKo(sec) {
+    var t = Math.floor(Math.max(0, Number(sec) || 0));
+    var d = Math.floor(t / 86400);
+    var r = t % 86400;
+    var h = Math.floor(r / 3600);
+    r = r % 3600;
+    var m = Math.floor(r / 60);
+    var s = r % 60;
+    if (d > 0) { return h > 0 ? d + "일 " + h + "시간" : d + "일"; }
+    if (h > 0) { return m > 0 ? h + "시간 " + m + "분" : h + "시간"; }
+    if (m > 0) { return s > 0 ? m + "분 " + s + "초" : m + "분"; }
+    return s + "초";
+  }
   function renderUptime() {
-    var secs = state.uptimeBase + Math.max(0, (performance.now() - state.uptimeBaseAt) / 1000);
-    var total = Math.floor(secs);
-    var days = Math.floor(total / 86400);
+    if (!state.status) { return; }
+    var perfNow = performance.now();
+    var secs = state.uptimeBase + Math.max(0, (perfNow - state.uptimeBaseAt) / 1000);
+    var cumulative = state.cumulativeBase + Math.max(0, (perfNow - state.cumulativeBaseAt) / 1000);
+    var total = Math.floor(Math.max(0, secs));
+    var days = 1;
+    if (state.firstStartedAt > 0) {
+      days = Math.max(1, kstDayIndex(Date.now()) - kstDayIndex(state.firstStartedAt * 1000) + 1);
+    } else {
+      days = Math.floor(cumulative / 86400) + 1;
+    }
+    setText("uptime-days", days + "일차");
+    var startEl = $("started-at");
+    if (startEl) {
+      var startDate = state.firstStartedAtText ? state.firstStartedAtText.split(" ")[0] : "";
+      startEl.textContent = "누적 " + fmtUptimeKo(cumulative) + (startDate ? " · " + startDate + " 시작" : "");
+    }
+    var d = Math.floor(total / 86400);
     var h = Math.floor((total % 86400) / 3600);
     var m = Math.floor((total % 3600) / 60);
     var s = total % 60;
-    setText("uptime-days", days >= 1 ? days + "일째" : "0일차");
-    var startEl = $("started-at");
-    if (startEl) { startEl.textContent = state.startedAtText ? state.startedAtText + " 시작" : "—"; }
     var clock = "";
-    if (days > 0) { clock += days + "일 "; }
-    if (days > 0 || h > 0) { clock += h + "시간 "; }
-    if (days > 0 || h > 0 || m > 0) { clock += m + "분 "; }
+    if (d > 0) { clock += d + "일 "; }
+    if (d > 0 || h > 0) { clock += h + "시간 "; }
+    if (d > 0 || h > 0 || m > 0) { clock += m + "분 "; }
     clock += s + "초";
     setText("uptime-clock", clock);
   }
@@ -3489,9 +3584,16 @@ __ADMIN_STYLE__
   function applyPublicStatus(data) {
     var uptime = Number(data.uptime_seconds);
     if (!isFinite(uptime) || uptime < 0) { uptime = 0; }
+    var cumulative = (data.cumulative_uptime_seconds === null || data.cumulative_uptime_seconds === undefined)
+      ? uptime : Number(data.cumulative_uptime_seconds);
+    if (!isFinite(cumulative) || cumulative < 0) { cumulative = uptime; }
+    var perfNow = performance.now();
     state.uptimeBase = uptime;
-    state.uptimeBaseAt = performance.now();
-    state.startedAtText = data.started_at_text || "";
+    state.uptimeBaseAt = perfNow;
+    state.cumulativeBase = cumulative;
+    state.cumulativeBaseAt = perfNow;
+    if (Number(data.first_started_at) > 0) { state.firstStartedAt = Number(data.first_started_at); }
+    state.firstStartedAtText = data.first_started_at_text || data.started_at_text || "";
     renderUptime();
     setText("ping-main", (data.ping_ms === null || data.ping_ms === undefined) ? "측정 중" : data.ping_ms + " ms");
     var badge = $("online-badge");
@@ -4047,7 +4149,7 @@ STATUS_PANEL_HTML = """<div class="panel-head">
   <article class="stat-card">
     <h3>⏱️ 가동시간</h3>
     <p class="big" id="uptime-clock">—</p>
-    <p class="sub">실시간으로 올라가요</p>
+    <p class="sub">이번 실행 · 실시간으로 올라가요</p>
   </article>
   <article class="stat-card">
     <h3>📡 핑</h3>
