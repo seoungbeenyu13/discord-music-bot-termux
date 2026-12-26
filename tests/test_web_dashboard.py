@@ -155,6 +155,7 @@ class DummyBot:
         self.extract_calls = []
         self.extract_error = None
         self.advance_calls = 0
+        self.seek_calls = []
 
     @property
     def voice_clients(self):
@@ -187,6 +188,12 @@ class DummyBot:
 
     def _cleanup_tracks(self, tracks):
         self.cleaned_tracks.extend(tracks)
+
+    async def seek_current(self, guild, state, position_seconds):
+        self.seek_calls.append(
+            (getattr(guild, "id", None), float(position_seconds))
+        )
+        state.current_started_at = time.monotonic() - float(position_seconds)
 
     def cancel_pending_player_update(self, state):
         self.cancelled_states.append(state)
@@ -523,7 +530,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v11.2" in page
+        assert "v11.3" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -537,14 +544,14 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
             "검색",
             "검색 결과",
             "닫기",
-            "+ 담기",
+            "+ 추가",
             "대기열",
             "나가기",
             "가동일수",
             "가동시간",
             "핑",
             "온라인",
-            "5초",
+            "1.5초",
             "재생 중",
             "일시정지",
             "스킵",
@@ -600,7 +607,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 11.2"
+        assert payload["version"] == "Bot UI 11.3"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -743,7 +750,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 11.2"
+        assert payload["version"] == "Bot UI 11.3"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -803,7 +810,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v11.2" in page
+        assert "Bot UI" in page and "v11.3" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -823,7 +830,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
             "로그아웃",
             "관리자",
             "admin-badge",
-            "5초",
+            "1.5초",
             "confirm-box",
             "confirm-yes",
             "confirm-no",
@@ -991,7 +998,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
 
     payload = web_dashboard.build_status_payload(bot, authenticated=False)
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 11.2"
+    assert payload["version"] == "Bot UI 11.3"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -1525,7 +1532,7 @@ def test_add_action_joins_channel_enqueues_and_starts_playback(tmp_path):
         )
         assert second.status == 200
         body2 = await second.json()
-        assert "대기열에 담았어요" in body2["message"]
+        assert "대기열에 추가했어요" in body2["message"]
         assert body2["queue_count"] == 1
         assert ch_a.connect_calls and len(ch_a.connect_calls) == 1  # 재연결 안 함
 
@@ -2166,7 +2173,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 11.2",
+        "Bot UI 11.3",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2185,7 +2192,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 11.2",
+        "Bot UI 11.3",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2206,8 +2213,8 @@ def test_dashboard_documents_env_gitignore_and_readme():
 
 
 def test_rendered_pages_have_responsive_mobile_ui_and_3tab_structure():
-    pub = web_dashboard.render_dashboard_html("Bot UI 11.2", authenticated=False)
-    adm = web_dashboard.render_dashboard_html("Bot UI 11.2", authenticated=True)
+    pub = web_dashboard.render_dashboard_html("Bot UI 11.3", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 11.3", authenticated=True)
 
     for page in (pub, adm):
         # 3탭 구조와 반응형 브레이크포인트
@@ -2275,3 +2282,331 @@ def test_search_normalize_and_media_url_helpers():
     )
     assert normalized_bad_thumb["thumbnail"] is None
     assert normalized_bad_thumb["duration_text"] == "0:10"
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 11.3 — 실제 봇 이름 표시 · 모바일 탭/오버레이 · 앰비언트 배경 · 빠른 갱신
+# ---------------------------------------------------------------------------
+def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
+    bot, guild, _vc, _state = make_playing_bot(tmp_path)
+    bot.user = types.SimpleNamespace(
+        display_name="리마인", name="remain", display_avatar=None, avatar=None
+    )
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        page = await (await client.get("/")).text()
+        assert '<title>리마인 대시보드</title>' in page
+        assert 'id="bot-name">리마인</div>' in page
+        assert 'id="mh-title">리마인</div>' in page
+        assert ">Bot UI</div>" not in page
+        payload = await (await client.get("/api/status")).json()
+        assert payload["bot_name"] == "리마인"
+        assert payload["bot"]["name"] == "리마인"
+
+    run_with_client(server, scenario)
+
+    # bot.user 가 None 이면 Bot UI 로 폴백
+    bot.user = None
+    server2 = make_server(bot, tmp_path)
+
+    async def scenario2(client):
+        page = await (await client.get("/")).text()
+        assert "<title>Bot UI 대시보드</title>" in page
+        assert 'id="bot-name">Bot UI</div>' in page
+        assert 'id="mh-title">Bot UI</div>' in page
+        data = await (await client.get("/api/status")).json()
+        assert data["bot_name"] == "Bot UI"
+
+    run_with_client(server2, scenario2)
+
+    # 서버 렌더 초기값도 HTML 이스케이프한다
+    escaped = web_dashboard.render_dashboard_html(
+        "Bot UI 11.3", authenticated=False, bot_name="<b>x&y</b>"
+    )
+    assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in escaped
+    assert "<b>x&y</b>" not in escaped
+    assert web_dashboard.render_dashboard_html("Bot UI 11.3", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
+
+
+def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
+    import esprima
+
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html(
+            "Bot UI 11.3", authenticated=auth, bot_name="리마인"
+        )
+        # 모바일 하단 탭 버튼 3개가 모두 유효한 data-tab 을 갖고 JS 가 함께 바인딩한다
+        for tab in ("music", "status", "admin"):
+            assert re.search(r'class="mtab[^"]*" data-tab="%s"' % tab, page), tab
+        assert 'querySelectorAll(".nav-btn[data-tab], .mtab[data-tab]")' in page
+        assert '.mtab.active' in page
+
+        # 닫힌 시트·백드롭은 포인터 이벤트를 가로채지 않는다
+        sheet_closed = re.search(r"\.now-sheet \{([^}]*)\}", page, re.S).group(1)
+        assert "pointer-events: none" in sheet_closed
+        assert "visibility: hidden" in sheet_closed
+        assert re.search(
+            r"\.now-sheet\.open \{[^}]*pointer-events: auto", page, re.S
+        )
+        backdrop_closed = re.search(
+            r"\.sheet-backdrop \{ display: block;[^}]*\}", page, re.S
+        ).group(0)
+        assert "pointer-events: none" in backdrop_closed
+        assert re.search(
+            r"\.sheet-backdrop\.open \{[^}]*pointer-events: auto", page, re.S
+        )
+
+        # 하단 탭 바가 미니플레이어·콘텐츠보다 위(z-index)에서 항상 눌린다
+        tabbar_rule = re.search(r"\.mobile-tabbar \{([^}]*)\}", page, re.S).group(1)
+        mini_rule = re.search(r"\.mini-player \{([^}]*)\}", page, re.S).group(1)
+        tabbar_z = int(re.search(r"z-index:\s*(\d+)", tabbar_rule).group(1))
+        mini_z = int(re.search(r"z-index:\s*(\d+)", mini_rule).group(1))
+        assert tabbar_z > mini_z
+        assert "pointer-events: auto" in tabbar_rule
+
+        # 스크롤로 숨을 때 미니플레이어는 탭 바 속으로 빨려 들어가듯 사라지고 클릭을 막지 않는다
+        mini_hidden = re.search(
+            r"\.mini-player\.is-hidden \{([^}]*)\}", page, re.S
+        ).group(1)
+        assert "translateY(calc(100% + 20px)) scale(0.90)" in mini_hidden
+        assert "opacity: 0" in mini_hidden
+        assert "pointer-events: none" in mini_hidden
+        assert 'window.addEventListener("scroll", handleWindowScroll, { passive: true })' in page
+        assert "requestAnimationFrame(applyScrollFrame)" in page
+        assert "MINI_HIDE_DELTA = 8" in page and "MINI_TOP_ZONE = 40" in page
+        assert 'nowSheet.classList.contains("open")' in page
+
+        # 모바일 콤팩트 NOW PLAYING(아트 100px)과 하단 여백
+        assert "width: 100px; height: 100px; flex: 0 0 100px;" in page
+        assert "padding-bottom: calc(140px + env(safe-area-inset-bottom, 0px))" in page
+        assert "height: calc(54px + env(safe-area-inset-bottom, 0px))" in page
+
+        # 앰비언트 블러 배경 레이어와 스크림, 반투명 카드
+        assert 'class="ambient-bg" id="ambient-bg"' in page
+        assert 'id="ambient-a"' in page and 'id="ambient-b"' in page
+        assert "filter: blur(70px) saturate(1.45); opacity: 0;" in page
+        assert ".ambient-layer.active { opacity: 0.28; }" in page
+        assert "transition: opacity 0.9s ease" in page
+        assert "linear-gradient(180deg, rgba(11,11,12,0.52) 0%, rgba(11,11,12,0.82) 55%, rgba(11,11,12,0.96) 100%)" in page
+        assert "updateAmbient(cur ? cur.thumbnail : null);" in page
+
+        # JS 문법 검증
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        assert scripts
+        for script in scripts:
+            esprima.parseScript(script)
+
+
+def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
+    bot, guild, _vc, _state = make_playing_bot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        resp = await client.post(
+            "/api/action",
+            json={"action": "toggle_pause", "guild_id": str(guild.id)},
+        )
+        assert resp.status == 200
+        body = await resp.json()
+        assert body["ok"] is True
+        assert "status" in body
+        assert body["status"]["version"] == "Bot UI 11.3"
+        assert body["status"]["player"]["is_paused"] is True
+        assert body["status"]["bot_name"] == "Bot UI"
+
+        paused_status = await (await client.get("/api/status")).json()
+        assert paused_status["auto_refresh_seconds"] == 1.5
+        assert paused_status["player"]["loading"] is False
+
+    run_with_client(server, scenario)
+
+    assert web_dashboard.AUTO_REFRESH_SECONDS == 1.5
+    page = web_dashboard.render_dashboard_html("Bot UI 11.3", authenticated=False)
+    for needle in (
+        "POLL_INTERVAL_MS = 1500",
+        "new AbortController()",
+        "document.hidden",
+        "body.status",
+        "appliedSeq",
+        "visibilitychange",
+        "startPolling()",
+        "stopPolling()",
+        'id="sync-status" aria-live="polite">1.5초 자동 갱신',
+        'id="now-pill"',
+        "불러오는 중...",
+    ):
+        assert needle in page, needle
+    assert 'id="seek-slider"' in page and 'id="sheet-seek-slider"' in page
+    assert 'class="progress-range"' in page
+    for btn_id in (
+        "shuffle-btn", "stop-btn", "replay-btn",
+        "sheet-shuffle-btn", "sheet-stop-btn", "sheet-replay-btn",
+        "repeat-btn", "play-btn", "skip-btn",
+    ):
+        assert f'id="{btn_id}"' in page, btn_id
+    for action in ('"shuffle"', '"stop"', '"replay"', '"seek"'):
+        assert action in page, action
+    # 타임스탬프가 잘리지 않게 하단 바 높이·여백 확보
+    assert "--player-h: 72px" in page and "min-height: 72px" in page
+
+
+def test_loading_flag_when_queue_exists_but_not_playing_yet(tmp_path):
+    guild, _ch_a, _ch_b, vc = make_guild_with_channels(1234567890123456789)
+    vc.playing = False
+    vc.paused = False
+    bot = DummyBot(tmp_path, guilds=[guild])
+    state = bot_module.GuildState(guild.id)
+    state.queue.append(make_track("준비 중인 곡"))
+    bot.states[guild.id] = state
+    payload = web_dashboard.build_status_payload(bot, authenticated=False)
+    assert payload["player"]["current"] is None
+    assert payload["player"]["queue_count"] == 1
+    assert payload["player"]["loading"] is True
+
+    # current 가 잡혀 있는데 아직 재생 전이어도 loading
+    state.current = state.queue.popleft()
+    payload2 = web_dashboard.build_status_payload(bot, authenticated=False)
+    assert payload2["player"]["current"]["title"] == "준비 중인 곡"
+    assert payload2["player"]["loading"] is True
+
+    # 재생 중이면 loading 아님
+    vc.playing = True
+    payload3 = web_dashboard.build_status_payload(bot, authenticated=False)
+    assert payload3["player"]["loading"] is False
+
+
+def test_seek_action_clamps_and_validates(tmp_path):
+    bot, guild, _vc, state = make_playing_bot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 정상 seek → 즉시 최신 status 스냅샷 포함
+        resp = await client.post(
+            "/api/action",
+            json={"action": "seek", "guild_id": str(guild.id), "position_seconds": 92.5},
+        )
+        assert resp.status == 200
+        body = await resp.json()
+        assert body["ok"] is True and body["action"] == "seek"
+        assert body["position_seconds"] == 92.5
+        assert bot.seek_calls[-1] == (guild.id, 92.5)
+        assert "status" in body
+        assert body["status"]["player"]["current"]["title"] == "아이유 - 좋은날"
+        assert body["status"]["player"]["position_seconds"] >= 90
+
+        # 음수는 0으로, 길이(182초)를 넘는 값은 길이로 보정
+        neg = await client.post(
+            "/api/action",
+            json={"action": "seek", "guild_id": str(guild.id), "position_seconds": -15},
+        )
+        neg_body = await neg.json()
+        assert neg.status == 200
+        assert neg_body["position_seconds"] == 0.0
+        assert bot.seek_calls[-1][1] == 0.0
+
+        past = await client.post(
+            "/api/action",
+            json={"action": "seek", "guild_id": str(guild.id), "position_seconds": 9999},
+        )
+        past_body = await past.json()
+        assert past.status == 200
+        assert past_body["position_seconds"] == 182.0
+        assert bot.seek_calls[-1][1] == 182.0
+
+        # 숫자가 아니거나 비어 있으면 400
+        bad = await client.post(
+            "/api/action",
+            json={"action": "seek", "guild_id": str(guild.id), "position_seconds": "abc"},
+        )
+        assert bad.status == 400
+        missing = await client.post(
+            "/api/action",
+            json={"action": "seek", "guild_id": str(guild.id)},
+        )
+        assert missing.status == 400
+
+        # 라이브 스트림은 400
+        live_track = make_track("라이브 방송")
+        live_track.is_live = True
+        state.current = live_track
+        live = await client.post(
+            "/api/action",
+            json={"action": "seek", "guild_id": str(guild.id), "position_seconds": 10},
+        )
+        assert live.status == 400
+        assert "라이브" in (await live.json())["error"]
+
+        # 재생 중인 곡이 없으면 409
+        state.current = None
+        idle = await client.post(
+            "/api/action",
+            json={"action": "seek", "guild_id": str(guild.id), "position_seconds": 10},
+        )
+        assert idle.status == 409
+        assert "재생 중인 곡이 없어요" in (await idle.json())["error"]
+
+    run_with_client(server, scenario)
+
+
+def test_shuffle_stop_replay_actions_and_embedded_status(tmp_path, monkeypatch):
+    bot, guild, vc, state = make_playing_bot(tmp_path, queue_size=5)
+    monkeypatch.setattr(web_dashboard.random, "shuffle", lambda items: items.reverse())
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 셔플 — 대기열 순서를 섞고 즉시 상태 반환
+        shuffled = await client.post(
+            "/api/action", json={"action": "shuffle", "guild_id": str(guild.id)}
+        )
+        assert shuffled.status == 200
+        body = await shuffled.json()
+        assert body["action"] == "shuffle"
+        assert body["queue_count"] == 5
+        assert [t.title for t in state.queue] == [f"대기곡 {i}" for i in range(5, 0, -1)]
+        assert body["status"]["player"]["queue"][0]["title"] == "대기곡 5"
+
+        # 처음부터 — seek 0 호출, 현재 곡은 그대로
+        replay = await client.post(
+            "/api/action", json={"action": "replay", "guild_id": str(guild.id)}
+        )
+        assert replay.status == 200
+        replay_body = await replay.json()
+        assert replay_body["action"] == "replay"
+        assert bot.seek_calls[-1][1] == 0.0
+        assert state.current.title == "아이유 - 좋은날"
+        assert replay_body["status"]["player"]["current"]["title"] == "아이유 - 좋은날"
+
+        # 정지 — 재생 중지 + 대기열 비우기 (봇은 채널에 그대로)
+        stopped = await client.post(
+            "/api/action", json={"action": "stop", "guild_id": str(guild.id)}
+        )
+        assert stopped.status == 200
+        stop_body = await stopped.json()
+        assert stop_body["action"] == "stop"
+        assert stop_body["queue_count"] == 0
+        assert state.current is None and len(state.queue) == 0
+        assert "stop" in vc.calls
+        assert stop_body["status"]["player"]["current"] is None
+        assert stop_body["status"]["player"]["queue_count"] == 0
+        assert stop_body["status"]["player"]["connected"] is True
+
+        # 대기열이 비었으면 셔플은 409
+        empty_shuffle = await client.post(
+            "/api/action", json={"action": "shuffle", "guild_id": str(guild.id)}
+        )
+        assert empty_shuffle.status == 409
+        assert "2곡 이상" in (await empty_shuffle.json())["error"]
+
+    run_with_client(server, scenario)
+
+
+def test_seek_offset_ffmpeg_before_options():
+    assert bot_module.format_seek_seconds(0) == ""
+    assert bot_module.format_seek_seconds(-5) == ""
+    assert bot_module.format_seek_seconds(float("nan")) == ""
+    assert bot_module.format_seek_seconds(12.3456) == "12.346"
+    opts = bot_module.build_direct_ffmpeg_before_options(None, start_seconds=30)
+    assert "-ss 30.000" in opts
+    assert "-reconnect 1" in opts
+    assert hasattr(bot_module.MusicBot, "seek_current")

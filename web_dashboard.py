@@ -1,13 +1,14 @@
 """🌐 Bot UI 실시간 웹 대시보드 (aiohttp.web 내장 · 추가 pip 패키지 없음).
 
 `discord.py` 가 이미 의존하는 `aiohttp` 만으로 동작하는 작은 웹 서버예요.
-- 공개 뮤직 대시보드 (`GET /`) — 로그인 없이 검색·담기·재생 제어·대기열·볼륨·서버/음성 채널 선택
+- 공개 뮤직 대시보드 (`GET /`) — 로그인 없이 검색·추가·재생 제어·탐색(seek)·대기열·볼륨·서버/음성 채널 선택
 - 관리자 로그인 (`GET /login`, `POST /login`, `POST /logout`) + HMAC 서명 세션 쿠키(7일)
 - 실시간 상태 API (`GET /api/status?guild_id=...`) — 공개 필드(서버·음성 채널·재생 상태)는 누구나,
   핑·업타임·배터리·RAM·저장공간·이전 꺼짐·허용 사용자는 관리자만
 - 검색 API (`GET /api/search`, `POST /api/search`) — yt-dlp flat 검색 (최대 5곡)
-- 제어 API (`POST /api/action`) — 스킵 · 일시정지/재개 · 나가기 · 채널 입장 · 곡 담기 · 반복 · 볼륨 ·
-  대기열 빼기/비우기(공개) · 재시작 · 업데이트(관리자 전용, 미인증 시 401)
+- 제어 API (`POST /api/action`) — 스킵 · 일시정지/재개 · 나가기 · 채널 입장 · 곡 추가 · 반복 · 셔플 · 정지 ·
+  처음부터 · 탐색(seek) · 볼륨 · 대기열 빼기/비우기(공개) · 재시작 · 업데이트(관리자 전용, 미인증 시 401).
+  음악 액션 응답에는 최신 `status` 스냅샷이 함께 돌아가고, 화면은 1.5초 적응형 폴링을 쓴다.
 - 상태·관리 페이지 탭은 관리자 비밀번호 로그인 전용 (미인증이면 로그인 게이트 표시)
 - 모바일·PC 반응형 단일 HTML 페이지 (`GET /`) — 외부 CDN 없음
 
@@ -26,6 +27,7 @@ import json
 import logging
 import math
 import os
+import random
 import secrets as secrets_module
 import time
 import urllib.parse
@@ -50,7 +52,7 @@ SESSION_TTL_SECONDS = 7 * 24 * 60 * 60          # 7일
 SESSION_MESSAGE_PREFIX = "botui-dashboard-session"
 RANDOM_PASSWORD_BYTES = 12                      # token_urlsafe(12) → 16글자 랜덤 비밀번호
 
-AUTO_REFRESH_SECONDS = 5
+AUTO_REFRESH_SECONDS = 1.5
 QUEUE_PREVIEW_LIMIT = 5
 QUEUE_JSON_LIMIT = 100
 SEARCH_RESULT_LIMIT = 5
@@ -83,6 +85,10 @@ ALLOWED_ACTIONS = (
     "volume",
     "queue_remove",
     "queue_clear",
+    "shuffle",
+    "stop",
+    "replay",
+    "seek",
 )
 GUILD_ACTIONS = (
     "skip",
@@ -96,6 +102,10 @@ GUILD_ACTIONS = (
     "volume",
     "queue_remove",
     "queue_clear",
+    "shuffle",
+    "stop",
+    "replay",
+    "seek",
 )
 EVENT_LOOP_ACTIONS = ("restart", "update")
 
@@ -635,6 +645,7 @@ def build_player_state(bot: Any, guild_id: Optional[int], guild: Any) -> Dict[st
         "channel_name": None,
         "is_playing": False,
         "is_paused": False,
+        "loading": False,
         "current": None,
         "queue": [],
         "queue_count": 0,
@@ -714,6 +725,14 @@ def build_player_state(bot: Any, guild_id: Optional[int], guild: Any) -> Dict[st
             queue = []
         payload["queue_count"] = len(queue)
         payload["queue"] = [serialize_track(track) for track in queue[:QUEUE_JSON_LIMIT]]
+
+    # 곡은 잡혀 있는데 아직 재생이 시작되지 않았(불러오는 중/버퍼링) 상태
+    payload["loading"] = bool(
+        (payload["current"] is not None or payload["queue_count"] > 0)
+        and connected
+        and not payload["is_playing"]
+        and not payload["is_paused"]
+    )
 
     return payload
 
@@ -810,6 +829,7 @@ def build_public_status_payload(
     배터리·RAM·저장공간·이전 꺼짐·허용 사용자는 넣지 않는다.
     """
     bot_mod = _bot_module()
+    bot_profile = collect_bot_profile(bot)
     guilds = collect_guilds(bot)
     selected_guild_id, selected_guild = resolve_selected_guild(bot, guild_id)
     if selected_guild is not None:
@@ -825,7 +845,8 @@ def build_public_status_payload(
 
     return {
         "version": bot_mod.format_bot_ui_version(),
-        "bot": collect_bot_profile(bot),
+        "bot_name": bot_profile["name"],
+        "bot": bot_profile,
         "guilds": guilds,
         "selected_guild_id": (
             str(selected_guild_id) if selected_guild_id is not None else None
@@ -1330,9 +1351,9 @@ async def perform_add(
     if was_idle:
         message = f"▶️ 재생을 시작해요: {first_title}"
     elif len(tracks) == 1:
-        message = f"➕ 대기열에 담았어요: {first_title}"
+        message = f"➕ 대기열에 추가했어요: {first_title}"
     else:
-        message = f"➕ 대기열에 {len(tracks)}곡을 담았어요."
+        message = f"➕ 대기열에 {len(tracks)}곡을 추가했어요."
     return {
         "ok": True,
         "action": "add",
@@ -1452,6 +1473,150 @@ async def perform_queue_clear(bot: Any, guild_id: int) -> Dict[str, Any]:
         "queue_count": 0,
         "message": f"🧹 대기열에서 {len(removed)}곡을 비웠어요.",
     }
+
+
+async def perform_shuffle(bot: Any, guild_id: int) -> Dict[str, Any]:
+    """`?셔플` 과 같은 동작: 대기열 순서를 무작위로 섞는다."""
+    _guild, _vc, state = _find_player(bot, guild_id)
+    if state is None:
+        raise ActionError("대기열이 비어 있어요.", 409)
+    queue = getattr(state, "queue", None)
+    try:
+        items = list(queue or [])
+    except TypeError:
+        items = []
+    if len(items) < 2:
+        raise ActionError("대기열에 2곡 이상 있어야 순서를 섞을 수 있어요.", 409)
+    random.shuffle(items)
+    queue.clear()
+    queue.extend(items)
+    await _refresh_player_message(bot, state)
+    return {
+        "ok": True,
+        "action": "shuffle",
+        "queue_count": len(items),
+        "message": f"🔀 대기열 {len(items)}곡의 순서를 섞었어요!",
+    }
+
+
+async def perform_stop(bot: Any, guild_id: int) -> Dict[str, Any]:
+    """`?정지` 와 같은 동작: 재생을 멈추고 대기열을 비운다 (음성 채널에는 그대로)."""
+    _guild, vc, state = _find_player(bot, guild_id)
+    if vc is None or not _call_bool(vc, "is_connected"):
+        raise ActionError("봇이 음성 채널에 없어요.", 409)
+    if state is None:
+        raise ActionError("지금 재생 중인 곡이 없어요.", 409)
+    bot_mod = _bot_module()
+    lock = getattr(state, "lock", None)
+
+    async def _do_stop() -> int:
+        queue = getattr(state, "queue", None)
+        try:
+            removed: List[Any] = list(queue or [])
+        except TypeError:
+            removed = []
+        if queue is not None and hasattr(queue, "clear"):
+            queue.clear()
+        current = getattr(state, "current", None)
+        if current is not None:
+            removed.append(current)
+        repeat_off = getattr(getattr(bot_mod, "RepeatMode", None), "OFF", None)
+        if repeat_off is not None:
+            state.repeat = repeat_off
+        state.skip_requested = False
+        state.current = None
+        state.current_started_at = None
+        if _call_bool(vc, "is_playing") or _call_bool(vc, "is_paused"):
+            vc.stop()
+        else:
+            state.token = int(getattr(state, "token", 0)) + 1
+        _cleanup_current_source(bot, state)
+        cleanup_tracks = getattr(bot, "_cleanup_tracks", None)
+        if callable(cleanup_tracks):
+            try:
+                cleanup_tracks(removed)
+            except Exception:
+                logger.debug("정지 후 트랙 정리 중 오류(무시)", exc_info=True)
+        return len(removed)
+
+    if lock is not None:
+        async with lock:
+            removed_count = await _do_stop()
+    else:
+        removed_count = await _do_stop()
+    await _refresh_player_message(bot, state)
+    return {
+        "ok": True,
+        "action": "stop",
+        "queue_count": 0,
+        "cleared": removed_count,
+        "message": "⏹️ 재생을 멈추고 대기열을 비웠어요. (봇은 채널에 그대로 있어요)",
+    }
+
+
+async def perform_seek(bot: Any, guild_id: int, position_seconds: Any) -> Dict[str, Any]:
+    """현재 곡의 재생 위치를 `position_seconds` 로 옮긴다 (0 <= 위치 <= 길이 로 보정)."""
+    guild, vc, state = _find_player(bot, guild_id)
+    bot_mod = _bot_module()
+    if vc is None or not _call_bool(vc, "is_connected"):
+        raise ActionError("봇이 음성 채널에 없어요.", 409)
+    if state is None:
+        raise ActionError("지금 재생 중인 곡이 없어요.", 409)
+    current = getattr(state, "current", None)
+    if current is None:
+        raise ActionError("지금 재생 중인 곡이 없어요.", 409)
+    if getattr(current, "is_live", False):
+        raise ActionError("라이브 스트림은 위치를 옮길 수 없어요.", 400)
+    if position_seconds is None or isinstance(position_seconds, bool):
+        raise ActionError("이동할 위치(초)가 필요해요.", 400)
+    try:
+        raw = float(position_seconds)
+    except (TypeError, ValueError):
+        raise ActionError("이동할 위치(초)는 숫자여야 해요.", 400)
+    if not math.isfinite(raw):
+        raise ActionError("이동할 위치(초)는 숫자여야 해요.", 400)
+    target = max(0.0, raw)
+    duration = getattr(current, "duration", None)
+    if duration is not None and not isinstance(duration, bool):
+        try:
+            duration_value = float(duration)
+        except (TypeError, ValueError):
+            duration_value = None
+        if (
+            duration_value is not None
+            and math.isfinite(duration_value)
+            and duration_value > 0
+        ):
+            target = min(target, duration_value)
+    seek_fn = getattr(bot, "seek_current", None)
+    if not callable(seek_fn):
+        raise ActionError("지금은 재생 위치를 옮길 수 없어요.", 501)
+    try:
+        await seek_fn(guild, state, target)
+    except ActionError:
+        raise
+    except Exception as exc:
+        message = getattr(exc, "message", None) or str(exc) or "위치를 옮기지 못했어요."
+        raise ActionError(f"위치를 옮기지 못했어요: {_short_text(message, 100)}", 502)
+    formatter = getattr(bot_mod, "format_duration", None)
+    try:
+        target_text = formatter(target) if callable(formatter) else f"{int(target)}초"
+    except Exception:
+        target_text = f"{int(target)}초"
+    return {
+        "ok": True,
+        "action": "seek",
+        "position_seconds": round(target, 2),
+        "message": f"⏩ {target_text} 위치로 이동했어요.",
+    }
+
+
+async def perform_replay(bot: Any, guild_id: int) -> Dict[str, Any]:
+    """`처음부터` — 현재 곡을 0초부터 다시 재생한다 (seek 0)."""
+    result = await perform_seek(bot, guild_id, 0)
+    result["action"] = "replay"
+    result["message"] = "⏮️ 처음부터 다시 재생할게요."
+    return result
 
 
 def normalize_search_item(item: Any) -> Optional[Dict[str, Any]]:
@@ -1819,8 +1984,9 @@ class DashboardServer:
         # 공개 대시보드는 로그인 없이 바로 보여 주고, 로그인했으면 관리자 화면(상태·관리 페이지)을 연다
         bot_mod = _bot_module()
         version_text = html.escape(bot_mod.format_bot_ui_version())
+        bot_name = collect_bot_profile(self.bot)["name"]
         page = render_dashboard_html(
-            version_text, authenticated=is_authenticated(request)
+            version_text, authenticated=is_authenticated(request), bot_name=bot_name
         )
         return web.Response(text=page, content_type="text/html", charset="utf-8")
 
@@ -1929,8 +2095,32 @@ class DashboardServer:
                 elif action == "queue_remove":
                     index = coerce_index(data.get("index"))
                     result = await perform_queue_remove(self.bot, guild_id, index)
+                elif action == "shuffle":
+                    result = await perform_shuffle(self.bot, guild_id)
+                elif action == "stop":
+                    result = await perform_stop(self.bot, guild_id)
+                elif action == "replay":
+                    result = await perform_replay(self.bot, guild_id)
+                elif action == "seek":
+                    result = await perform_seek(
+                        self.bot,
+                        guild_id,
+                        data.get("position_seconds", data.get("position")),
+                    )
                 else:
                     result = await perform_queue_clear(self.bot, guild_id)
+                # 응답에 최신 상태 스냅샷을 같이 돌려줘 화면이 폴링을 기다리지 않고 즉시 갱신된다
+                try:
+                    status_payload = await asyncio.to_thread(
+                        build_status_payload,
+                        self.bot,
+                        authenticated=is_authenticated(request),
+                        guild_id=guild_id,
+                    )
+                    status_payload["ok"] = True
+                    result["status"] = status_payload
+                except Exception:
+                    logger.exception("웹 대시보드 액션 후 상태를 만들지 못했어요")
                 return json_response(result)
 
             # 봇 전체 제어 (재시작·업데이트) — 응답을 먼저 돌려주고 조금 뒤에 실행한다
@@ -2081,7 +2271,7 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0b0b0c">
 <meta name="robots" content="noindex, nofollow">
-<title>Bot UI 대시보드</title>
+<title>__BOT_NAME__ 대시보드</title>
 <style>
 :root {
   color-scheme: dark;
@@ -2090,7 +2280,7 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --border: rgba(255,255,255,0.08); --border-strong: rgba(255,255,255,0.16);
   --white: #ffffff; --ink: #09090b;
   --ok: #34d399; --warn: #fbbf24; --danger: #f87171; --danger-bg: rgba(248,113,113,0.12);
-  --radius: 16px; --side-w: 256px; --player-h: 88px;
+  --radius: 14px; --side-w: 220px; --player-h: 72px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -2104,142 +2294,157 @@ button, input, select { font-family: inherit; }
 img { display: block; }
 h2, h3, p { margin: 0; }
 
-.app { min-height: 100vh; display: flex; }
+/* 재생 곡 앨범 아트 앰비언트 블러 배경 (UI 뒤 z 0) */
+.ambient-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: var(--bg); }
+.ambient-layer {
+  position: absolute; inset: -10%; background-size: cover; background-position: center;
+  transform: scale(1.2); filter: blur(70px) saturate(1.45); opacity: 0;
+  transition: opacity 0.9s ease; will-change: opacity; pointer-events: none;
+}
+.ambient-layer.active { opacity: 0.28; }
+.ambient-scrim {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(11,11,12,0.52) 0%, rgba(11,11,12,0.82) 55%, rgba(11,11,12,0.96) 100%);
+}
+.app { position: relative; z-index: 1; min-height: 100vh; display: flex; }
 .sidebar {
   position: fixed; inset: 0 auto 0 0; z-index: 20; width: var(--side-w); flex: 0 0 var(--side-w);
-  display: flex; flex-direction: column; gap: 14px; padding: 18px 14px;
-  background: var(--side); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 10px; padding: 14px 12px;
+  background: rgba(13,13,14,0.82); backdrop-filter: blur(12px); border-right: 1px solid var(--border);
 }
-.brand { display: flex; align-items: center; gap: 11px; padding: 2px 4px 6px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 9px; padding: 2px 2px 4px; min-width: 0; }
 .avatar {
-  width: 42px; height: 42px; flex: 0 0 42px; border-radius: 50%; overflow: hidden;
+  width: 34px; height: 34px; flex: 0 0 34px; border-radius: 50%; overflow: hidden;
   background: linear-gradient(135deg, #2b2b31, #18181b); border: 1px solid var(--border-strong);
-  display: flex; align-items: center; justify-content: center; font-size: 20px;
+  display: flex; align-items: center; justify-content: center; font-size: 16px;
 }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
-.brand-text { min-width: 0; }
-.brand-title { font-size: 1.06rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brand-sub { font-size: 0.76rem; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 1px; }
+.brand-text { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+.brand-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.brand-title { font-size: 0.98rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.brand-sub { font-size: 0.7rem; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 1px; white-space: nowrap; min-width: 0; }
+.brand-role { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ver-badge {
-  font-size: 0.68rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;
+  flex: 0 0 auto; flex-shrink: 0; font-size: 0.68rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;
   background: rgba(255,255,255,0.09); border: 1px solid var(--border); color: var(--text); white-space: nowrap;
+  line-height: 1.25;
 }
-.side-label { font-size: 0.72rem; font-weight: 700; color: var(--muted-2); padding: 0 6px; letter-spacing: 0.04em; }
+.side-label { font-size: 0.66rem; font-weight: 700; color: var(--muted-2); padding: 0 6px; letter-spacing: 0.04em; }
 .guild-wrap { padding: 0 2px; }
 .select {
   width: 100%; background: var(--card-2); color: var(--text); border: 1px solid var(--border);
-  border-radius: 10px; padding: 10px 12px; font-size: 0.9rem; font-weight: 600; cursor: pointer;
+  border-radius: 9px; padding: 8px 10px; font-size: 0.84rem; font-weight: 600; cursor: pointer;
   min-width: 0;
 }
 .select:focus { outline: none; border-color: var(--border-strong); }
-.nav { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.nav { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
 .nav-btn {
-  appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 14px;
-  border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--muted);
-  font-size: 0.94rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap;
+  appearance: none; display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
+  border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--muted);
+  font-size: 0.86rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap;
 }
-.nav-btn svg { width: 18px; height: 18px; flex: 0 0 18px; }
+.nav-btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
 .nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
 .nav-btn.active { background: var(--white); color: var(--ink); }
-.side-foot { margin-top: auto; padding: 8px 6px 0; border-top: 1px solid var(--border); }
-.sync { font-size: 0.74rem; color: var(--muted-2); word-break: break-word; }
+.side-foot { margin-top: auto; padding: 6px 4px 0; border-top: 1px solid var(--border); }
+.sync { font-size: 0.68rem; color: var(--muted-2); word-break: break-word; }
 .sync.error { color: var(--warn); font-weight: 700; }
 
-.main-col { flex: 1 1 auto; min-width: 0; margin-left: var(--side-w); padding-bottom: calc(var(--player-h) + 18px); display: flex; flex-direction: column; }
+.main-col { flex: 1 1 auto; min-width: 0; margin-left: var(--side-w); padding-bottom: calc(var(--player-h) + 14px); display: flex; flex-direction: column; }
 .topbar {
-  position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 12px;
-  padding: 14px 22px; background: rgba(11,11,12,0.88); backdrop-filter: blur(10px);
+  position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 10px;
+  padding: 10px 18px; background: rgba(11,11,12,0.84); backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
 }
-.search-form { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; }
+.search-form { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
 .search-input {
-  flex: 1 1 auto; min-width: 0; height: 44px; padding: 0 16px; border-radius: 12px;
-  border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 0.95rem;
+  flex: 1 1 auto; min-width: 0; height: 38px; padding: 0 13px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 0.88rem;
 }
 .search-input::placeholder { color: var(--muted-2); }
 .search-input:focus { outline: none; border-color: var(--border-strong); background: var(--card-3); }
 .btn-white {
   appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  height: 44px; padding: 0 18px; border-radius: 12px; border: 0; background: var(--white);
-  color: var(--ink); font-weight: 800; font-size: 0.92rem; cursor: pointer; white-space: nowrap;
+  height: 38px; padding: 0 14px; border-radius: 10px; border: 0; background: var(--white);
+  color: var(--ink); font-weight: 800; font-size: 0.84rem; cursor: pointer; white-space: nowrap;
 }
 .btn-white:disabled { opacity: 0.45; cursor: default; }
 .btn-ghost {
   appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border);
-  background: transparent; color: var(--text); font-weight: 700; font-size: 0.87rem; cursor: pointer; white-space: nowrap;
+  height: 36px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border);
+  background: transparent; color: var(--text); font-weight: 700; font-size: 0.8rem; cursor: pointer; white-space: nowrap;
 }
 .btn-ghost:hover { background: rgba(255,255,255,0.06); }
 .btn-ghost:disabled { opacity: 0.4; cursor: default; }
 .voice-controls { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; }
-.voice-controls .select { width: auto; min-width: 176px; max-width: 240px; height: 40px; padding: 8px 10px; font-size: 0.86rem; }
+.voice-controls .select { width: auto; min-width: 150px; max-width: 210px; height: 36px; padding: 6px 10px; font-size: 0.8rem; }
 
-.content { width: 100%; max-width: 1180px; margin: 0 auto; padding: 22px; display: flex; flex-direction: column; gap: 16px; }
-.panel { display: flex; flex-direction: column; gap: 16px; }
-.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; min-width: 0; }
-.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.card-head h2 { font-size: 1rem; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+.content { width: 100%; max-width: 1180px; margin: 0 auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+.panel { display: flex; flex-direction: column; gap: 12px; }
+.card { background: rgba(24,24,27,0.72); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.card-head h2 { font-size: 0.9rem; font-weight: 800; display: flex; align-items: center; gap: 8px; }
 .card-head-right { display: flex; align-items: center; gap: 6px; }
-.card-head .count { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
-.btn-text { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.84rem; cursor: pointer; padding: 6px 9px; border-radius: 8px; }
+.card-head .count { font-size: 0.72rem; color: var(--muted); font-weight: 600; }
+.btn-text { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.78rem; cursor: pointer; padding: 5px 8px; border-radius: 8px; }
 .btn-text:hover { color: var(--text); background: rgba(255,255,255,0.06); }
 .btn-text:disabled { opacity: 0.35; cursor: default; }
-.empty { color: var(--muted); font-size: 0.9rem; padding: 8px 4px; }
+.empty { color: var(--muted); font-size: 0.82rem; padding: 4px 2px; }
 
-.track-list { display: flex; flex-direction: column; gap: 4px; max-height: 420px; overflow-y: auto; }
-.track-row { display: flex; align-items: center; gap: 12px; padding: 8px 6px; border-radius: 10px; }
+.track-list { display: flex; flex-direction: column; gap: 2px; max-height: 360px; overflow-y: auto; }
+.track-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 9px; }
 .track-row:hover { background: rgba(255,255,255,0.04); }
 .thumb {
-  width: 46px; height: 46px; flex: 0 0 46px; border-radius: 8px; overflow: hidden;
+  width: 40px; height: 40px; flex: 0 0 40px; border-radius: 7px; overflow: hidden;
   background: linear-gradient(135deg, #232328, #161618); border: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 16px;
+  display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 14px;
 }
 .thumb img { width: 100%; height: 100%; object-fit: cover; }
-.thumb.sm { width: 40px; height: 40px; flex-basis: 40px; border-radius: 7px; }
+.thumb.sm { width: 34px; height: 34px; flex-basis: 34px; border-radius: 6px; }
 .row-meta { flex: 1 1 auto; min-width: 0; }
-.row-title { font-size: 0.92rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row-sub { font-size: 0.79rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.row-title { font-size: 0.84rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-sub { font-size: 0.72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 .btn-add {
   appearance: none; border: 0; background: var(--white); color: var(--ink); font-weight: 800;
-  font-size: 0.82rem; padding: 8px 14px; border-radius: 9px; cursor: pointer; white-space: nowrap;
+  font-size: 0.78rem; padding: 6px 11px; border-radius: 8px; cursor: pointer; white-space: nowrap;
 }
 .btn-add:disabled { opacity: 0.45; cursor: default; }
-.btn-x { appearance: none; border: 0; background: transparent; color: var(--muted-2); width: 30px; height: 30px; border-radius: 8px; cursor: pointer; font-size: 0.82rem; flex: 0 0 30px; }
+.btn-x { appearance: none; border: 0; background: transparent; color: var(--muted-2); width: 30px; height: 30px; border-radius: 8px; cursor: pointer; font-size: 0.8rem; flex: 0 0 30px; }
 .btn-x:hover { color: var(--danger); background: rgba(248,113,113,0.1); }
 .btn-x:disabled { opacity: 0.3; cursor: default; }
 
-.now-card { display: flex; align-items: center; gap: 22px; }
+.now-card { display: flex; align-items: center; gap: 16px; }
 .now-art {
-  position: relative; width: 168px; height: 168px; flex: 0 0 168px; border-radius: 14px; overflow: hidden;
+  position: relative; width: 120px; height: 120px; flex: 0 0 120px; border-radius: 12px; overflow: hidden;
   background: linear-gradient(135deg, #26262b, #141416); border: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 42px;
+  display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 32px;
 }
 .now-art img { width: 100%; height: 100%; object-fit: cover; }
 .speaker-badge {
-  position: absolute; right: 10px; bottom: 10px; width: 34px; height: 34px; border-radius: 50%;
+  position: absolute; right: 7px; bottom: 7px; width: 28px; height: 28px; border-radius: 50%;
   background: var(--white); color: var(--ink); display: flex; align-items: center; justify-content: center;
   box-shadow: 0 4px 12px rgba(0,0,0,0.45);
 }
-.speaker-badge svg { width: 16px; height: 16px; }
+.speaker-badge svg { width: 13px; height: 13px; }
 .now-info { min-width: 0; flex: 1 1 auto; }
 .now-pill {
-  display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px;
   background: rgba(255,255,255,0.08); border: 1px solid var(--border);
-  font-size: 0.67rem; font-weight: 800; letter-spacing: 0.13em; color: var(--muted);
+  font-size: 0.62rem; font-weight: 800; letter-spacing: 0.13em; color: var(--muted);
 }
 .now-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--white); }
 .now-title {
-  margin: 12px 0 4px; font-size: clamp(1.15rem, 2.3vw, 1.65rem); font-weight: 800; letter-spacing: -0.01em;
+  margin: 8px 0 2px; font-size: clamp(1rem, 1.8vw, 1.3rem); font-weight: 800; letter-spacing: -0.01em;
   line-height: 1.28; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-.now-uploader { color: var(--muted); font-size: 0.92rem; }
-.now-requester { color: var(--muted-2); font-size: 0.84rem; margin-top: 8px; }
+.now-uploader { color: var(--muted); font-size: 0.82rem; }
+.now-requester { color: var(--muted-2); font-size: 0.76rem; margin-top: 4px; }
 
-.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
-.stat-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; min-width: 0; }
-.stat-card h3 { font-size: 0.82rem; color: var(--muted); font-weight: 700; margin-bottom: 8px; }
-.big { font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
-.sub { margin-top: 4px; font-size: 0.8rem; color: var(--muted); word-break: break-word; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.stat-card { background: rgba(24,24,27,0.72); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
+.stat-card h3 { font-size: 0.76rem; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
+.big { font-size: 1.3rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
+.sub { margin-top: 2px; font-size: 0.74rem; color: var(--muted); word-break: break-word; }
 .bar { height: 6px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; margin: 8px 0 2px; }
 .bar > span { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--white); transition: width 0.4s ease; }
 .stat-card.low { border-color: var(--danger); background: var(--danger-bg); }
@@ -2247,7 +2452,7 @@ h2, h3, p { margin: 0; }
 .stat-card.low .bar > span { background: var(--danger); }
 .warn { margin-top: 8px; font-size: 0.8rem; font-weight: 700; color: var(--danger); }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 2px 0; }
-.panel-head h2 { font-size: 1.12rem; font-weight: 800; }
+.panel-head h2 { font-size: 0.98rem; font-weight: 800; }
 .panel-head-right { display: flex; align-items: center; gap: 8px; }
 .admin-badge { display: inline-flex; align-items: center; padding: 5px 12px; border-radius: 999px; font-size: 0.76rem; font-weight: 800; color: var(--ok); border: 1px solid rgba(52,211,153,0.4); background: rgba(52,211,153,0.1); }
 .logout-form { display: inline; margin: 0; }
@@ -2275,43 +2480,54 @@ h2, h3, p { margin: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
 .player-bar {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; height: var(--player-h);
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 1.5fr) minmax(0, 1fr);
-  align-items: center; gap: 16px; padding: 0 18px;
-  background: rgba(15,15,16,0.97); backdrop-filter: blur(12px); border-top: 1px solid var(--border);
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; height: var(--player-h); min-height: 72px;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 1.5fr) minmax(0, 1fr);
+  align-items: center; gap: 14px; padding: 6px 16px 8px;
+  background: rgba(15,15,16,0.92); backdrop-filter: blur(14px); border-top: 1px solid var(--border);
 }
-.pb-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.pb-thumb { width: 52px; height: 52px; flex: 0 0 52px; border-radius: 8px; overflow: hidden; }
+.pb-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pb-thumb { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 7px; overflow: hidden; }
 .pb-meta { min-width: 0; }
-.pb-title { font-size: 0.9rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pb-uploader { font-size: 0.78rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
-.pb-center { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; }
-.pb-controls { display: flex; align-items: center; gap: 14px; }
+.pb-title { font-size: 0.84rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pb-uploader { font-size: 0.72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.pb-center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; }
+.pb-controls { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; justify-items: center; gap: 4px; width: 100%; }
+.pb-side { display: flex; align-items: center; gap: 1px; }
+.pb-side.left { justify-content: flex-end; justify-self: end; }
+.pb-side.right { justify-content: flex-start; justify-self: start; }
 .pb-icon {
-  appearance: none; border: 0; background: transparent; color: var(--muted); width: 36px; height: 36px;
+  appearance: none; border: 0; background: transparent; color: var(--muted); width: 30px; height: 30px;
   border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; position: relative;
 }
 .pb-icon:hover { color: var(--text); background: rgba(255,255,255,0.07); }
 .pb-icon:disabled { opacity: 0.35; cursor: default; }
 .pb-icon.active { color: var(--text); }
-.pb-icon svg { width: 20px; height: 20px; }
-.repeat-tag { position: absolute; right: -5px; bottom: -3px; font-size: 0.52rem; font-weight: 800; background: var(--white); color: var(--ink); border-radius: 999px; padding: 1px 4px; line-height: 1.25; }
-.play-btn { appearance: none; border: 0; width: 44px; height: 44px; border-radius: 50%; background: var(--white); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.pb-icon svg { width: 17px; height: 17px; }
+.repeat-tag { position: absolute; right: -3px; bottom: -2px; font-size: 0.48rem; font-weight: 800; background: var(--white); color: var(--ink); border-radius: 999px; padding: 1px 3px; line-height: 1.25; }
+.play-btn { appearance: none; border: 0; width: 34px; height: 34px; border-radius: 50%; background: var(--white); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: 0 0 34px; }
 .play-btn:disabled { opacity: 0.38; cursor: default; }
-.play-btn svg { width: 22px; height: 22px; }
-.pb-progress { display: flex; align-items: center; gap: 10px; width: 100%; }
-.pb-time { font-size: 0.72rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 32px; }
+.play-btn svg { width: 17px; height: 17px; }
+.pb-progress { display: flex; align-items: center; gap: 8px; width: 100%; }
+.pb-time { font-size: 0.66rem; line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 28px; }
 .pb-time.total { text-align: right; }
-.progress { position: relative; flex: 1 1 auto; height: 16px; display: flex; align-items: center; }
-.progress-track { position: relative; width: 100%; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.16); }
+.progress { position: relative; flex: 1 1 auto; height: 14px; display: flex; align-items: center; }
+.progress-track { position: relative; width: 100%; height: 3px; border-radius: 999px; background: rgba(255,255,255,0.18); pointer-events: none; }
 .progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; border-radius: 999px; background: var(--white); }
-.progress-knob { position: absolute; top: 50%; left: 0%; width: 10px; height: 10px; border-radius: 50%; background: var(--white); transform: translate(-50%, -50%); box-shadow: 0 0 0 2px rgba(0,0,0,0.35); }
-.pb-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
-.pb-right input[type="range"] { width: 112px; accent-color: #ffffff; cursor: pointer; }
-.pb-vol { font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 36px; text-align: right; }
+.progress-knob { position: absolute; top: 50%; left: 0%; width: 9px; height: 9px; border-radius: 50%; background: var(--white); transform: translate(-50%, -50%); box-shadow: 0 0 0 2px rgba(0,0,0,0.35); pointer-events: none; z-index: 1; transition: transform 0.12s ease; }
+.progress-range { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 2; -webkit-appearance: none; appearance: none; background: transparent; }
+.progress-range:disabled { cursor: default; }
+.progress-range:not(:disabled):hover ~ .progress-knob,
+.progress-range:not(:disabled):active ~ .progress-knob { transform: translate(-50%, -50%) scale(1.35); }
+.progress-range:focus-visible ~ .progress-knob { box-shadow: 0 0 0 4px rgba(255,255,255,0.28), 0 0 0 2px rgba(0,0,0,0.45); }
+.now-pill.loading { color: #fde68a; border-color: rgba(251,191,36,0.4); }
+.now-pill.loading::before { background: #fbbf24; animation: pillPulse 1.1s ease-in-out infinite; }
+@keyframes pillPulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+.pb-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+.pb-right input[type="range"] { width: 88px; accent-color: #ffffff; cursor: pointer; }
+.pb-vol { font-size: 0.72rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 32px; text-align: right; }
 
 .toast {
-  position: fixed; left: 50%; bottom: calc(var(--player-h) + 16px); transform: translateX(-50%); z-index: 40;
+  position: fixed; left: 50%; bottom: calc(var(--player-h) + 12px); transform: translateX(-50%); z-index: 40;
   max-width: min(92vw, 480px); padding: 11px 16px; border-radius: 12px; font-size: 0.88rem; font-weight: 700;
   background: var(--white); color: var(--ink); box-shadow: 0 10px 28px rgba(0,0,0,0.45);
 }
@@ -2330,143 +2546,207 @@ __ADMIN_STYLE__
 
 /* ── 폴더블·태블릿 (641px ~ 1024px) ── */
 @media (max-width: 1024px) {
-  :root { --side-w: 208px; }
-  .sidebar { padding: 16px 11px; gap: 12px; }
-  .brand-title { font-size: 0.98rem; }
-  .nav-btn { padding: 10px 12px; font-size: 0.88rem; }
-  .topbar { padding: 12px 16px; gap: 10px; flex-wrap: wrap; }
-  .search-form { flex: 1 1 260px; }
+  :root { --side-w: 184px; }
+  .sidebar { padding: 12px 10px; gap: 8px; }
+  .brand { gap: 7px; }
+  .brand .avatar { width: 30px; height: 30px; flex-basis: 30px; font-size: 14px; }
+  .brand-title { font-size: 0.9rem; }
+  .brand-sub { font-size: 0.68rem; }
+  .ver-badge { font-size: 0.58rem; padding: 1px 5px; }
+  .nav-btn { padding: 7px 9px; font-size: 0.82rem; }
+  .topbar { padding: 8px 14px; gap: 8px; flex-wrap: wrap; }
+  .search-form { flex: 1 1 240px; }
   .voice-controls { flex: 0 1 auto; }
-  .voice-controls .select { min-width: 138px; max-width: 180px; }
-  .content { padding: 16px; }
-  .now-card { gap: 16px; }
-  .now-art { width: 140px; height: 140px; flex-basis: 140px; }
-  .player-bar { grid-template-columns: minmax(0, 1fr) minmax(260px, 1.45fr) minmax(0, 0.9fr); gap: 12px; padding: 0 14px; }
-  .pb-right input[type="range"] { width: 84px; }
-  .stat-grid { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .voice-controls .select { min-width: 126px; max-width: 170px; }
+  .content { padding: 12px 14px; }
+  .now-card { gap: 12px; }
+  .now-art { width: 108px; height: 108px; flex-basis: 108px; }
+  .player-bar { grid-template-columns: minmax(0, 1fr) minmax(280px, 1.45fr) minmax(0, 0.9fr); gap: 10px; padding: 6px 12px 8px; }
+  .pb-right input[type="range"] { width: 72px; }
+  .stat-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 }
 
 /* ── 휴대폰 (≤ 640px): 전용 모바일 UI ── */
 @media (max-width: 640px) {
   :root { --player-h: 0px; }
   .sidebar { display: none; }
-  .main-col { margin-left: 0; padding-bottom: calc(132px + env(safe-area-inset-bottom, 0px)); }
+  .main-col { margin-left: 0; padding-bottom: calc(140px + env(safe-area-inset-bottom, 0px)); }
+
+  /* 헤더: 콤팩트 */
   .mobile-header {
-    display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px;
-    background: var(--bg); position: sticky; top: 0; z-index: 22;
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px;
+    background: rgba(11,11,12,0.82); backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 22;
   }
-  .mobile-header .avatar { width: 38px; height: 38px; flex-basis: 38px; font-size: 18px; }
-  .mh-title { font-size: 1.05rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; }
-  .mh-guild { margin-left: auto; width: auto; max-width: 52vw; height: 38px; padding: 6px 10px; border-radius: 999px; font-size: 0.82rem; background: var(--card-2); }
+  .mobile-header .avatar { width: 32px; height: 32px; flex-basis: 32px; font-size: 15px; }
+  .mh-title { font-size: 0.95rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+  .mh-guild { margin-left: auto; width: auto; max-width: 46vw; height: 32px; padding: 4px 10px; border-radius: 999px; font-size: 0.76rem; background: var(--card); border-color: transparent; }
+
+  /* 검색·음성 바: 얇게 */
   .topbar {
-    position: sticky; top: 58px; z-index: 21; flex-direction: column; align-items: stretch; gap: 8px;
-    padding: 8px 14px 12px; background: rgba(11,11,12,0.94);
+    position: sticky; top: 46px; z-index: 21; flex-direction: column; align-items: stretch; gap: 6px;
+    padding: 6px 12px 8px; background: rgba(11,11,12,0.96); border-bottom: 0;
   }
-  .search-form { flex: 0 0 auto; width: 100%; }
-  .search-input { height: 46px; border-radius: 999px; padding: 0 18px; font-size: 0.95rem; }
-  .search-form .btn-white { height: 46px; border-radius: 999px; padding: 0 16px; }
-  .voice-controls { flex: 0 0 auto; width: 100%; }
-  .voice-controls .select { flex: 1 1 auto; max-width: none; min-width: 0; width: auto; height: 42px; border-radius: 12px; font-size: 0.88rem; }
-  .voice-controls .btn-ghost { height: 42px; border-radius: 12px; }
-  .content { padding: 12px 14px 20px; gap: 14px; }
-  .panel { gap: 14px; }
-  .card { padding: 16px 15px; border-radius: 18px; }
-  .card-head h2 { font-size: 0.95rem; }
-  .btn-text { min-height: 40px; padding: 8px 10px; }
-  .now-card { flex-direction: column; align-items: stretch; gap: 14px; }
-  .now-art { width: 100%; height: auto; aspect-ratio: 1 / 1; flex: 0 0 auto; border-radius: 18px; max-height: 340px; }
-  .now-title { font-size: 1.22rem; margin-top: 10px; }
-  .now-pill { font-size: 0.63rem; }
-  .btn-add { min-height: 42px; padding: 10px 16px; font-size: 0.86rem; border-radius: 12px; }
-  .track-row { padding: 9px 4px; gap: 10px; }
-  .btn-x { width: 42px; height: 42px; flex-basis: 42px; }
-  .stat-grid { grid-template-columns: 1fr; gap: 12px; }
-  .stat-card { padding: 16px 16px; border-radius: 18px; }
-  .stat-card .big { font-size: 1.6rem; }
-  .panel-head h2 { font-size: 1.05rem; }
-  .gate-card { max-width: none; margin: 6px 0 0; text-align: left; padding: 22px 18px; }
-  .gate-icon { margin: 0 0 12px; }
-  .gate-form { flex-direction: column; }
-  .gate-form input { height: 48px; border-radius: 12px; font-size: 1rem; }
-  .gate-form .btn-white { width: 100%; height: 48px; border-radius: 12px; }
-  .row .btn-white, .row .btn-ghost { flex: 1 1 auto; min-height: 48px; font-size: 0.95rem; border-radius: 12px; }
-  .chip { padding: 8px 12px; font-size: 0.84rem; }
-  .status-player { flex-direction: column; gap: 2px; }
+  .search-form { flex: 0 0 auto; width: 100%; gap: 6px; }
+  .search-input { height: 38px; border-radius: 999px; padding: 0 14px; font-size: 0.84rem; background: var(--card); border-color: transparent; }
+  .search-form .btn-white { height: 38px; border-radius: 999px; padding: 0 14px; font-size: 0.82rem; }
+  .voice-controls { flex: 0 0 auto; width: 100%; gap: 6px; }
+  .voice-controls .select { flex: 1 1 auto; max-width: none; min-width: 0; width: auto; height: 36px; border-radius: 10px; font-size: 0.8rem; background: var(--card); border-color: transparent; }
+  .voice-controls .btn-ghost { height: 36px; border-radius: 10px; padding: 0 12px; font-size: 0.8rem; border-color: transparent; background: var(--card); }
+
+  /* 콘텐츠: 중첩 박스 없이 플랫한 섹션 (미묘한 배경 차 + 여백) */
+  .content { padding: 8px 10px 14px; gap: 10px; }
+  .panel { gap: 10px; }
+  .card { padding: 10px; border-radius: 12px; border-color: transparent; background: rgba(24,24,27,0.72); backdrop-filter: blur(12px); }
+  .card-head { margin-bottom: 6px; gap: 8px; }
+  .card-head h2 { font-size: 0.82rem; }
+  .card-head .count { font-size: 0.72rem; }
+  .empty { font-size: 0.8rem; padding: 4px 2px; }
+  .btn-text { min-height: 36px; padding: 6px 8px; font-size: 0.78rem; }
+
+  /* NOW PLAYING: 아트 112px 가로형 컴팩트 카드 */
+  .now-card { flex-direction: row; align-items: center; gap: 10px; padding: 10px; }
+  .now-art {
+    width: 100px; height: 100px; flex: 0 0 100px; aspect-ratio: 1 / 1; max-height: none;
+    border-radius: 10px; font-size: 28px; align-self: auto;
+  }
+  .speaker-badge { right: 6px; bottom: 6px; width: 26px; height: 26px; }
+  .speaker-badge svg { width: 13px; height: 13px; }
+  .now-info { min-width: 0; flex: 1 1 auto; }
+  .now-pill { font-size: 0.58rem; padding: 3px 8px; gap: 5px; }
+  .now-pill::before { width: 5px; height: 5px; }
+  .now-title { font-size: 0.9rem; margin: 5px 0 1px; line-height: 1.28; }
+  .now-uploader { font-size: 0.72rem; }
+  .now-requester { font-size: 0.68rem; margin-top: 3px; }
+
+  /* 검색 결과·대기열 */
+  .btn-add { min-height: 36px; padding: 7px 12px; font-size: 0.78rem; border-radius: 9px; }
+  .track-list { gap: 2px; }
+  .track-row { padding: 6px 2px; gap: 9px; }
+  .thumb { width: 36px; height: 36px; flex-basis: 36px; border-radius: 6px; }
+  .thumb.sm { width: 36px; height: 36px; flex-basis: 36px; }
+  .row-title { font-size: 0.78rem; }
+  .row-sub { font-size: 0.66rem; margin-top: 1px; }
+  .btn-x { width: 38px; height: 38px; flex-basis: 38px; }
+
+  /* 상태·관리 */
+  .stat-grid { grid-template-columns: 1fr; gap: 8px; }
+  .stat-card { padding: 10px; border-radius: 12px; border-color: transparent; }
+  .stat-card h3 { font-size: 0.76rem; margin-bottom: 4px; }
+  .stat-card .big { font-size: 1.25rem; }
+  .sub { font-size: 0.74rem; }
+  .panel-head { padding: 2px 2px 0; }
+  .panel-head h2 { font-size: 0.95rem; }
+  .gate-card { max-width: none; margin: 4px 0 0; text-align: left; padding: 16px 14px; border-color: transparent; }
+  .gate-icon { width: 44px; height: 44px; margin: 0 0 10px; font-size: 20px; }
+  .gate-lead { font-size: 0.86rem; margin-bottom: 12px; }
+  .gate-form { flex-direction: column; gap: 6px; }
+  .gate-form input { height: 42px; border-radius: 10px; font-size: 0.9rem; }
+  .gate-form .btn-white { width: 100%; height: 42px; border-radius: 10px; font-size: 0.86rem; }
+  .row .btn-white, .row .btn-ghost { flex: 1 1 auto; min-height: 42px; font-size: 0.86rem; border-radius: 10px; }
+  .chip { padding: 6px 10px; font-size: 0.76rem; }
+  .status-player { flex-direction: column; gap: 2px; font-size: 0.8rem; padding: 8px 10px; }
+  .hint { font-size: 0.72rem; }
 
   /* 데스크톱 하단 플레이어 바 대신 모바일 미니플레이어 + 시트 */
   .player-bar { display: none; }
-  .toast { bottom: calc(140px + env(safe-area-inset-bottom, 0px)); }
+  .toast { bottom: calc(120px + env(safe-area-inset-bottom, 0px)); font-size: 0.8rem; padding: 9px 14px; }
 
+  /* 하단 탭 바: 항상 최상단(z 50) — 미니플레이어(49)는 아래로 빨려 들어간다 */
   .mobile-tabbar {
     display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
-    height: calc(58px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);
-    background: rgba(13,13,14,0.98); border-top: 1px solid var(--border); backdrop-filter: blur(14px);
+    height: calc(54px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: rgba(11,11,12,0.97); border-top: 1px solid var(--border); backdrop-filter: blur(14px);
+    pointer-events: auto; touch-action: manipulation;
   }
   .mtab {
     appearance: none; border: 0; background: transparent; flex: 1 1 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; gap: 3px; color: var(--muted-2); font-size: 0.68rem;
-    font-weight: 700; cursor: pointer; position: relative; min-height: 48px; white-space: nowrap;
+    align-items: center; justify-content: center; gap: 2px; color: var(--muted-2); font-size: 0.64rem;
+    font-weight: 700; cursor: pointer; position: relative; min-height: 44px; white-space: nowrap;
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
   }
-  .mtab svg { width: 22px; height: 22px; }
+  .mtab svg { width: 20px; height: 20px; }
   .mtab.active { color: var(--text); }
   .mtab.active::before {
-    content: ""; position: absolute; top: 4px; width: 46px; height: 34px; border-radius: 12px;
+    content: ""; position: absolute; top: 3px; width: 42px; height: 30px; border-radius: 11px;
     background: rgba(255,255,255,0.1);
   }
   .mtab svg, .mtab span { position: relative; z-index: 1; }
   .mtab.active svg { color: var(--white); }
 
+  /* 플로팅 미니플레이어: 얇게(≈52px) + 스크롤 시 탭 바 속으로 빨려 들어가는 애니메이션 */
   .mini-player {
     display: block; position: fixed; left: 8px; right: 8px; z-index: 49;
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
-    background: rgba(26,26,30,0.98); border: 1px solid var(--border-strong); border-radius: 14px;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.45); overflow: hidden; cursor: pointer;
+    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+    background: rgba(24,24,28,0.86); backdrop-filter: blur(14px); border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: 0 8px 22px rgba(0,0,0,0.42); overflow: hidden; cursor: pointer;
     -webkit-tap-highlight-color: transparent;
+    transform-origin: center bottom;
+    transform: translateY(0) scale(1); opacity: 1; pointer-events: auto;
+    transition: transform 0.38s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.26s ease;
+    will-change: transform, opacity;
   }
-  .mini-progress { position: absolute; left: 0; top: 0; right: 0; height: 3px; background: rgba(255,255,255,0.14); }
+  .mini-player.is-hidden {
+    transform: translateY(calc(100% + 20px)) scale(0.90);
+    opacity: 0; pointer-events: none;
+  }
+  .mini-progress { position: absolute; left: 0; top: 0; right: 0; height: 2px; background: rgba(255,255,255,0.12); }
   .mini-progress-fill { height: 100%; width: 0%; background: var(--white); }
-  .mini-inner { display: flex; align-items: center; gap: 10px; padding: 10px 10px 9px; min-width: 0; }
-  .mini-player .pb-thumb { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 8px; }
+  .mini-inner { display: flex; align-items: center; gap: 8px; padding: 7px 8px 6px; min-width: 0; }
+  .mini-player .pb-thumb { width: 36px; height: 36px; flex: 0 0 36px; border-radius: 7px; font-size: 14px; }
+  .mini-player .pb-title { font-size: 0.8rem; }
+  .mini-player .pb-uploader { font-size: 0.68rem; margin-top: 1px; }
   .mini-btn {
-    appearance: none; border: 0; background: transparent; color: var(--text); width: 42px; height: 42px;
-    border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: 0 0 42px;
+    appearance: none; border: 0; background: transparent; color: var(--text); width: 38px; height: 38px;
+    border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: 0 0 38px;
   }
-  .mini-btn svg { width: 22px; height: 22px; }
+  .mini-btn svg { width: 19px; height: 19px; }
   .mini-btn:disabled { opacity: 0.35; cursor: default; }
-  .mini-play { background: var(--white); color: var(--ink); width: 40px; height: 40px; flex-basis: 40px; }
-  .mini-play svg { width: 19px; height: 19px; }
+  .mini-play { background: var(--white); color: var(--ink); width: 34px; height: 34px; flex-basis: 34px; }
+  .mini-play svg { width: 16px; height: 16px; }
 
+  /* 시트/백드롭: 닫혀 있을 때는 어떤 클릭도 가로채지 않는다 */
   .sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.6); opacity: 0; pointer-events: none; transition: opacity 0.25s ease; }
   .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
   .now-sheet {
-    display: flex; flex-direction: column; gap: 10px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 61;
-    max-height: 90vh; overflow-y: auto; padding: 10px 20px calc(22px + env(safe-area-inset-bottom, 0px));
-    background: #161618; border-top: 1px solid var(--border-strong); border-radius: 22px 22px 0 0;
-    transform: translateY(105%); transition: transform 0.28s ease; box-shadow: 0 -18px 50px rgba(0,0,0,0.55);
+    display: flex; flex-direction: column; gap: 8px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 61;
+    max-height: 88vh; overflow-y: auto; padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    background: #161618; border-top: 1px solid var(--border-strong); border-radius: 20px 20px 0 0;
+    transform: translateY(105%); transition: transform 0.28s ease, visibility 0s linear 0.28s;
+    box-shadow: 0 -18px 50px rgba(0,0,0,0.55);
+    pointer-events: none; visibility: hidden;
   }
-  .now-sheet.open { transform: translateY(0); }
-  .sheet-handle { appearance: none; border: 0; background: transparent; padding: 6px 0 2px; cursor: pointer; display: flex; justify-content: center; }
+  .now-sheet.open { transform: translateY(0); pointer-events: auto; visibility: visible; transition: transform 0.28s ease, visibility 0s; }
+  .sheet-handle { appearance: none; border: 0; background: transparent; padding: 4px 0 2px; cursor: pointer; display: flex; justify-content: center; }
   .sheet-handle span { display: block; width: 42px; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.3); }
   .sheet-art {
-    position: relative; width: 100%; aspect-ratio: 1 / 1; max-height: 300px; border-radius: 18px; overflow: hidden;
+    position: relative; width: min(100%, 240px); aspect-ratio: 1 / 1; max-height: 240px; align-self: center;
+    border-radius: 16px; overflow: hidden;
     background: linear-gradient(135deg, #26262b, #141416); border: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 44px;
+    display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 40px;
   }
   .sheet-art img { width: 100%; height: 100%; object-fit: cover; }
-  .sheet-title { font-size: 1.25rem; font-weight: 800; line-height: 1.3; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .sheet-title { font-size: 1.05rem; font-weight: 800; line-height: 1.3; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .sheet-progress { width: 100%; }
-  .sheet-controls { display: flex; align-items: center; justify-content: center; gap: 22px; padding: 4px 0 2px; }
-  .sheet-controls .pb-icon { width: 48px; height: 48px; }
-  .sheet-controls .pb-icon svg { width: 24px; height: 24px; }
-  .sheet-controls .play-btn { width: 60px; height: 60px; }
-  .sheet-controls .play-btn svg { width: 28px; height: 28px; }
+  .sheet-controls { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; justify-items: center; gap: 4px; padding: 2px 0; width: 100%; }
+  .sheet-controls .pb-side { display: flex; align-items: center; gap: 2px; }
+  .sheet-controls .pb-side.left { justify-self: end; }
+  .sheet-controls .pb-side.right { justify-self: start; }
+  .sheet-controls .pb-icon { width: 42px; height: 42px; }
+  .sheet-controls .pb-icon svg { width: 20px; height: 20px; }
+  .sheet-controls .play-btn { width: 50px; height: 50px; flex-basis: 50px; }
+  .sheet-controls .play-btn svg { width: 22px; height: 22px; }
   .sheet-volume { display: flex; align-items: center; gap: 10px; width: 100%; }
   .sheet-volume input[type="range"] { flex: 1 1 auto; accent-color: #ffffff; height: 32px; }
-  .sheet-leave { width: 100%; height: 46px; border-radius: 12px; margin-top: 2px; }
+  .sheet-leave { width: 100%; height: 42px; border-radius: 10px; margin-top: 0; }
 }
 </style>
 </head>
 <body>
+<div class="ambient-bg" id="ambient-bg" aria-hidden="true">
+  <div class="ambient-layer" id="ambient-a"></div>
+  <div class="ambient-layer" id="ambient-b"></div>
+  <div class="ambient-scrim"></div>
+</div>
 <div class="app">
   <aside class="sidebar" aria-label="사이드바">
     <div class="brand">
@@ -2475,8 +2755,11 @@ __ADMIN_STYLE__
         <img id="bot-avatar-img" alt="" hidden>
       </div>
       <div class="brand-text">
-        <div class="brand-title">Bot UI</div>
-        <div class="brand-sub"><span>Web Controller</span><span class="ver-badge" id="version-badge">__VERSION_BADGE__</span></div>
+        <div class="brand-head">
+          <div class="brand-title" id="bot-name">__BOT_NAME__</div>
+          <span class="ver-badge" id="version-badge">__VERSION_BADGE__</span>
+        </div>
+        <div class="brand-sub"><span class="brand-role">Web Controller</span></div>
       </div>
     </div>
     <div class="side-label">접속 서버</div>
@@ -2498,7 +2781,7 @@ __ADMIN_STYLE__
       </button>
     </nav>
     <div class="side-foot">
-      <span class="sync" id="sync-status" aria-live="polite">5초 자동 갱신 · 불러오는 중…</span>
+      <span class="sync" id="sync-status" aria-live="polite">1.5초 자동 갱신 · 불러오는 중…</span>
     </div>
   </aside>
 
@@ -2508,7 +2791,7 @@ __ADMIN_STYLE__
         <span id="bot-avatar-fallback-m" aria-hidden="true">🎵</span>
         <img id="bot-avatar-img-m" alt="" hidden>
       </div>
-      <div class="mh-title">Bot UI</div>
+      <div class="mh-title" id="mh-title">__BOT_NAME__</div>
       <select id="guild-select-m" class="select mh-guild" aria-label="접속 서버"></select>
     </header>
     <header class="topbar">
@@ -2543,13 +2826,13 @@ __ADMIN_STYLE__
             </span>
           </div>
           <div class="now-info">
-            <span class="now-pill">NOW PLAYING</span>
+            <span class="now-pill" id="now-pill">NOW PLAYING</span>
             <div id="now-body">
               <h2 class="now-title" id="now-title">—</h2>
               <p class="now-uploader" id="now-uploader">—</p>
               <p class="now-requester" id="now-requester">—</p>
             </div>
-            <p class="empty" id="now-idle" hidden>지금 재생 중인 곡이 없어요. 검색해서 첫 곡을 담아 보세요.</p>
+            <p class="empty" id="now-idle" hidden>지금 재생 중인 곡이 없어요. 검색해서 첫 곡을 추가해 보세요.</p>
           </div>
         </article>
 
@@ -2586,21 +2869,38 @@ __ADMIN_STYLE__
   </div>
   <div class="pb-center">
     <div class="pb-controls">
-      <button type="button" class="pb-icon" id="repeat-btn" title="반복" aria-label="반복 모드 바꾸기">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>
-        <span class="repeat-tag" id="repeat-tag" hidden></span>
-      </button>
+      <div class="pb-side left">
+        <button type="button" class="pb-icon" id="shuffle-btn" title="셔플 (대기열 2곡 이상)" aria-label="대기열 섞기">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+        </button>
+        <button type="button" class="pb-icon" id="repeat-btn" title="반복" aria-label="반복 모드 바꾸기">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>
+          <span class="repeat-tag" id="repeat-tag" hidden></span>
+        </button>
+        <button type="button" class="pb-icon" id="replay-btn" title="처음부터" aria-label="처음부터 다시 재생">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+        </button>
+      </div>
       <button type="button" class="play-btn" id="play-btn" title="일시정지 / 재개" aria-label="일시정지 / 재개">
         <svg id="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
         <svg id="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M8 5v14l11-7z"/></svg>
       </button>
-      <button type="button" class="pb-icon" id="skip-btn" title="스킵" aria-label="스킵">
-        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4l10 8-10 8V4z"/><rect x="17" y="4" width="2.5" height="16" rx="1"/></svg>
-      </button>
+      <div class="pb-side right">
+        <button type="button" class="pb-icon" id="skip-btn" title="스킵" aria-label="스킵">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4l10 8-10 8V4z"/><rect x="17" y="4" width="2.5" height="16" rx="1"/></svg>
+        </button>
+        <button type="button" class="pb-icon" id="stop-btn" title="정지 (대기열 비우기)" aria-label="정지하고 대기열 비우기">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        </button>
+      </div>
     </div>
     <div class="pb-progress">
       <span class="pb-time" id="elapsed">0:00</span>
-      <div class="progress" aria-hidden="true"><div class="progress-track"><div class="progress-fill" id="progress-fill"></div><div class="progress-knob" id="progress-knob"></div></div></div>
+      <div class="progress" id="progress-wrap">
+        <div class="progress-track" aria-hidden="true"><div class="progress-fill" id="progress-fill"></div></div>
+        <input type="range" class="progress-range" id="seek-slider" min="0" max="100" step="0.5" value="0" aria-label="재생 위치" disabled>
+        <span class="progress-knob" id="progress-knob" aria-hidden="true"></span>
+      </div>
       <span class="pb-time total" id="total">0:00</span>
     </div>
   </div>
@@ -2651,27 +2951,44 @@ __ADMIN_STYLE__
     <span id="sheet-art-fallback" aria-hidden="true">🎵</span>
     <img id="sheet-art-img" alt="" hidden>
   </div>
-  <span class="now-pill">NOW PLAYING</span>
+  <span class="now-pill" id="sheet-now-pill">NOW PLAYING</span>
   <h2 class="sheet-title" id="sheet-title">재생 중인 곡이 없어요</h2>
   <p class="now-uploader" id="sheet-uploader"></p>
   <p class="now-requester" id="sheet-requester"></p>
   <div class="pb-progress sheet-progress">
     <span class="pb-time" id="sheet-elapsed">0:00</span>
-    <div class="progress" aria-hidden="true"><div class="progress-track"><div class="progress-fill" id="sheet-progress-fill"></div><div class="progress-knob" id="sheet-progress-knob"></div></div></div>
+    <div class="progress" id="sheet-progress-wrap">
+      <div class="progress-track" aria-hidden="true"><div class="progress-fill" id="sheet-progress-fill"></div></div>
+      <input type="range" class="progress-range" id="sheet-seek-slider" min="0" max="100" step="0.5" value="0" aria-label="재생 위치" disabled>
+      <span class="progress-knob" id="sheet-progress-knob" aria-hidden="true"></span>
+    </div>
     <span class="pb-time total" id="sheet-total">0:00</span>
   </div>
   <div class="sheet-controls">
-    <button type="button" class="pb-icon" id="sheet-repeat-btn" title="반복" aria-label="반복 모드 바꾸기">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>
-      <span class="repeat-tag" id="sheet-repeat-tag" hidden></span>
-    </button>
+    <div class="pb-side left">
+      <button type="button" class="pb-icon" id="sheet-shuffle-btn" title="셔플 (대기열 2곡 이상)" aria-label="대기열 섞기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+      </button>
+      <button type="button" class="pb-icon" id="sheet-repeat-btn" title="반복" aria-label="반복 모드 바꾸기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>
+        <span class="repeat-tag" id="sheet-repeat-tag" hidden></span>
+      </button>
+      <button type="button" class="pb-icon" id="sheet-replay-btn" title="처음부터" aria-label="처음부터 다시 재생">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+      </button>
+    </div>
     <button type="button" class="play-btn" id="sheet-play-btn" title="일시정지 / 재개" aria-label="일시정지 / 재개">
       <svg id="sheet-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
       <svg id="sheet-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M8 5v14l11-7z"/></svg>
     </button>
-    <button type="button" class="pb-icon" id="sheet-skip-btn" title="스킵" aria-label="스킵">
-      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4l10 8-10 8V4z"/><rect x="17" y="4" width="2.5" height="16" rx="1"/></svg>
-    </button>
+    <div class="pb-side right">
+      <button type="button" class="pb-icon" id="sheet-skip-btn" title="스킵" aria-label="스킵">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4l10 8-10 8V4z"/><rect x="17" y="4" width="2.5" height="16" rx="1"/></svg>
+      </button>
+      <button type="button" class="pb-icon" id="sheet-stop-btn" title="정지 (대기열 비우기)" aria-label="정지하고 대기열 비우기">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+      </button>
+    </div>
   </div>
   <div class="sheet-volume">
     <button type="button" class="pb-icon" id="sheet-mute-btn" title="음소거" aria-label="음소거">🔊</button>
@@ -2697,7 +3014,9 @@ __ADMIN_STYLE__
     playerKey: "",
     uptimeBase: 0,
     uptimeBaseAt: 0,
-    startedAtText: ""
+    startedAtText: "",
+    seekDragging: false,
+    seekPreview: null
   };
   var progress = { playing: false, paused: false, base: 0, baseAt: 0, duration: 0, live: false };
 
@@ -2770,7 +3089,7 @@ __ADMIN_STYLE__
   }
 
   // ----- 탭 -----
-  var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".nav-btn[data-tab]"));
+  var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".nav-btn[data-tab], .mtab[data-tab]"));
   var panels = Array.prototype.slice.call(document.querySelectorAll("[data-panel]"));
   function activateTab(name) {
     tabButtons.forEach(function (btn) {
@@ -2859,7 +3178,7 @@ __ADMIN_STYLE__
       var addBtn = document.createElement("button");
       addBtn.type = "button";
       addBtn.className = "btn-add";
-      addBtn.textContent = "+ 담기";
+      addBtn.textContent = "+ 추가";
       addBtn.addEventListener("click", function () {
         var guildId = currentGuildId();
         if (!guildId) { showToast("접속 서버를 먼저 선택해 주세요.", "error"); return; }
@@ -3078,6 +3397,8 @@ __ADMIN_STYLE__
       progress.duration = 0;
       progress.live = false;
       state.playerKey = "";
+      state.seekDragging = false;
+      state.seekPreview = null;
       renderProgress();
       return;
     }
@@ -3087,7 +3408,7 @@ __ADMIN_STYLE__
     if (!isFinite(pos) || pos < 0) { pos = 0; }
     var key = String(player.guild_id || "") + "|" + String(cur.title || "") + "|" + String(dur || 0);
     var livePos = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
-    if (key !== state.playerKey || Math.abs(pos - livePos) > 2.5) {
+    if (!state.seekDragging && (key !== state.playerKey || Math.abs(pos - livePos) > 2.5)) {
       state.playerKey = key;
       progress.base = pos;
       progress.baseAt = performance.now();
@@ -3101,15 +3422,21 @@ __ADMIN_STYLE__
   function renderProgress() {
     var elapsed = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
     if (progress.duration > 0) { elapsed = Math.min(elapsed, progress.duration); }
+    var dragging = !!state.seekDragging;
+    var preview = (dragging && state.seekPreview !== null && state.seekPreview !== undefined) ? Number(state.seekPreview) : null;
+    var shown = elapsed;
+    if (preview !== null && isFinite(preview)) {
+      shown = progress.duration > 0 ? Math.max(0, Math.min(progress.duration, preview)) : Math.max(0, preview);
+    }
     var elapsedEl = $("elapsed");
     var totalEl = $("total");
     var fill = $("progress-fill");
     var knob = $("progress-knob");
-    var elapsedText = fmtClock(elapsed);
+    var elapsedText = fmtClock(shown);
     var totalText = progress.live ? "LIVE" : fmtClock(progress.duration);
     if (elapsedEl) { elapsedEl.textContent = elapsedText; }
     if (totalEl) { totalEl.textContent = totalText; }
-    var pct = progress.duration > 0 ? Math.max(0, Math.min(100, elapsed / progress.duration * 100)) : 0;
+    var pct = progress.duration > 0 ? Math.max(0, Math.min(100, shown / progress.duration * 100)) : 0;
     if (fill) { fill.style.width = pct + "%"; }
     if (knob) { knob.style.left = pct + "%"; }
     var miniFill = $("mini-progress-fill");
@@ -3122,6 +3449,20 @@ __ADMIN_STYLE__
     if (sheetFill) { sheetFill.style.width = pct + "%"; }
     var sheetKnob = $("sheet-progress-knob");
     if (sheetKnob) { sheetKnob.style.left = pct + "%"; }
+    var hasCur = !!(state.status && state.status.player && state.status.player.current);
+    var seekable = hasCur && progress.duration > 0 && !progress.live;
+    ["seek-slider", "sheet-seek-slider"].forEach(function (id) {
+      var slider = $(id);
+      if (!slider) { return; }
+      if (!seekable) {
+        slider.disabled = true;
+        slider.value = "0";
+        return;
+      }
+      slider.disabled = false;
+      slider.max = String(progress.duration);
+      if (!dragging) { slider.value = String(Math.max(0, Math.min(progress.duration, elapsed))); }
+    });
   }
   setInterval(renderProgress, 250);
 
@@ -3205,6 +3546,13 @@ __ADMIN_STYLE__
     var nowBody = $("now-body");
     var nowIdle = $("now-idle");
     var nowArtFallback = $("now-art-fallback");
+    var loading = !!player.loading || (!!cur && !!player.connected && !player.is_playing && !player.is_paused);
+    ["now-pill", "sheet-now-pill"].forEach(function (id) {
+      var pill = $(id);
+      if (!pill) { return; }
+      pill.classList.toggle("loading", loading);
+      pill.textContent = loading ? "불러오는 중..." : "NOW PLAYING";
+    });
     if (cur) {
       if (nowBody) { nowBody.hidden = false; }
       if (nowIdle) { nowIdle.hidden = true; }
@@ -3216,13 +3564,18 @@ __ADMIN_STYLE__
       if (nowBody) { nowBody.hidden = true; }
       if (nowIdle) {
         nowIdle.hidden = false;
-        nowIdle.textContent = player.connected
-          ? "지금 재생 중인 곡이 없어요. 검색해서 첫 곡을 담아 보세요."
-          : "봇이 음성 채널에 연결되어 있지 않아요. 음성 채널을 고르고 채널 입장을 눌러 주세요.";
+        if (loading) {
+          nowIdle.textContent = "다음 곡을 불러오는 중...";
+        } else {
+          nowIdle.textContent = player.connected
+            ? "지금 재생 중인 곡이 없어요. 검색해서 첫 곡을 추가해 보세요."
+            : "봇이 음성 채널에 연결되어 있지 않아요. 음성 채널을 고르고 채널 입장을 눌러 주세요.";
+        }
       }
       setHeroImage("now-art-img", "now-art-fallback", null);
       if (nowArtFallback) { nowArtFallback.hidden = false; }
     }
+    updateAmbient(cur ? cur.thumbnail : null);
 
     // 데스크톱 하단 플레이어 바
     fillThumb($("pb-thumb"), cur ? cur.thumbnail : null);
@@ -3266,6 +3619,18 @@ __ADMIN_STYLE__
       var btn = $(id);
       if (btn) { btn.disabled = !cur; }
     });
+    ["replay-btn", "sheet-replay-btn"].forEach(function (id) {
+      var btn = $(id);
+      if (btn) { btn.disabled = !cur; }
+    });
+    ["stop-btn", "sheet-stop-btn"].forEach(function (id) {
+      var btn = $(id);
+      if (btn) { btn.disabled = !cur && !(player.queue_count > 0); }
+    });
+    ["shuffle-btn", "sheet-shuffle-btn"].forEach(function (id) {
+      var btn = $(id);
+      if (btn) { btn.disabled = (player.queue_count || 0) < 2; }
+    });
     ["leave-btn", "sheet-leave-btn"].forEach(function (id) {
       var btn = $(id);
       if (btn) { btn.disabled = !player.connected; }
@@ -3300,7 +3665,47 @@ __ADMIN_STYLE__
   bindAction(["play-btn", "mini-play-btn", "sheet-play-btn"], "toggle_pause");
   bindAction(["skip-btn", "mini-skip-btn", "sheet-skip-btn"], "skip");
   bindAction(["repeat-btn", "sheet-repeat-btn"], "loop");
+  bindAction(["shuffle-btn", "sheet-shuffle-btn"], "shuffle");
+  bindAction(["stop-btn", "sheet-stop-btn"], "stop");
+  bindAction(["replay-btn", "sheet-replay-btn"], "replay");
   bindAction(["leave-btn", "sheet-leave-btn"], "leave");
+
+  // ----- 진행률 바 탐색 (데스크톱 바 + 모바일 시트) -----
+  function previewSeek(value) {
+    state.seekDragging = true;
+    state.seekPreview = value;
+    renderProgress();
+  }
+  function commitSeek(slider) {
+    var target = Number(slider.value);
+    if (!isFinite(target) || target < 0) { target = 0; }
+    if (progress.duration > 0) { target = Math.min(target, progress.duration); }
+    state.seekDragging = false;
+    state.seekPreview = null;
+    progress.base = target;
+    progress.baseAt = performance.now();
+    renderProgress();
+    var guildId = currentGuildId();
+    if (!guildId) { return; }
+    sendAction({ action: "seek", guild_id: guildId, position_seconds: target }, null);
+  }
+  ["seek-slider", "sheet-seek-slider"].forEach(function (id) {
+    var slider = $(id);
+    if (!slider) { return; }
+    slider.addEventListener("input", function () {
+      if (slider.disabled) { return; }
+      var value = Number(slider.value);
+      ["seek-slider", "sheet-seek-slider"].forEach(function (otherId) {
+        var other = $(otherId);
+        if (other && other !== slider) { other.value = String(value); }
+      });
+      previewSeek(value);
+    });
+    slider.addEventListener("change", function () {
+      if (slider.disabled) { return; }
+      commitSeek(slider);
+    });
+  });
 
   var queueClearEl = $("queue-clear");
   if (queueClearEl) {
@@ -3376,6 +3781,62 @@ __ADMIN_STYLE__
       if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openSheet(); }
     });
   }
+  // ----- 스크롤에 따라 모바일 미니플레이어가 하단 탭 바 속으로 빨려 들어간다 -----
+  var miniHidden = false;
+  var lastScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+  var scrollTickPending = false;
+  var MINI_HIDE_DELTA = 8;
+  var MINI_TOP_ZONE = 40;
+  function setMiniHidden(hidden) {
+    if (!miniPlayer || miniHidden === hidden) { return; }
+    miniHidden = hidden;
+    miniPlayer.classList.toggle("is-hidden", hidden);
+    miniPlayer.setAttribute("aria-hidden", hidden ? "true" : "false");
+  }
+  function applyScrollFrame() {
+    scrollTickPending = false;
+    var y = window.scrollY || document.documentElement.scrollTop || 0;
+    var delta = y - lastScrollY;
+    lastScrollY = y;
+    if (nowSheet && nowSheet.classList.contains("open")) { return; }
+    if (y <= MINI_TOP_ZONE) { setMiniHidden(false); return; }
+    if (delta > MINI_HIDE_DELTA) { setMiniHidden(true); }
+    else if (delta < -MINI_HIDE_DELTA) { setMiniHidden(false); }
+  }
+  function handleWindowScroll() {
+    if (!miniPlayer || scrollTickPending) { return; }
+    if (window.matchMedia && !window.matchMedia("(max-width: 640px)").matches) { return; }
+    scrollTickPending = true;
+    window.requestAnimationFrame(applyScrollFrame);
+  }
+  window.addEventListener("scroll", handleWindowScroll, { passive: true });
+
+  // ----- 재생 곡 앨범 아트 앰비언트 블러 배경 -----
+  var ambientActive = null;
+  var ambientUrl = "";
+  function updateAmbient(thumbnail) {
+    var layerA = $("ambient-a");
+    var layerB = $("ambient-b");
+    if (!layerA || !layerB) { return; }
+    var url = thumbnail ? String(thumbnail) : "";
+    if (url && !/^https?:/i.test(url)) { url = ""; }
+    if (url === ambientUrl) { return; }
+    ambientUrl = url;
+    if (!url) {
+      layerA.classList.remove("active");
+      layerB.classList.remove("active");
+      ambientActive = null;
+      return;
+    }
+    var next = ambientActive === "a" ? "b" : "a";
+    var nextLayer = next === "a" ? layerA : layerB;
+    var prevLayer = next === "a" ? layerB : layerA;
+    nextLayer.style.backgroundImage = "url('" + url.replace(/['\"]/g, "") + "')";
+    nextLayer.classList.add("active");
+    prevLayer.classList.remove("active");
+    ambientActive = next;
+  }
+
   if (sheetBackdrop) { sheetBackdrop.addEventListener("click", closeSheet); }
   var sheetCloseBtn = $("sheet-close-btn");
   if (sheetCloseBtn) { sheetCloseBtn.addEventListener("click", closeSheet); }
@@ -3397,14 +3858,23 @@ __ADMIN_STYLE__
       try { body = await res.json(); } catch (err) { body = {}; }
       if (!res.ok || body.ok === false) {
         showToast(body.error || "명령을 처리하지 못했어요.", "error");
-        if (res.status === 401) { refreshStatus(); }
+        if (res.status === 401) { refreshStatus(true); }
       } else {
         showToast(body.message || "완료했어요.", "ok");
+        if (body.status && typeof body.status === "object") {
+          // 액션 응답에 담긴 최신 스냅샷으로 폴링을 기다리지 않고 즉시 화면을 갱신한다
+          appliedSeq = ++statusSeq;
+          if (statusController && statusController.abort) {
+            try { statusController.abort(); } catch (err) {}
+          }
+          statusController = null;
+          applyStatus(body.status);
+        }
       }
       if (typeof onActionDone === "function" && onActionDone(payload)) {
         return;
       }
-      refreshStatus();
+      refreshStatus(true);
     } catch (err) {
       showToast("서버에 연결하지 못했어요.", "error");
     } finally {
@@ -3418,6 +3888,14 @@ __ADMIN_STYLE__
     if (data.version) {
       var ver = String(data.version).replace(/^Bot UI\\s*/i, "");
       setText("version-badge", "v" + ver);
+    }
+    var botName = data.bot_name || (data.bot && data.bot.name) || "";
+    if (botName) {
+      ["bot-name", "mh-title"].forEach(function (id) {
+        var nameEl = $(id);
+        if (nameEl) { nameEl.textContent = botName; }
+      });
+      document.title = botName + " 대시보드";
     }
     if (data.authenticated === false && IS_ADMIN_PAGE) {
       // 관리자 화면을 열어 둔 사이 세션이 끝났으면 공개 화면으로 다시 그린다
@@ -3441,27 +3919,51 @@ __ADMIN_STYLE__
     if (typeof applyAdminParts === "function") { applyAdminParts(data); }
   }
 
-  var refreshing = false;
-  async function refreshStatus() {
-    if (refreshing) { return; }
-    refreshing = true;
+  // 1.5초마다 폴링하되, 탭이 숨겨지면 멈추고, 느린 응답이 새 상태를 덮어쓰지 않게 한다
+  var POLL_INTERVAL_MS = 1500;
+  var statusController = null;
+  var statusSeq = 0;
+  var appliedSeq = 0;
+  var pollTimer = null;
+  async function refreshStatus(force) {
+    if (document.hidden && !force) { return; }
+    var seq = ++statusSeq;
+    if (statusController && statusController.abort) {
+      try { statusController.abort(); } catch (err) {}
+    }
+    var controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    statusController = controller;
     try {
       var guildId = currentGuildId();
       var url = "/api/status" + (guildId ? "?guild_id=" + encodeURIComponent(guildId) : "");
       var res = await fetch(url, {
         credentials: "same-origin",
-        headers: { "Accept": "application/json" }
+        headers: { "Accept": "application/json" },
+        signal: controller ? controller.signal : undefined
       });
       if (!res.ok) { throw new Error("HTTP " + res.status); }
       var data = await res.json();
+      if (seq < appliedSeq) { return; }
+      appliedSeq = seq;
       applyStatus(data);
-      var every = Number(data.auto_refresh_seconds || 5);
+      var every = Number(data.auto_refresh_seconds || 1.5);
       setSync(every + "초 자동 갱신 · " + timeText() + " 갱신", false);
     } catch (err) {
-      setSync("연결을 다시 시도하는 중… (" + timeText() + ")", true);
+      if (err && err.name === "AbortError") { return; }
+      if (seq === statusSeq) {
+        setSync("연결을 다시 시도하는 중… (" + timeText() + ")", true);
+      }
     } finally {
-      refreshing = false;
+      if (statusController === controller) { statusController = null; }
     }
+  }
+  function startPolling() {
+    stopPolling();
+    if (document.hidden) { return; }
+    pollTimer = setInterval(function () { refreshStatus(false); }, POLL_INTERVAL_MS);
+  }
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   }
 
   // ----- 관리 페이지 비밀번호 게이트 (입력 → /login) -----
@@ -3512,11 +4014,16 @@ __ADMIN_STYLE__
   if (typeof initAdminParts === "function") { initAdminParts(); }
   initGates();
   document.addEventListener("visibilitychange", function () {
-    if (!document.hidden) { refreshStatus(); }
+    if (!document.hidden) {
+      refreshStatus(true);
+      startPolling();
+    } else {
+      stopPolling();
+    }
   });
 
-  refreshStatus();
-  setInterval(refreshStatus, 5000);
+  refreshStatus(true);
+  startPolling();
 __ADMIN_SCRIPT__
 })();
 </script>
@@ -3747,8 +4254,14 @@ ADMIN_SCRIPT_JS = """
 """
 
 
-def render_dashboard_html(version_text: str, *, authenticated: bool) -> str:
+def render_dashboard_html(
+    version_text: str, *, authenticated: bool, bot_name: str = "Bot UI"
+) -> str:
     """대시보드 HTML 을 만든다 (`version_text` 는 이미 html.escape 된 값).
+
+    `bot_name` 은 디스코드 봇의 실제 표시 이름(예: `리마인`)이며, 비어 있거나 봇이 아직
+    로그인 전(`bot.user is None`)이면 `Bot UI` 로 폴백한다. 제목·사이드바·모바일 헤더에
+    서버 렌더 초기값으로 넣고, 이후 `/api/status` 응답(`bot_name`)으로 계속 맞춘다.
 
     공개 화면은 뮤직 대시보드(검색·담기·재생 제어·대기열·볼륨)를 열고, `상태`·`관리 페이지`
     탭에는 관리자 비밀번호 로그인 게이트만 넣는다. 관리자로 로그인하면 상태 카드(핑·업타임·
@@ -3758,8 +4271,10 @@ def render_dashboard_html(version_text: str, *, authenticated: bool) -> str:
     """
     version_core = version_text.rsplit(" ", 1)[-1] if " " in version_text else version_text
     badge = "v" + version_core
+    safe_bot_name = html.escape(str(bot_name).strip()) if str(bot_name or "").strip() else "Bot UI"
     if authenticated:
         replacements = {
+            "__BOT_NAME__": safe_bot_name,
             "__VERSION_BADGE__": badge,
             "__STATUS_PANEL__": STATUS_PANEL_HTML,
             "__ADMIN_PANEL__": ADMIN_PANEL_AUTH_HTML,
@@ -3768,6 +4283,7 @@ def render_dashboard_html(version_text: str, *, authenticated: bool) -> str:
         }
     else:
         replacements = {
+            "__BOT_NAME__": safe_bot_name,
             "__VERSION_BADGE__": badge,
             "__STATUS_PANEL__": STATUS_PANEL_HTML,
             "__ADMIN_PANEL__": GATE_ADMIN_HTML,

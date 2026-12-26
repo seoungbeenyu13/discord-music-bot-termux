@@ -68,7 +68,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "11.2"
+DEFAULT_BOT_UI_VERSION = "11.3"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -101,7 +101,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.2)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.3)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -112,19 +112,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 11.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 11.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟐*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟑*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -239,18 +239,36 @@ DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS = (
 )
 
 
+def format_seek_seconds(start_seconds: float) -> str:
+    """ffmpeg `-ss` 에 넣을 초 문자열 (음수·NaN 은 0)."""
+    try:
+        value = float(start_seconds)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value != value or value in (float("inf"), float("-inf")) or value <= 0:
+        return ""
+    return f"{value:.3f}"
+
+
 def build_direct_ffmpeg_before_options(
     http_headers: Optional[Dict[str, str]] = None,
+    *,
+    start_seconds: float = 0.0,
 ) -> str:
     """직통 HTTPS 스트림용 FFmpegPCMAudio before_options 를 만든다.
 
     `-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2` 에
     yt-dlp 가 준 http_headers(User-Agent·Cookie·Referer 등)를 -user_agent / -headers 로 붙인다.
+    start_seconds > 0 이면 입력 앞에 `-ss <초>` 를 붙여 그 위치부터 읽는다(대시보드 탐색).
     """
     header_options = format_ffmpeg_headers(http_headers)
+    base = DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS
+    seek = format_seek_seconds(start_seconds)
+    if seek:
+        base = f"-ss {seek} {base}"
     if header_options:
-        return f"{DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS} {header_options}"
-    return DIRECT_STREAM_FFMPEG_BEFORE_OPTIONS
+        return f"{base} {header_options}"
+    return base
 
 
 TEMP_AUDIO_PREFIX = "discord-music-bot-"
@@ -1160,6 +1178,7 @@ class DirectStreamAudioSource(PrebufferedAudioSource):
         http_headers: Optional[Dict[str, str]] = None,
         player_client: Optional[str] = None,
         executable: str = "ffmpeg",
+        start_seconds: float = 0.0,
     ) -> None:
         self.stream_url = stream_url
         self.http_headers = {
@@ -1169,7 +1188,10 @@ class DirectStreamAudioSource(PrebufferedAudioSource):
         }
         self.player_client = player_client
         self.executable = executable
-        self.before_options = build_direct_ffmpeg_before_options(self.http_headers)
+        self.start_seconds = max(0.0, float(start_seconds or 0.0))
+        self.before_options = build_direct_ffmpeg_before_options(
+            self.http_headers, start_seconds=self.start_seconds
+        )
         super().__init__(None)
         try:
             self.audio = discord.FFmpegPCMAudio(
@@ -1192,10 +1214,12 @@ class PipedYTDLSource(PrebufferedAudioSource):
         *,
         executable: str = "ffmpeg",
         player_client: Optional[str] = None,
+        start_seconds: float = 0.0,
     ) -> None:
         super().__init__(None)
         self.webpage_url = webpage_url
         self.player_client = player_client
+        self.start_seconds = max(0.0, float(start_seconds or 0.0))
         self.command = build_ytdlp_pipe_command(webpage_url, player_client=player_client)
         self.process: Optional[subprocess.Popen] = None
         self._stderr = PipeStderrDrain(None)
@@ -1204,10 +1228,15 @@ class PipedYTDLSource(PrebufferedAudioSource):
         self.process = spawn_ytdlp_pipe_process(self.command)
         self._stderr = PipeStderrDrain(getattr(self.process, "stderr", None))
         try:
+            ffmpeg_options = PIPE_FFMPEG_OPTIONS
+            seek = format_seek_seconds(self.start_seconds)
+            if seek:
+                # stdin 파이프는 입력 탐색이 안 되므로 출력 옵션 `-ss` 로 그 지점까지 건너뛴다
+                ffmpeg_options = f"{ffmpeg_options} -ss {seek}"
             ffmpeg_kwargs: Dict[str, object] = {
                 "executable": executable,
                 "pipe": True,
-                "options": PIPE_FFMPEG_OPTIONS,
+                "options": ffmpeg_options,
             }
             if PIPE_FFMPEG_BEFORE_OPTIONS:
                 ffmpeg_kwargs["before_options"] = PIPE_FFMPEG_BEFORE_OPTIONS
@@ -8922,6 +8951,114 @@ class MusicBot(commands.Bot):
             state.token += 1
             self.request_player_update(state, create_if_missing=True)
 
+    async def seek_current(
+        self, guild: discord.Guild, state: GuildState, position_seconds: float
+    ) -> None:
+        """현재 곡을 `position_seconds` 위치부터 다시 재생한다 (대시보드 탐색).
+
+        `state.current`·대기열·반복·볼륨·일시정지 상태는 그대로 두고, ffmpeg 소스만
+        `-ss <초>` 로 새로 만들어 `state.current_started_at` 기준점을 옮긴다.
+        """
+        async with state.lock:
+            vc = guild.voice_client
+            track = state.current
+            if vc is None or not vc.is_connected():
+                raise MusicError("봇이 음성 채널에 없어요.")
+            if track is None:
+                raise MusicError("지금 재생 중인 곡이 없어요.")
+            if track.is_live:
+                raise MusicError("라이브 스트림은 위치를 옮길 수 없어요.")
+            was_paused = bool(vc.is_paused())
+            was_playing = bool(vc.is_playing())
+            if not (was_playing or was_paused):
+                raise MusicError("지금 재생 중인 곡이 없어요.")
+            offset = max(0.0, float(position_seconds))
+            if track.duration is not None and track.duration > 0:
+                offset = min(offset, float(track.duration))
+
+            raw_source: Optional[discord.AudioSource] = None
+            if track.local_path:
+                before = build_ffmpeg_before_options(
+                    track.http_headers, local_path=track.local_path
+                )
+                seek = format_seek_seconds(offset)
+                if seek:
+                    before = f"-ss {seek} {before}"
+                raw_source = discord.FFmpegPCMAudio(
+                    track.local_path,
+                    before_options=before,
+                    options=FFMPEG_OPTIONS,
+                )
+            else:
+                stream_url = (track.stream_url or "").strip()
+                if is_http_stream_url(stream_url):
+                    raw_source = DirectStreamAudioSource(
+                        stream_url,
+                        http_headers=dict(track.http_headers or {}),
+                        player_client=(
+                            track.stream_player_client
+                            or get_last_working_player_client()
+                        ),
+                        start_seconds=offset,
+                    )
+                elif track.webpage_url:
+                    used_client = track.pipe_player_client
+                    if used_client is None:
+                        remembered = get_last_working_player_client()
+                        used_client = (
+                            remembered
+                            if remembered in PIPE_PLAYER_CLIENT_SEQUENCE
+                            else PIPE_PLAYER_CLIENT_SEQUENCE[0]
+                        )
+                    track.pipe_player_client = used_client
+                    raw_source = PipedYTDLSource(
+                        track.webpage_url,
+                        player_client=used_client,
+                        start_seconds=offset,
+                    )
+                elif stream_url:
+                    before = build_ffmpeg_before_options(track.http_headers)
+                    seek = format_seek_seconds(offset)
+                    if seek:
+                        before = f"-ss {seek} {before}"
+                    raw_source = discord.FFmpegPCMAudio(
+                        stream_url,
+                        before_options=before,
+                        options=FFMPEG_OPTIONS,
+                    )
+                else:
+                    raise MusicError("이 곡은 재생 위치를 옮길 수 없어요.")
+
+            prebuffer = getattr(raw_source, "prebuffer", None)
+            if callable(prebuffer):
+                buffered = await asyncio.to_thread(prebuffer)
+                if buffered <= 0:
+                    self._cleanup_source(raw_source)
+                    raise MusicError("선택한 위치에서 재생을 시작하지 못했어요.")
+
+            # 이전 곡의 after 콜백이 다음 곡으로 넘기지 않도록 먼저 토큰을 올린다
+            state.token += 1
+            token = state.token
+            try:
+                vc.stop()
+            except Exception:
+                logger.debug("탐색 전 기존 재생 정지 중 오류(무시)", exc_info=True)
+            self._cleanup_source(state.current_source)
+            state.current_source = None
+            source = discord.PCMVolumeTransformer(raw_source, volume=state.volume)
+            state.current_source = source
+            state.current = track
+            vc.play(
+                source,
+                after=lambda e, gid=guild.id, tkn=token: self._after_callback(
+                    gid, tkn, e
+                ),
+            )
+            state.current_started_at = time.monotonic() - offset
+            if was_paused:
+                vc.pause()
+            self.request_player_update(state, create_if_missing=True)
+
     # ----- 명령어 처리 -----
     async def handle_play(self, ctx: commands.Context, query: str) -> None:
         guild = ctx.guild
@@ -9614,7 +9751,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟐*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟑*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
