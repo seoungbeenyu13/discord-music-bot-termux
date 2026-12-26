@@ -1,9 +1,10 @@
 """🌐 Bot UI 실시간 웹 대시보드 (aiohttp.web 내장 · 추가 pip 패키지 없음).
 
 `discord.py` 가 이미 의존하는 `aiohttp` 만으로 동작하는 작은 웹 서버예요.
-- 비밀번호 로그인 (`GET /login`, `POST /login`) + HMAC 서명 세션 쿠키(7일)
-- 실시간 상태 API (`GET /api/status`) — 배터리·RAM·저장공간·핑·업타임·재생 중인 서버
-- 제어 API (`POST /api/action`) — 스킵 · 일시정지/재개 · 나가기 · 재시작 · 업데이트
+- 공개 대시보드 (`GET /`) — 로그인 없이 핑·업타임·재생곡·대기열과 스킵·일시정지/재개·나가기
+- 관리자 로그인 (`GET /login`, `POST /login`, `POST /logout`) + HMAC 서명 세션 쿠키(7일)
+- 실시간 상태 API (`GET /api/status`) — 공개 필드는 누구나, 배터리·RAM·저장공간·이전 꺼짐·허용 사용자는 관리자만
+- 제어 API (`POST /api/action`) — 스킵 · 일시정지/재개 · 나가기(공개) · 재시작 · 업데이트(관리자 전용, 미인증 시 401)
 - 모바일·PC 반응형 단일 HTML 페이지 (`GET /`) — 외부 CDN 없음
 
 봇 본체(`bot.py`)는 `setup_hook()` 에서 `DashboardServer.start()` 를 부르고
@@ -479,8 +480,12 @@ def build_last_shutdown_text(bot: Any) -> str:
     return "기록 없음 (첫 실행)"
 
 
-def build_status_payload(bot: Any) -> Dict[str, Any]:
-    """대시보드 `GET /api/status` 응답 (비밀값은 절대 넣지 않는다)."""
+# 로그인한 관리자에게만 내려 주는 필드 (비인증 공개 응답에는 절대 넣지 않는다)
+ADMIN_STATUS_FIELDS = ("battery", "ram", "disk", "last_shutdown_text", "allowed_users")
+
+
+def build_public_status_payload(bot: Any) -> Dict[str, Any]:
+    """대시보드 `GET /api/status` 의 공개 부분 — 로그인 없이 누구나 보는 값."""
     bot_mod = _bot_module()
     started_at = getattr(bot, "started_at", None)
     try:
@@ -490,13 +495,6 @@ def build_status_payload(bot: Any) -> Dict[str, Any]:
 
     latency = getattr(bot, "latency", None)
     ping_ms = _coerce_latency_ms(latency)
-
-    meminfo_reader = getattr(bot_mod, "read_meminfo", None)
-    disk_reader = getattr(bot_mod, "read_disk_usage", None)
-    battery_reader = getattr(bot_mod, "read_battery_status", None)
-    memory = meminfo_reader() if callable(meminfo_reader) else None
-    disk = disk_reader() if callable(disk_reader) else None
-    battery = battery_reader() if callable(battery_reader) else None
 
     players = collect_players(bot)
     connected_voice_count = len(players)
@@ -515,19 +513,41 @@ def build_status_payload(bot: Any) -> Dict[str, Any]:
         "ping_text": bot_mod.format_ping(latency),
         "uptime_text": bot_mod.format_uptime(uptime_seconds),
         "uptime_seconds": int(uptime_seconds),
-        "last_shutdown_text": build_last_shutdown_text(bot),
-        "ram": build_ram_payload(memory),
-        "disk": build_disk_payload(disk),
-        "battery": build_battery_payload(battery),
         "guild_count": guild_count,
         "connected_voice_count": connected_voice_count,
         "playing_count": playing_count,
         "players": players,
-        "allowed_users": collect_allowed_users(bot),
         "server_time": int(now),
         "server_time_text": bot_mod.format_kst_timestamp(now),
         "auto_refresh_seconds": AUTO_REFRESH_SECONDS,
     }
+
+
+def build_status_payload(bot: Any, *, authenticated: bool = True) -> Dict[str, Any]:
+    """대시보드 `GET /api/status` 응답 (비밀값은 절대 넣지 않는다).
+
+    `authenticated=False` 면 공개 필드만 담고, 배터리·RAM·저장공간·이전 꺼짐·
+    허용 사용자 같은 관리자 필드는 넣지 않으며 하드웨어 판독도 하지 않는다.
+    """
+    bot_mod = _bot_module()
+    payload = build_public_status_payload(bot)
+    payload["authenticated"] = bool(authenticated)
+    if not authenticated:
+        return payload
+
+    meminfo_reader = getattr(bot_mod, "read_meminfo", None)
+    disk_reader = getattr(bot_mod, "read_disk_usage", None)
+    battery_reader = getattr(bot_mod, "read_battery_status", None)
+    memory = meminfo_reader() if callable(meminfo_reader) else None
+    disk = disk_reader() if callable(disk_reader) else None
+    battery = battery_reader() if callable(battery_reader) else None
+
+    payload["last_shutdown_text"] = build_last_shutdown_text(bot)
+    payload["ram"] = build_ram_payload(memory)
+    payload["disk"] = build_disk_payload(disk)
+    payload["battery"] = build_battery_payload(battery)
+    payload["allowed_users"] = collect_allowed_users(bot)
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -969,19 +989,21 @@ class DashboardServer:
 
     # ----- 대시보드 페이지 -----
     async def handle_dashboard_page(self, request: web.Request) -> web.StreamResponse:
-        if not is_authenticated(request):
-            raise web.HTTPFound(DASHBOARD_LOGIN_PATH)
+        # 공개 대시보드는 로그인 없이 바로 보여 주고, 로그인했으면 관리자 화면을 보여 준다
         bot_mod = _bot_module()
         version_text = html.escape(bot_mod.format_bot_ui_version())
-        page = DASHBOARD_PAGE_HTML.replace("__VERSION_TEXT__", version_text)
+        page = render_dashboard_html(
+            version_text, authenticated=is_authenticated(request)
+        )
         return web.Response(text=page, content_type="text/html", charset="utf-8")
 
     # ----- API -----
     async def handle_status(self, request: web.Request) -> web.Response:
-        if not is_authenticated(request):
-            return _error_response("로그인이 필요해요.", 401)
+        authenticated = is_authenticated(request)
         try:
-            payload = await asyncio.to_thread(build_status_payload, self.bot)
+            payload = await asyncio.to_thread(
+                build_status_payload, self.bot, authenticated=authenticated
+            )
         except Exception:
             logger.exception("웹 대시보드 상태를 만들지 못했어요")
             return _error_response("상태를 읽지 못했어요.", 500)
@@ -989,8 +1011,6 @@ class DashboardServer:
         return json_response(payload)
 
     async def handle_action(self, request: web.Request) -> web.Response:
-        if not is_authenticated(request):
-            return _error_response("로그인이 필요해요.", 401)
         if (request.content_type or "").lower() != "application/json":
             return _error_response("Content-Type 은 application/json 이어야 해요.", 415)
         try:
@@ -1006,6 +1026,10 @@ class DashboardServer:
         action = data.get("action")
         if not isinstance(action, str) or action not in ALLOWED_ACTIONS:
             return _error_response("알 수 없는 액션이에요.", 400)
+
+        # 스킵·일시정지/재개·나가기는 공개, 재시작·업데이트는 관리자 로그인 전용
+        if action in EVENT_LOOP_ACTIONS and not is_authenticated(request):
+            return _error_response("관리자 로그인이 필요해요.", 401)
 
         try:
             if action in GUILD_ACTIONS:
@@ -1103,7 +1127,7 @@ LOGIN_PAGE_HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <meta name="robots" content="noindex, nofollow">
-<title>Bot UI 대시보드 로그인</title>
+<title>Bot UI 대시보드 · 관리자 로그인</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -1143,12 +1167,13 @@ body {
 }
 .login-hint { margin: 16px 0 0; font-size: 0.82rem; color: var(--muted); }
 .login-hint code { font-size: 0.82rem; }
+.login-hint a { color: var(--accent); font-weight: 700; }
 </style>
 </head>
 <body>
 <main class="login-card">
   <h1>🎵 Bot UI 대시보드</h1>
-  <p class="login-desc">비밀번호를 입력하면 실시간 상태와 봇 제어를 볼 수 있어요.</p>
+  <p class="login-desc">관리자 비밀번호를 입력하면 폰 상태와 봇 제어를 볼 수 있어요.</p>
   __ERROR_BLOCK__
   <form method="post" action="/login" class="login-form">
     <label for="password">비밀번호</label>
@@ -1156,6 +1181,7 @@ body {
     <button type="submit">로그인</button>
   </form>
   <p class="login-hint">비밀번호는 Termux 시작 로그에 한 줄로 표시되고, 봇 폴더의 <code>.dashboard_secret</code> 파일에도 저장돼요. 직접 정하려면 <code>.env</code> 의 <code>WEB_DASHBOARD_PASSWORD</code> 를 설정하세요.</p>
+  <p class="login-hint"><a href="/">← 공개 대시보드로 돌아가기</a></p>
 </main>
 </body>
 </html>
@@ -1207,10 +1233,16 @@ body {
 .sync { font-size: 0.78rem; color: var(--muted); }
 .sync.error { color: var(--warn); font-weight: 700; }
 .logout-form { display: inline; margin: 0; }
+.admin-badge {
+  display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 999px;
+  font-size: 0.78rem; font-weight: 800; color: var(--ok);
+  border: 1px solid var(--ok); background: rgba(31, 143, 78, 0.12);
+}
 main { max-width: 1020px; margin: 0 auto; padding: 14px 14px 40px; }
 h2 { font-size: 1rem; margin: 0 0 8px; }
 .btn {
-  appearance: none; border: 1px solid var(--border); border-radius: 10px; cursor: pointer;
+  appearance: none; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 10px; cursor: pointer; text-decoration: none;
   background: var(--card); color: var(--text); font-size: 0.9rem; font-weight: 700;
   padding: 9px 12px; min-height: 40px; font-family: inherit;
 }
@@ -1227,12 +1259,6 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 .card h2 { font-size: 0.85rem; color: var(--muted); font-weight: 700; margin: 0 0 6px; }
 .big { margin: 0; font-size: 1.45rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
 .sub { margin: 4px 0 0; font-size: 0.78rem; color: var(--muted); word-break: break-word; }
-.bar { height: 6px; border-radius: 999px; background: var(--bar-bg); overflow: hidden; margin: 8px 0 2px; }
-.bar > span { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--bar); transition: width 0.4s ease; }
-.card.low { border-color: var(--danger); background: var(--danger-bg); }
-.card.low .big { color: var(--danger); }
-.card.low .bar > span { background: var(--danger); }
-.warn { margin: 8px 0 0; font-size: 0.8rem; font-weight: 700; color: var(--danger); }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .players { display: grid; gap: 10px; margin-bottom: 18px; }
 .empty { color: var(--muted); font-size: 0.9rem; margin: 4px 0; }
@@ -1244,9 +1270,12 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 .player ol li { word-break: break-word; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .control-section { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; }
-.confirm-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 12px; background: var(--danger-bg); }
-.confirm-box p { margin: 0; font-weight: 700; font-size: 0.92rem; }
-.hint { margin: 10px 0 0; font-size: 0.78rem; color: var(--muted); }
+.locked-card { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.locked-card h2 { margin: 0; color: var(--text); font-size: 0.95rem; }
+.locked-card .locked-text { margin: 0; font-weight: 700; font-size: 0.95rem; }
+.locked-card .sub { margin: 0; }
+.locked-card .row { margin-top: 2px; }
+.grid > .locked-card { grid-column: 1 / -1; }
 .toast {
   position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 20;
   max-width: min(92vw, 480px); padding: 10px 14px; border-radius: 12px; font-size: 0.88rem; font-weight: 700;
@@ -1254,6 +1283,7 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 }
 .toast.error { background: var(--danger); color: #ffffff; }
 .toast.ok { background: var(--ok); color: #ffffff; }
+__ADMIN_STYLE__
 @media (max-width: 480px) {
   .big { font-size: 1.25rem; }
   .topbar { padding: 8px 10px; }
@@ -1273,32 +1303,12 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
   <div class="top-actions">
     <span class="sync" id="sync-status" aria-live="polite">5초 자동 갱신 · 불러오는 중…</span>
     <button type="button" class="btn ghost" id="refresh-btn">🔄 새로고침</button>
-    <form method="post" action="/logout" class="logout-form">
-      <button type="submit" class="btn ghost">로그아웃</button>
-    </form>
+    __TOPBAR_AUTH__
   </div>
 </header>
 <main>
   <section class="grid" aria-label="봇 상태">
-    <article class="card" id="battery-card">
-      <h2>🔋 배터리</h2>
-      <p class="big" id="battery-main">—</p>
-      <div class="bar" aria-hidden="true"><span id="battery-bar"></span></div>
-      <p class="sub" id="battery-sub">—</p>
-      <p class="warn" id="battery-warn" hidden>⚠️ 배터리가 부족해요! 충전기를 꽂아 주세요.</p>
-    </article>
-    <article class="card">
-      <h2>🧠 RAM</h2>
-      <p class="big" id="ram-main">—</p>
-      <div class="bar" aria-hidden="true"><span id="ram-bar"></span></div>
-      <p class="sub" id="ram-sub">—</p>
-    </article>
-    <article class="card">
-      <h2>💾 저장공간</h2>
-      <p class="big" id="disk-main">—</p>
-      <div class="bar" aria-hidden="true"><span id="disk-bar"></span></div>
-      <p class="sub" id="disk-sub">—</p>
-    </article>
+    __ADMIN_STATUS_CARDS__
     <article class="card">
       <h2>📡 디스코드 핑</h2>
       <p class="big" id="ping-main">—</p>
@@ -1307,13 +1317,14 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
     <article class="card">
       <h2>⏱️ 업타임</h2>
       <p class="big" id="uptime-main">—</p>
-      <p class="sub">이전 꺼짐: <span id="shutdown-text">—</span></p>
+      __UPTIME_SUB__
     </article>
     <article class="card">
       <h2>🔊 음성 / 서버</h2>
       <p class="big" id="voice-main">—</p>
       <p class="sub" id="voice-sub">—</p>
     </article>
+    __LOCKED_STATUS_CARD__
   </section>
 
   <section aria-labelledby="players-title">
@@ -1324,28 +1335,13 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
     <div id="players" class="players"></div>
   </section>
 
-  <section class="control-section" aria-labelledby="control-title">
-    <h2 id="control-title">⚙️ 봇 제어</h2>
-    <div class="row" id="main-controls">
-      <button type="button" class="btn" id="restart-btn">🔄 봇 재시작</button>
-      <button type="button" class="btn" id="update-btn">⬇️ 업데이트</button>
-    </div>
-    <div class="confirm-box" id="confirm-box" hidden>
-      <p id="confirm-text"></p>
-      <div class="row">
-        <button type="button" class="btn danger" id="confirm-yes">확인</button>
-        <button type="button" class="btn ghost" id="confirm-no">취소</button>
-      </div>
-    </div>
-    <p class="hint">업데이트는 깃허브에서 새 코드를 받아 적용한 뒤 봇을 재시작해요. 재시작·업데이트는 확인을 한 번 더 눌러야 실행돼요.</p>
-  </section>
+  __CONTROL_SECTION__
 </main>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <script>
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
-  var pendingConfirm = null;
   var toastTimer = null;
 
   function fmtText(value) {
@@ -1392,53 +1388,15 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
       setText("version-badge", data.version);
       document.title = data.version + " 대시보드";
     }
-    var bat = data.battery || {};
-    var batteryCard = $("battery-card");
-    if (bat.available) {
-      batteryCard.classList.toggle("low", !!bat.low);
-      setText("battery-main", (bat.capacity === null || bat.capacity === undefined) ? "—" : bat.capacity + "%");
-      setBar("battery-bar", bat.capacity);
-      var parts = [];
-      if (bat.status_label) { parts.push(bat.status_label); }
-      if (bat.temp_c !== null && bat.temp_c !== undefined && isFinite(Number(bat.temp_c))) {
-        parts.push(Number(bat.temp_c).toFixed(1) + "°C");
-      }
-      setText("battery-sub", parts.length ? parts.join(" · ") : (bat.text || "—"));
-      $("battery-warn").hidden = !bat.low;
-    } else {
-      batteryCard.classList.remove("low");
-      setText("battery-main", "—");
-      setBar("battery-bar", null);
-      setText("battery-sub", "배터리 정보를 읽지 못했어요");
-      $("battery-warn").hidden = true;
+    if (data.authenticated === false && typeof applyAdminParts === "function") {
+      // 관리자 화면을 열어 둔 사이 세션이 끝났으면 공개 화면으로 다시 그린다
+      window.location.reload();
+      return;
     }
-
-    var ram = data.ram || {};
-    if (ram.available) {
-      setText("ram-main", (ram.percent === null || ram.percent === undefined) ? "—" : ram.percent + "%");
-      setBar("ram-bar", ram.percent);
-      setText("ram-sub", ram.text || "—");
-    } else {
-      setText("ram-main", "—");
-      setBar("ram-bar", null);
-      setText("ram-sub", "메모리 정보를 읽지 못했어요");
-    }
-
-    var disk = data.disk || {};
-    if (disk.available) {
-      setText("disk-main", (disk.free_gb === null || disk.free_gb === undefined) ? "—" : "여유 " + disk.free_gb + " GB");
-      setBar("disk-bar", disk.used_percent);
-      setText("disk-sub", "전체 " + fmtText(disk.total_gb) + " GB · " + fmtText(disk.used_percent) + "% 사용");
-    } else {
-      setText("disk-main", "—");
-      setBar("disk-bar", null);
-      setText("disk-sub", "저장공간 정보를 읽지 못했어요");
-    }
-
     setText("ping-main", (data.ping_ms === null || data.ping_ms === undefined) ? "측정 중" : data.ping_ms + " ms");
     setText("ping-sub", data.ping_text && data.ping_ms === null ? data.ping_text : "웹소켓 지연");
     setText("uptime-main", data.uptime_text);
-    setText("shutdown-text", data.last_shutdown_text);
+    if (typeof applyAdminParts === "function") { applyAdminParts(data); }
 
     var playing = Number(data.playing_count || 0);
     setText("voice-main", playing > 0 ? playing + "개 재생 중" : "재생 없음");
@@ -1540,13 +1498,10 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
       } else {
         showToast(body.message || "완료했어요.", "ok");
       }
-      if (payload.action === "restart") {
-        setSync("봇을 재시작하고 있어요. 잠시만 기다려 주세요…", false);
-      } else if (payload.action === "update") {
-        setSync("업데이트를 진행하고 있어요. 잠시만 기다려 주세요…", false);
-      } else {
-        refreshStatus();
+      if (typeof onActionDone === "function" && onActionDone(payload)) {
+        return;
       }
+      refreshStatus();
     } catch (err) {
       showToast("서버에 연결하지 못했어요.", "error");
     } finally {
@@ -1563,7 +1518,6 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
         credentials: "same-origin",
         headers: { "Accept": "application/json" }
       });
-      if (res.status === 401) { window.location.href = "/login"; return; }
       if (!res.ok) { throw new Error("HTTP " + res.status); }
       var data = await res.json();
       applyStatus(data);
@@ -1574,6 +1528,148 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
     } finally {
       refreshing = false;
     }
+  }
+
+  $("refresh-btn").addEventListener("click", function () { refreshStatus(); });
+  if (typeof initAdminParts === "function") { initAdminParts(); }
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) { refreshStatus(); }
+  });
+
+  refreshStatus();
+  setInterval(refreshStatus, 5000);
+__ADMIN_SCRIPT__
+})();
+</script>
+</body>
+</html>
+"""
+
+# ---------------------------------------------------------------------------
+# 공개 / 관리자 화면 조각 (render_dashboard_html 이 토큰 자리에 끼워 넣는다)
+# ---------------------------------------------------------------------------
+PUBLIC_TOPBAR_HTML = """<a class="btn primary" id="login-link" href="/login">관리자 로그인</a>"""
+ADMIN_TOPBAR_HTML = """<span class="admin-badge" id="admin-badge">관리자</span>
+    <form method="post" action="/logout" class="logout-form">
+      <button type="submit" class="btn ghost">로그아웃</button>
+    </form>"""
+
+ADMIN_STATUS_CARDS_HTML = """<article class="card" id="battery-card">
+      <h2>🔋 배터리</h2>
+      <p class="big" id="battery-main">—</p>
+      <div class="bar" aria-hidden="true"><span id="battery-bar"></span></div>
+      <p class="sub" id="battery-sub">—</p>
+      <p class="warn" id="battery-warn" hidden>⚠️ 배터리가 부족해요! 충전기를 꽂아 주세요.</p>
+    </article>
+    <article class="card">
+      <h2>🧠 RAM</h2>
+      <p class="big" id="ram-main">—</p>
+      <div class="bar" aria-hidden="true"><span id="ram-bar"></span></div>
+      <p class="sub" id="ram-sub">—</p>
+    </article>
+    <article class="card">
+      <h2>💾 저장공간</h2>
+      <p class="big" id="disk-main">—</p>
+      <div class="bar" aria-hidden="true"><span id="disk-bar"></span></div>
+      <p class="sub" id="disk-sub">—</p>
+    </article>"""
+
+ADMIN_UPTIME_SUB_HTML = """<p class="sub">이전 꺼짐: <span id="shutdown-text">—</span></p>"""
+
+PUBLIC_UPTIME_SUB_HTML = """<p class="sub">봇이 켜져 있는 시간</p>"""
+
+PUBLIC_LOCKED_STATUS_CARD_HTML = """<article class="card locked-card">
+      <h2>🔒 관리자 전용</h2>
+      <p class="locked-text">🔒 관리자 로그인 후 볼 수 있어요</p>
+      <p class="sub">폰 상태 정보는 관리자만 볼 수 있어요.</p>
+      <a class="btn primary" href="/login">관리자 로그인</a>
+    </article>"""
+
+PUBLIC_LOCKED_CONTROL_SECTION_HTML = """<section class="control-section locked-card" aria-labelledby="locked-control-title">
+    <h2 id="locked-control-title">🔒 관리자 전용</h2>
+    <p class="locked-text">🔒 관리자 로그인 후 볼 수 있어요</p>
+    <p class="sub">봇 제어 기능은 관리자만 사용할 수 있어요.</p>
+    <div class="row">
+      <a class="btn primary" href="/login">관리자 로그인</a>
+    </div>
+  </section>"""
+
+ADMIN_CONTROL_SECTION_HTML = """<section class="control-section" aria-labelledby="control-title">
+    <h2 id="control-title">⚙️ 봇 제어</h2>
+    <div class="row" id="main-controls">
+      <button type="button" class="btn" id="restart-btn">🔄 봇 재시작</button>
+      <button type="button" class="btn" id="update-btn">⬇️ 업데이트</button>
+    </div>
+    <div class="confirm-box" id="confirm-box" hidden>
+      <p id="confirm-text"></p>
+      <div class="row">
+        <button type="button" class="btn danger" id="confirm-yes">확인</button>
+        <button type="button" class="btn ghost" id="confirm-no">취소</button>
+      </div>
+    </div>
+    <p class="hint">업데이트는 깃허브에서 새 코드를 받아 적용한 뒤 봇을 재시작해요. 재시작·업데이트는 확인을 한 번 더 눌러야 실행돼요.</p>
+  </section>"""
+
+ADMIN_STYLE_CSS = """.bar { height: 6px; border-radius: 999px; background: var(--bar-bg); overflow: hidden; margin: 8px 0 2px; }
+.bar > span { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--bar); transition: width 0.4s ease; }
+.card.low { border-color: var(--danger); background: var(--danger-bg); }
+.card.low .big { color: var(--danger); }
+.card.low .bar > span { background: var(--danger); }
+.warn { margin: 8px 0 0; font-size: 0.8rem; font-weight: 700; color: var(--danger); }
+.confirm-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 12px; background: var(--danger-bg); }
+.confirm-box p { margin: 0; font-weight: 700; font-size: 0.92rem; }
+.hint { margin: 10px 0 0; font-size: 0.78rem; color: var(--muted); }"""
+
+ADMIN_SCRIPT_JS = """
+  var pendingConfirm = null;
+
+  function applyAdminParts(data) {
+    var bat = data.battery || {};
+    var batteryCard = $("battery-card");
+    if (batteryCard) {
+      if (bat.available) {
+        batteryCard.classList.toggle("low", !!bat.low);
+        setText("battery-main", (bat.capacity === null || bat.capacity === undefined) ? "—" : bat.capacity + "%");
+        setBar("battery-bar", bat.capacity);
+        var parts = [];
+        if (bat.status_label) { parts.push(bat.status_label); }
+        if (bat.temp_c !== null && bat.temp_c !== undefined && isFinite(Number(bat.temp_c))) {
+          parts.push(Number(bat.temp_c).toFixed(1) + "°C");
+        }
+        setText("battery-sub", parts.length ? parts.join(" · ") : (bat.text || "—"));
+        $("battery-warn").hidden = !bat.low;
+      } else {
+        batteryCard.classList.remove("low");
+        setText("battery-main", "—");
+        setBar("battery-bar", null);
+        setText("battery-sub", "배터리 정보를 읽지 못했어요");
+        $("battery-warn").hidden = true;
+      }
+    }
+
+    var ram = data.ram || {};
+    if (ram.available) {
+      setText("ram-main", (ram.percent === null || ram.percent === undefined) ? "—" : ram.percent + "%");
+      setBar("ram-bar", ram.percent);
+      setText("ram-sub", ram.text || "—");
+    } else {
+      setText("ram-main", "—");
+      setBar("ram-bar", null);
+      setText("ram-sub", "메모리 정보를 읽지 못했어요");
+    }
+
+    var disk = data.disk || {};
+    if (disk.available) {
+      setText("disk-main", (disk.free_gb === null || disk.free_gb === undefined) ? "—" : "여유 " + disk.free_gb + " GB");
+      setBar("disk-bar", disk.used_percent);
+      setText("disk-sub", "전체 " + fmtText(disk.total_gb) + " GB · " + fmtText(disk.used_percent) + "% 사용");
+    } else {
+      setText("disk-main", "—");
+      setBar("disk-bar", null);
+      setText("disk-sub", "저장공간 정보를 읽지 못했어요");
+    }
+
+    setText("shutdown-text", data.last_shutdown_text);
   }
 
   var CONFIRM_TEXT = {
@@ -1592,24 +1688,59 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
     $("confirm-box").hidden = true;
     $("main-controls").hidden = false;
   }
-
-  $("refresh-btn").addEventListener("click", function () { refreshStatus(); });
-  $("restart-btn").addEventListener("click", function () { openConfirm("restart"); });
-  $("update-btn").addEventListener("click", function () { openConfirm("update"); });
-  $("confirm-no").addEventListener("click", closeConfirm);
-  $("confirm-yes").addEventListener("click", function () {
-    var action = pendingConfirm;
-    closeConfirm();
-    if (action) { sendAction({ action: action }); }
-  });
-  document.addEventListener("visibilitychange", function () {
-    if (!document.hidden) { refreshStatus(); }
-  });
-
-  refreshStatus();
-  setInterval(refreshStatus, 5000);
-})();
-</script>
-</body>
-</html>
+  function onActionDone(payload) {
+    if (payload.action === "restart") {
+      setSync("봇을 재시작하고 있어요. 잠시만 기다려 주세요…", false);
+      return true;
+    }
+    if (payload.action === "update") {
+      setSync("업데이트를 진행하고 있어요. 잠시만 기다려 주세요…", false);
+      return true;
+    }
+    return false;
+  }
+  function initAdminParts() {
+    $("restart-btn").addEventListener("click", function () { openConfirm("restart"); });
+    $("update-btn").addEventListener("click", function () { openConfirm("update"); });
+    $("confirm-no").addEventListener("click", closeConfirm);
+    $("confirm-yes").addEventListener("click", function () {
+      var action = pendingConfirm;
+      closeConfirm();
+      if (action) { sendAction({ action: action }); }
+    });
+  }
 """
+
+
+def render_dashboard_html(version_text: str, *, authenticated: bool) -> str:
+    """대시보드 HTML 을 만든다 (`version_text` 는 이미 html.escape 된 값).
+
+    관리자로 로그인했으면 폰 상태 카드(배터리·RAM·저장공간)와 봇 제어 카드
+    (재시작·업데이트)가 들어간 전체 화면을, 아니면 공개 화면(핑·업타임·음성/서버·
+    재생곡·대기열 + 스킵/일시정지/나가기)과 잠금 안내만 넣는다. 공개 화면 HTML
+    에는 관리자 전용 카드·스크립트 조각이 아예 들어가지 않는다.
+    """
+    if authenticated:
+        replacements = {
+            "__TOPBAR_AUTH__": ADMIN_TOPBAR_HTML,
+            "__ADMIN_STYLE__": ADMIN_STYLE_CSS,
+            "__ADMIN_STATUS_CARDS__": ADMIN_STATUS_CARDS_HTML,
+            "__UPTIME_SUB__": ADMIN_UPTIME_SUB_HTML,
+            "__LOCKED_STATUS_CARD__": "",
+            "__CONTROL_SECTION__": ADMIN_CONTROL_SECTION_HTML,
+            "__ADMIN_SCRIPT__": ADMIN_SCRIPT_JS,
+        }
+    else:
+        replacements = {
+            "__TOPBAR_AUTH__": PUBLIC_TOPBAR_HTML,
+            "__ADMIN_STYLE__": "",
+            "__ADMIN_STATUS_CARDS__": "",
+            "__UPTIME_SUB__": PUBLIC_UPTIME_SUB_HTML,
+            "__LOCKED_STATUS_CARD__": PUBLIC_LOCKED_STATUS_CARD_HTML,
+            "__CONTROL_SECTION__": PUBLIC_LOCKED_CONTROL_SECTION_HTML,
+            "__ADMIN_SCRIPT__": "",
+        }
+    page = DASHBOARD_PAGE_HTML.replace("__VERSION_TEXT__", version_text)
+    for token, value in replacements.items():
+        page = page.replace(token, value)
+    return page

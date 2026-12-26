@@ -308,43 +308,136 @@ def test_session_token_roundtrip_expiry_and_tampering():
 # ---------------------------------------------------------------------------
 # 인증 · 페이지
 # ---------------------------------------------------------------------------
-def test_unauthenticated_requests_are_rejected(tmp_path, monkeypatch):
+def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
     monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
-    bot = DummyBot(tmp_path)
+    monkeypatch.setenv("UPDATE_ALLOWED_IDS", "777,888")
+    monkeypatch.setattr(bot_module, "TOKEN", SECRET_TOKEN_SENTINEL)
+    monkeypatch.setattr(bot_module, "BOT_OWNER_ID", 0)
+    bot, guild, _vc, _state = make_playing_bot(tmp_path)
+    Path(bot.update_allowed_users_path).write_text(
+        json.dumps({"allowed_user_ids": [555444333222111000]}), encoding="utf-8"
+    )
+    bot.last_offline_at = 1_800_000_000.0
+    bot.last_downtime_seconds = 192.0
+    hardware_reads = []
+
+    def forbidden_reader(name):
+        def _reader(*args, **kwargs):
+            hardware_reads.append(name)
+            raise AssertionError(f"비인증 상태 응답이 {name} 을 읽으면 안 된다")
+
+        return _reader
+
+    monkeypatch.setattr(bot_module, "read_meminfo", forbidden_reader("meminfo"))
+    monkeypatch.setattr(bot_module, "read_disk_usage", forbidden_reader("disk"))
+    monkeypatch.setattr(bot_module, "read_battery_status", forbidden_reader("battery"))
     server = make_server(bot, tmp_path)
 
     async def scenario(client):
+        # GET / → 로그인으로 튕기지 않고 공개 대시보드를 바로 보여 준다
         resp = await client.get("/", allow_redirects=False)
-        assert resp.status == 302
-        assert resp.headers["Location"] == "/login"
+        assert resp.status == 200
+        assert resp.content_type == "text/html"
         assert "no-store" in resp.headers["Cache-Control"]
+        page = await resp.text()
+        assert "Bot UI 11.1" in page
+        assert "관리자 로그인" in page
+        assert 'href="/login"' in page
+        assert "🔒 관리자 로그인 후 볼 수 있어요" in page
+        for label in (
+            "5초",
+            "재생 중",
+            "일시정지",
+            "스킵",
+            "나가기",
+            "viewport",
+            "prefers-color-scheme",
+        ):
+            assert label in page, label
+        # 공개 화면에는 관리자 전용 카드·제어와 비밀값이 없다
+        for hidden in (
+            "배터리",
+            "RAM",
+            "저장공간",
+            "battery",
+            "ram-main",
+            "disk-main",
+            "shutdown-text",
+            "로그아웃",
+            "confirm-box",
+            "restart-btn",
+            "update-btn",
+            "봇 재시작",
+            "업데이트",
+            SECRET_PASSWORD,
+            SECRET_TOKEN_SENTINEL,
+        ):
+            assert hidden not in page, hidden
+        assert "window.confirm" not in page
+        assert "<script src" not in page
+        assert "http://" not in page and "https://" not in page
 
+        # GET /api/status → 200, 공개 필드만 내려 준다
         status_resp = await client.get("/api/status")
-        assert status_resp.status == 401
-        body = await status_resp.json()
-        assert body["ok"] is False
-        assert "version" not in body
+        assert status_resp.status == 200
+        assert status_resp.content_type == "application/json"
+        raw_text = await status_resp.text()
+        payload = json.loads(raw_text)
+        assert payload["ok"] is True
+        assert payload["authenticated"] is False
+        assert payload["version"] == "Bot UI 11.1"
+        assert payload["ping_ms"] == 42
+        assert payload["ping_text"] == "42 ms"
+        assert payload["uptime_text"] == "1시간 2분"
+        assert payload["guild_count"] == 1
+        assert payload["connected_voice_count"] == 1
+        assert payload["playing_count"] == 1
+        assert len(payload["players"]) == 1
+        player = payload["players"][0]
+        assert player["guild_id"] == str(guild.id)
+        assert player["now_playing"] == "아이유 - 좋은날"
+        assert player["queue_count"] == 7
+        assert player["queue_preview"] == [f"대기곡 {i}" for i in range(1, 6)]
 
-        action_resp = await client.post("/api/action", json={"action": "restart"})
-        assert action_resp.status == 401
-        assert (await action_resp.json())["ok"] is False
+        # 민감·관리자 필드는 아예 없다
+        for key in (
+            "battery",
+            "ram",
+            "disk",
+            "last_shutdown_text",
+            "allowed_users",
+        ):
+            assert key not in payload, key
+        for secret_text in (
+            "battery",
+            "allowed_users",
+            "last_shutdown",
+            "DISCORD_TOKEN",
+            SECRET_PASSWORD,
+            SECRET_TOKEN_SENTINEL,
+        ):
+            assert secret_text not in raw_text, secret_text
+        # 비인증 응답은 하드웨어(배터리·RAM·저장공간)를 읽지도 않는다
+        assert hardware_reads == []
 
+        # 로그인 페이지는 남아 있고, 틀린 비밀번호는 401
         login_page = await client.get("/login")
         assert login_page.status == 200
         text = await login_page.text()
         assert "Bot UI 대시보드" in text
         assert 'name="password"' in text
         assert 'action="/login"' in text
+        assert 'href="/"' in text  # 공개 대시보드로 돌아가기
         assert SECRET_PASSWORD not in text
 
-        # 틀린 비밀번호 → 401, 아직 인증 안 됨
         wrong = await do_login(client, "wrong-password")
         assert wrong.status == 401
         wrong_text = await wrong.text()
         assert "비밀번호가 맞지 않아요" in wrong_text
         assert SECRET_PASSWORD not in wrong_text
         still = await client.get("/api/status")
-        assert still.status == 401
+        assert still.status == 200
+        assert (await still.json())["authenticated"] is False
 
     run_with_client(server, scenario)
 
@@ -396,7 +489,8 @@ def test_login_success_issues_cookie_and_status_hides_secrets(tmp_path, monkeypa
         payload = json.loads(raw_text)
 
         assert payload["ok"] is True
-        assert payload["version"] == "Bot UI 11.0"
+        assert payload["authenticated"] is True
+        assert payload["version"] == "Bot UI 11.1"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_text"] == "1시간 2분"
@@ -451,11 +545,11 @@ def test_login_success_issues_cookie_and_status_hides_secrets(tmp_path, monkeypa
         assert "DISCORD_TOKEN" not in raw_text
         assert "cookie" not in payload
 
-        # 대시보드 HTML
+        # 대시보드 HTML (관리자 로그인 상태 → 전체 화면)
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI 11.0" in page
+        assert "Bot UI 11.1" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -472,6 +566,8 @@ def test_login_success_issues_cookie_and_status_hides_secrets(tmp_path, monkeypa
             "봇 재시작",
             "업데이트",
             "로그아웃",
+            "관리자",
+            "admin-badge",
             "5초",
             "confirm-box",
             "confirm-yes",
@@ -480,6 +576,9 @@ def test_login_success_issues_cookie_and_status_hides_secrets(tmp_path, monkeypa
             "viewport",
         ):
             assert label in page, label
+        # 관리자 화면에는 잠금 안내·관리자 로그인 버튼이 없다
+        assert "관리자 로그인" not in page
+        assert "🔒 관리자 로그인 후 볼 수 있어요" not in page
         # confirm() 팝업을 쓰지 않고, 외부 CDN·외부 스크립트가 없다
         assert "window.confirm" not in page
         assert "confirm(" not in page
@@ -519,10 +618,18 @@ def test_logout_clears_session_cookie(tmp_path, monkeypatch):
         assert logout.headers["Location"] == "/login"
         assert "Max-Age=0" in logout.headers.get("Set-Cookie", "")
 
-        assert (await client.get("/api/status")).status == 401
+        # 로그아웃 뒤에는 공개 응답만 내려오고, 첫 화면도 공개 대시보드로 돌아간다
+        status_resp = await client.get("/api/status")
+        assert status_resp.status == 200
+        payload = await status_resp.json()
+        assert payload["authenticated"] is False
+        for key in ("battery", "ram", "disk", "last_shutdown_text", "allowed_users"):
+            assert key not in payload
         home = await client.get("/", allow_redirects=False)
-        assert home.status == 302
-        assert home.headers["Location"] == "/login"
+        assert home.status == 200
+        page = await home.text()
+        assert "관리자 로그인" in page
+        assert "로그아웃" not in page
 
     run_with_client(server, scenario)
 
@@ -573,6 +680,7 @@ def test_status_payload_fallbacks_when_hardware_unavailable(tmp_path, monkeypatc
     bot.last_downtime_seconds = 192.0
 
     payload = web_dashboard.build_status_payload(bot)
+    assert payload["authenticated"] is True
     assert payload["ping_ms"] is None
     assert payload["ping_text"] == "측정 중"
     assert payload["ram"]["available"] is False
@@ -602,9 +710,143 @@ def test_status_payload_paused_player_counts_as_playing(tmp_path):
     assert player["queue_preview"] == ["대기곡 1", "대기곡 2"]
 
 
+def test_public_status_payload_omits_admin_fields_and_skips_hardware(
+    tmp_path, monkeypatch
+):
+    reads = []
+
+    def boom(name):
+        def _reader(*args, **kwargs):
+            reads.append(name)
+            raise AssertionError(name)
+
+        return _reader
+
+    monkeypatch.setattr(bot_module, "read_meminfo", boom("meminfo"))
+    monkeypatch.setattr(bot_module, "read_disk_usage", boom("disk"))
+    monkeypatch.setattr(bot_module, "read_battery_status", boom("battery"))
+    bot, _guild, _vc, _state = make_playing_bot(tmp_path)
+
+    payload = web_dashboard.build_status_payload(bot, authenticated=False)
+    assert payload["authenticated"] is False
+    assert payload["version"] == "Bot UI 11.1"
+    assert payload["playing_count"] == 1
+    for key in web_dashboard.ADMIN_STATUS_FIELDS:
+        assert key not in payload
+    for key in ("battery", "ram", "disk", "last_shutdown_text", "allowed_users"):
+        assert key not in payload
+    assert reads == []
+
+
 # ---------------------------------------------------------------------------
 # 제어 API
 # ---------------------------------------------------------------------------
+def test_public_guild_actions_allowed_without_login(tmp_path):
+    bot, guild, vc, state = make_playing_bot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 로그인 없이 일시정지 → 재개 → 스킵 → 나가기
+        paused = await client.post(
+            "/api/action",
+            json={"action": "toggle_pause", "guild_id": str(guild.id)},
+        )
+        assert paused.status == 200
+        assert (await paused.json())["paused"] is True
+        assert vc.paused is True
+
+        resumed = await client.post(
+            "/api/action",
+            json={"action": "toggle_pause", "guild_id": str(guild.id)},
+        )
+        assert resumed.status == 200
+        assert (await resumed.json())["paused"] is False
+
+        skipped = await client.post(
+            "/api/action", json={"action": "skip", "guild_id": str(guild.id)}
+        )
+        assert skipped.status == 200
+        assert (await skipped.json())["ok"] is True
+        assert state.skip_requested is True
+
+        # 음성 채널에 연결·재생 중이 아니면 공개여도 409
+        no_play = await client.post(
+            "/api/action", json={"action": "skip", "guild_id": str(guild.id)}
+        )
+        assert no_play.status == 409
+
+        # 없는 서버는 404
+        unknown_guild = await client.post(
+            "/api/action", json={"action": "leave", "guild_id": "424242"}
+        )
+        assert unknown_guild.status == 404
+
+        leave = await client.post(
+            "/api/action", json={"action": "leave", "guild_id": str(guild.id)}
+        )
+        assert leave.status == 200
+        assert (await leave.json())["ok"] is True
+        assert vc.connected is False
+        assert guild.voice_client is None
+
+        # 이미 나간 뒤에는 409
+        again = await client.post(
+            "/api/action", json={"action": "toggle_pause", "guild_id": str(guild.id)}
+        )
+        assert again.status == 409
+
+    run_with_client(server, scenario)
+
+
+def test_maintenance_actions_require_admin_login(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
+    monkeypatch.setattr(web_dashboard, "RESTART_DELAY_SECONDS", 0)
+    monkeypatch.setattr(web_dashboard, "UPDATE_DELAY_SECONDS", 0)
+    bot = DummyBot(tmp_path)
+    server = make_server(bot, tmp_path)
+    fetch_calls = []
+
+    async def fake_fetch(*args, **kwargs):
+        fetch_calls.append("fetch")
+        return 0, "", ""
+
+    async def fake_head_equal(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
+    monkeypatch.setattr(bot_module, "is_head_equal_to_fetch_head", fake_head_equal)
+
+    async def scenario(client):
+        # 미인증 restart · update → 401 Unauthorized JSON, 아무 일도 일어나지 않는다
+        for action in ("restart", "update"):
+            resp = await client.post("/api/action", json={"action": action})
+            assert resp.status == 401, action
+            body = await resp.json()
+            assert body["ok"] is False
+            assert "관리자" in body["error"]
+        assert bot.restart_calls == 0
+        assert fetch_calls == []
+        assert server._maintenance_busy is False
+
+        # 관리자 로그인 후에는 둘 다 정상 허용(200)
+        assert (await do_login(client)).status == 303
+        restart = await client.post("/api/action", json={"action": "restart"})
+        assert restart.status == 200
+        assert (await restart.json())["action"] == "restart"
+        await asyncio.sleep(0.05)
+        assert bot.restart_calls == 1
+        assert server._maintenance_busy is False
+
+        update = await client.post("/api/action", json={"action": "update"})
+        assert update.status == 200
+        assert (await update.json())["action"] == "update"
+        await asyncio.sleep(0.05)
+        assert fetch_calls == ["fetch"]
+        assert server._maintenance_busy is False
+
+    run_with_client(server, scenario)
+
+
 def test_action_validates_content_type_json_and_action(tmp_path, monkeypatch):
     monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
     bot, _guild, _vc, _state = make_playing_bot(tmp_path)
@@ -900,8 +1142,13 @@ def test_dashboard_server_start_serves_and_stops(tmp_path):
             async with session.get(base + "/login") as resp:
                 assert resp.status == 200
                 assert "Bot UI" in await resp.text()
+            async with session.get(base + "/") as resp:
+                assert resp.status == 200
+                assert "관리자 로그인" in await resp.text()
             async with session.get(base + "/api/status") as resp:
-                assert resp.status == 401
+                assert resp.status == 200
+                body = await resp.json()
+                assert body["authenticated"] is False
 
         await server.stop()
         assert server.is_running is False
@@ -1079,6 +1326,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_HOST",
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
+        "Bot UI 11.1",
     ):
         assert name in env_example
 
@@ -1091,8 +1339,12 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 11.0",
+        "Bot UI 11.1",
         "web_dashboard.py",
+        "공개 / 관리자 권한 분리",
+        "관리자 로그인",
+        "authenticated: false",
+        "401 Unauthorized",
     ):
         assert phrase in readme
 
