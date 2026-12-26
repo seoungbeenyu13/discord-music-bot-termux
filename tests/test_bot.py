@@ -3491,7 +3491,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 10.0"
+    assert lines[1] == "음악 명령어 · Bot UI 10.1"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3585,7 +3585,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 10.0"
+    assert embed.title == "음악 명령어 · Bot UI 10.1"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3629,21 +3629,21 @@ HELP_FEATURE_FIELDS = {
 
 
 def test_bot_ui_10_0_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "10.0"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.0"
-    assert bot_module.load_bot_ui_version() == "10.0"
-    assert bot_module.format_bot_ui_version() == "Bot UI 10.0"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*"
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "10.1"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.1"
+    assert bot_module.load_bot_ui_version() == "10.1"
+    assert bot_module.format_bot_ui_version() == "Bot UI 10.1"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 10.0"
+    assert embed.title == "음악 명령어 · Bot UI 10.1"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3667,7 +3667,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 10.0"
+    assert embed.title == "기능 명령어 · Bot UI 10.1"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3701,7 +3701,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 10.0"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 10.1"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3712,24 +3712,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 10.0"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 10.1"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 10.0", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 10.0", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 10.0", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 10.0", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 10.0", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 10.0", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 10.0", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 10.0", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 10.0", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 10.0", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 10.0", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 10.1", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 10.1", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 10.1", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 10.1", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 10.1", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 10.1", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 10.1", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 10.1", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 10.1", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 10.1", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 10.1", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -7005,6 +7005,229 @@ def test_read_battery_status_handles_missing_and_partial_files(tmp_path):
     assert bot_module.format_battery_text(battery) is None
 
 
+def test_parse_termux_battery_json_maps_fields_and_validates():
+    raw = json.dumps(
+        {
+            "percentage": 12,
+            "status": "DISCHARGING",
+            "temperature": 34.5,
+            "plugged": "UNPLUGGED",
+        }
+    )
+    assert bot_module.parse_termux_battery_json(raw) == {
+        "capacity": 12,
+        "status": "DISCHARGING",
+        "temp_c": 34.5,
+    }
+    # bytes 입력도 받는다
+    assert bot_module.parse_termux_battery_json(raw.encode("utf-8"))["capacity"] == 12
+    # 온도·잔량 범위 밖, 빈 상태, bool 등은 버린다
+    assert bot_module.parse_termux_battery_json(
+        json.dumps({"percentage": 101, "temperature": 999, "status": "  "})
+    ) == {}
+    assert bot_module.parse_termux_battery_json(
+        json.dumps({"percentage": -1, "temperature": -51})
+    ) == {}
+    assert bot_module.parse_termux_battery_json(
+        json.dumps({"percentage": True, "temperature": False})
+    ) == {}
+    assert bot_module.parse_termux_battery_json(
+        json.dumps({"percentage": 10.5})
+    ) == {}
+    # 0·100 경계와 온도 경계는 받는다
+    assert bot_module.parse_termux_battery_json(
+        json.dumps({"percentage": 100, "temperature": 150})
+    ) == {"capacity": 100, "temp_c": 150.0}
+    assert bot_module.parse_termux_battery_json(
+        json.dumps({"percentage": 0, "temperature": -50})
+    ) == {"capacity": 0, "temp_c": -50.0}
+    # 깨진 JSON·빈 문자열·JSON 배열은 빈 dict
+    assert bot_module.parse_termux_battery_json("{broken") == {}
+    assert bot_module.parse_termux_battery_json("[1, 2]") == {}
+    assert bot_module.parse_termux_battery_json("") == {}
+    assert bot_module.parse_termux_battery_json(None) == {}
+
+
+def test_read_battery_status_falls_back_to_termux_cli(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return types.SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "percentage": 14,
+                    "status": "DISCHARGING",
+                    "temperature": 31.2,
+                    "plugged": "UNPLUGGED",
+                }
+            ),
+        )
+
+    monkeypatch.setattr(
+        bot_module.shutil, "which", lambda name: "/bin/termux-battery-status" if name == "termux-battery-status" else None
+    )
+    monkeypatch.setattr(bot_module.subprocess, "run", fake_run)
+
+    battery = bot_module.read_battery_status(str(tmp_path / "missing"))
+
+    assert battery == {"capacity": 14, "status": "DISCHARGING", "temp_c": 31.2}
+    assert bot_module.format_battery_text(battery) == "14% (사용 중) · 31.2°C"
+    assert len(calls) == 1
+    command, kwargs = calls[0]
+    assert command == ["/bin/termux-battery-status"]
+    assert 0 < kwargs["timeout"] <= 5
+    assert kwargs["capture_output"] is True
+
+
+def test_read_battery_status_skips_termux_cli_when_sysfs_capacity_present(tmp_path, monkeypatch):
+    battery_dir = tmp_path / "battery"
+    battery_dir.mkdir()
+    (battery_dir / "capacity").write_text("78\n", encoding="utf-8")
+
+    called = []
+    monkeypatch.setattr(
+        bot_module,
+        "read_termux_battery_status",
+        lambda *a, **k: called.append(1) or {"capacity": 1},
+    )
+
+    assert bot_module.read_battery_status(str(battery_dir)) == {"capacity": 78}
+    assert called == []
+
+
+def test_read_battery_status_merges_fallback_only_for_missing_fields(tmp_path, monkeypatch):
+    battery_dir = tmp_path / "battery"
+    battery_dir.mkdir()
+    (battery_dir / "status").write_text("Discharging", encoding="utf-8")
+    (battery_dir / "temp").write_text("300\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        bot_module,
+        "read_termux_battery_status",
+        lambda *a, **k: {"capacity": 11, "status": "CHARGING", "temp_c": 99.0},
+    )
+
+    battery = bot_module.read_battery_status(str(battery_dir))
+
+    # capacity 가 없어서 폴백을 불렀지만, sysfs 에서 읽은 status·temp_c 는 그대로 둔다
+    assert battery == {"capacity": 11, "status": "Discharging", "temp_c": 30.0}
+
+
+def test_read_termux_battery_status_handles_missing_binary_timeout_and_failure(monkeypatch):
+    monkeypatch.setattr(bot_module.shutil, "which", lambda name: None)
+    assert bot_module.read_termux_battery_status() == {}
+
+    monkeypatch.setattr(bot_module.shutil, "which", lambda name: "/bin/termux-battery-status")
+
+    def raise_timeout(command, **kwargs):
+        raise bot_module.subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(bot_module.subprocess, "run", raise_timeout)
+    assert bot_module.read_termux_battery_status(timeout=0.1) == {}
+
+    monkeypatch.setattr(
+        bot_module.subprocess,
+        "run",
+        lambda command, **kwargs: types.SimpleNamespace(returncode=1, stdout=""),
+    )
+    assert bot_module.read_termux_battery_status() == {}
+
+    def raise_oserror(command, **kwargs):
+        raise OSError("no exec")
+
+    monkeypatch.setattr(bot_module.subprocess, "run", raise_oserror)
+    assert bot_module.read_termux_battery_status() == {}
+
+
+def test_is_battery_charging_variants():
+    assert bot_module.is_battery_charging({"status": "Charging"}) is True
+    assert bot_module.is_battery_charging({"status": "CHARGING"}) is True
+    assert bot_module.is_battery_charging({"status": "FULL"}) is True
+    assert bot_module.is_battery_charging({"status": "DISCHARGING"}) is False
+    assert bot_module.is_battery_charging({"status": "NOT_CHARGING"}) is False
+    assert bot_module.is_battery_charging({"status": "UNKNOWN"}) is False
+    assert bot_module.is_battery_charging({"plugged": "PLUGGED_AC"}) is True
+    assert bot_module.is_battery_charging({"plugged": "PLUGGED_USB"}) is True
+    assert bot_module.is_battery_charging({"plugged": "PLUGGED_WIRELESS"}) is True
+    assert bot_module.is_battery_charging({"plugged": "UNPLUGGED"}) is False
+    assert bot_module.is_battery_charging({}) is False
+    assert bot_module.is_battery_charging(None) is False
+
+
+def test_should_send_low_battery_alert_threshold_and_hysteresis():
+    assert bot_module.LOW_BATTERY_THRESHOLD_PERCENT == 15
+    assert bot_module.LOW_BATTERY_RESET_PERCENT == 20
+    low = {"capacity": 14, "status": "DISCHARGING"}
+    assert bot_module.should_send_low_battery_alert(low) is True
+    assert bot_module.should_send_low_battery_alert(low, already_alerted=True) is False
+    assert bot_module.should_send_low_battery_alert({"capacity": 0, "status": "DISCHARGING"}) is True
+    # 15% 는 '15% 아래'가 아니라서 보내지 않는다
+    assert bot_module.should_send_low_battery_alert({"capacity": 15, "status": "DISCHARGING"}) is False
+    # 충전 중이거나 완충이면 보내지 않는다
+    assert bot_module.should_send_low_battery_alert({"capacity": 10, "status": "CHARGING"}) is False
+    assert bot_module.should_send_low_battery_alert({"capacity": 10, "status": "FULL"}) is False
+    assert bot_module.should_send_low_battery_alert({"capacity": 10, "plugged": "PLUGGED_AC"}) is False
+    # 잔량을 못 읽으면 보내지 않는다
+    assert bot_module.should_send_low_battery_alert({}) is False
+    assert bot_module.should_send_low_battery_alert(None) is False
+
+
+def test_should_reset_low_battery_alert():
+    assert bot_module.should_reset_low_battery_alert({"capacity": 20, "status": "DISCHARGING"}) is True
+    assert bot_module.should_reset_low_battery_alert({"capacity": 19, "status": "DISCHARGING"}) is False
+    assert bot_module.should_reset_low_battery_alert({"capacity": 30, "status": "CHARGING"}) is True
+    assert bot_module.should_reset_low_battery_alert({"capacity": 10, "status": "CHARGING"}) is True
+    assert bot_module.should_reset_low_battery_alert({"capacity": 10, "plugged": "PLUGGED_USB"}) is True
+    assert bot_module.should_reset_low_battery_alert({}) is False
+    assert bot_module.should_reset_low_battery_alert(None) is False
+
+
+def test_build_low_battery_embed_contains_capacity_temp_and_guide():
+    embed = bot_module.build_low_battery_embed(
+        {"capacity": 12, "status": "DISCHARGING", "temp_c": 34.5}
+    )
+    assert "배터리가 부족해요" in embed.title
+    assert "12%" in embed.description
+    assert embed.color.value == bot_module.LOW_BATTERY_ALERT_COLOR
+    fields = _embed_fields(embed)
+    assert fields["현재 잔량"] == "12%"
+    assert fields["온도"] == "34.5°C"
+    assert fields["상태"] == "사용 중"
+    assert "15%" in fields["안내"] and "20%" in fields["안내"]
+
+    # 온도·상태가 없어도 동작한다
+    minimal = bot_module.build_low_battery_embed({"capacity": 9})
+    minimal_fields = _embed_fields(minimal)
+    assert minimal_fields["현재 잔량"] == "9%"
+    assert "온도" not in minimal_fields
+    assert "상태" not in minimal_fields
+
+
+def test_status_record_preserves_low_battery_alerted_across_writes(tmp_path):
+    status_path = str(tmp_path / ".bot_status.json")
+    assert bot_module.save_low_battery_alerted(True, status_path)
+    record = bot_module.read_status_record(status_path)
+    assert record == {"low_battery_alerted": True}
+    assert bot_module.extract_low_battery_alerted(record) is True
+
+    # 생존 하트비트가 덮어써도 알림 상태는 유지된다
+    assert bot_module.write_status_record(
+        status_path, last_alive_at=1500.0, startup_channel_id=4242
+    )
+    record = bot_module.read_status_record(status_path)
+    assert record["low_battery_alerted"] is True
+    assert record["last_alive_at"] == 1500.0
+    assert record["startup_channel_id"] == 4242
+
+    assert bot_module.save_low_battery_alerted(False, status_path)
+    assert "low_battery_alerted" not in bot_module.read_status_record(status_path)
+    assert bot_module.extract_low_battery_alerted({"low_battery_alerted": "true"}) is False
+    assert bot_module.extract_low_battery_alerted({}) is False
+    assert bot_module.extract_low_battery_alerted(None) is False
+
+
 def test_format_disk_text_and_missing_usage():
     usage = types.SimpleNamespace(
         total=110 * bot_module.GIB, free=int(42.3 * bot_module.GIB)
@@ -7199,6 +7422,274 @@ def test_start_status_heartbeat_tracks_task_and_close_cancels_it(tmp_path, monke
     assert task.cancelled()
     record = bot_module.read_status_record(bot.status_file_path)
     assert "stopped_at" in record
+
+
+class _AlertChannel:
+    def __init__(self, channel_id, *, allowed=True, error=None):
+        self.id = channel_id
+        self.allowed = allowed
+        self.error = error
+        self.sent = []
+
+    def permissions_for(self, member):
+        return types.SimpleNamespace(send_messages=self.allowed)
+
+    async def send(self, content=None, **kwargs):
+        if self.error is not None:
+            raise self.error
+        self.sent.append({"content": content, **kwargs})
+        return FakeMessage(message_id=7000 + len(self.sent))
+
+
+class _AlertGuild:
+    def __init__(self, guild_id, *, system_channel=None, text_channels=(), me=object()):
+        self.id = guild_id
+        self.me = me
+        self.system_channel = system_channel
+        self.text_channels = list(text_channels)
+
+
+def _alert_bot_with_guilds(tmp_path, *guilds):
+    bot = _status_bot_with_tmp_file(tmp_path)
+    bot._connection._guilds = {guild.id: guild for guild in guilds}
+    return bot
+
+
+def test_choose_guild_alert_channel_prefers_sendable_system_channel():
+    sys_ok = _AlertChannel(1)
+    fallback = _AlertChannel(2)
+    guild = _AlertGuild(10, system_channel=sys_ok, text_channels=[fallback])
+    assert bot_module.choose_guild_alert_channel(guild) is sys_ok
+
+    sys_denied = _AlertChannel(1, allowed=False)
+    denied = _AlertChannel(3, allowed=False)
+    guild2 = _AlertGuild(11, system_channel=sys_denied, text_channels=[denied, fallback])
+    assert bot_module.choose_guild_alert_channel(guild2) is fallback
+
+    guild3 = _AlertGuild(12, system_channel=sys_denied, text_channels=[denied])
+    assert bot_module.choose_guild_alert_channel(guild3) is None
+
+    guild4 = _AlertGuild(13, system_channel=None, text_channels=[], me=None)
+    assert bot_module.choose_guild_alert_channel(guild4) is None
+    assert bot_module.choose_guild_alert_channel(None) is None
+
+    class BrokenChannel:
+        id = 4
+
+        def permissions_for(self, member):
+            raise RuntimeError("boom")
+
+    guild5 = _AlertGuild(14, system_channel=None, text_channels=[BrokenChannel(), fallback])
+    assert bot_module.choose_guild_alert_channel(guild5) is fallback
+
+
+def test_check_low_battery_alert_sends_once_per_guild_and_uses_hysteresis(
+    tmp_path, monkeypatch
+):
+    sys_ch = _AlertChannel(101)
+    other_fallback = _AlertChannel(201)
+    other_denied = _AlertChannel(200, allowed=False)
+    guild_a = _AlertGuild(1, system_channel=sys_ch, text_channels=[])
+    guild_b = _AlertGuild(
+        2,
+        system_channel=_AlertChannel(199, allowed=False),
+        text_channels=[other_denied, other_fallback],
+    )
+    bot = _alert_bot_with_guilds(tmp_path, guild_a, guild_b)
+    bot.record_startup_status(now=1000.0)
+
+    state = {"battery": {"capacity": 12, "status": "DISCHARGING", "temp_c": 33.0}}
+    monkeypatch.setattr(
+        bot_module, "read_battery_status", lambda *a, **k: dict(state["battery"])
+    )
+
+    assert asyncio.run(bot.check_low_battery_alert()) is True
+    assert len(sys_ch.sent) == 1 and len(other_fallback.sent) == 1
+    assert other_denied.sent == []
+    assert len(bot.collect_low_battery_alert_channels()) == 2
+    sent_embed = sys_ch.sent[0]["embed"]
+    assert _embed_fields(sent_embed)["현재 잔량"] == "12%"
+    assert "배터리가 부족해요" in sent_embed.title
+    assert (
+        bot_module.extract_low_battery_alerted(
+            bot_module.read_status_record(bot.status_file_path)
+        )
+        is True
+    )
+
+    # 같은 방전 구간에서는 다시 안 보낸다
+    assert asyncio.run(bot.check_low_battery_alert()) is False
+    assert len(sys_ch.sent) == 1 and len(other_fallback.sent) == 1
+
+    # 19% 로 조금 올라도 아직 상태 유지(20% 미만)
+    state["battery"] = {"capacity": 19, "status": "DISCHARGING"}
+    assert asyncio.run(bot.check_low_battery_alert()) is False
+    assert (
+        bot_module.extract_low_battery_alerted(
+            bot_module.read_status_record(bot.status_file_path)
+        )
+        is True
+    )
+
+    # 20% 로 회복하면 알림 상태를 풀어 둔다
+    state["battery"] = {"capacity": 20, "status": "DISCHARGING"}
+    assert asyncio.run(bot.check_low_battery_alert()) is False
+    assert (
+        bot_module.extract_low_battery_alerted(
+            bot_module.read_status_record(bot.status_file_path)
+        )
+        is False
+    )
+
+    # 다시 14% 로 떨어지면 다시 한 번 보낸다
+    state["battery"] = {"capacity": 14, "status": "DISCHARGING"}
+    assert asyncio.run(bot.check_low_battery_alert()) is True
+    assert len(sys_ch.sent) == 2 and len(other_fallback.sent) == 2
+
+
+def test_check_low_battery_alert_ignores_charging_unknown_and_no_guilds(
+    tmp_path, monkeypatch
+):
+    channel = _AlertChannel(301)
+    bot = _alert_bot_with_guilds(tmp_path, _AlertGuild(3, system_channel=channel))
+    bot.record_startup_status(now=1000.0)
+    state = {"battery": {"capacity": 10, "status": "CHARGING"}}
+    monkeypatch.setattr(
+        bot_module, "read_battery_status", lambda *a, **k: dict(state["battery"])
+    )
+
+    assert asyncio.run(bot.check_low_battery_alert()) is False
+    assert channel.sent == []
+    state["battery"] = {}
+    assert asyncio.run(bot.check_low_battery_alert()) is False
+    assert channel.sent == []
+
+    # 충전 중이었으면 알림 상태가 초기화되어 있어야 한다
+    assert (
+        bot_module.extract_low_battery_alerted(
+            bot_module.read_status_record(bot.status_file_path)
+        )
+        is False
+    )
+
+    # 길드가 없으면 보내지 않고, 알림 상태도 세우지 않는다
+    empty_dir = tmp_path / "lonely"
+    empty_dir.mkdir()
+    lonely = _alert_bot_with_guilds(empty_dir)
+    lonely.record_startup_status(now=1000.0)
+    state["battery"] = {"capacity": 10, "status": "DISCHARGING"}
+    assert asyncio.run(lonely.check_low_battery_alert()) is False
+    assert (
+        bot_module.extract_low_battery_alerted(
+            bot_module.read_status_record(lonely.status_file_path)
+        )
+        is False
+    )
+    # 서버에 다시 들어가면 그때 한 번 보낸다
+    late_channel = _AlertChannel(302)
+    lonely._connection._guilds = {4: _AlertGuild(4, system_channel=late_channel)}
+    assert asyncio.run(lonely.check_low_battery_alert()) is True
+    assert len(late_channel.sent) == 1
+
+
+def test_check_low_battery_alert_continues_when_one_guild_is_forbidden(
+    tmp_path, monkeypatch
+):
+    forbidden = discord.Forbidden(
+        types.SimpleNamespace(status=403, reason="Forbidden"), "missing perms"
+    )
+    bad = _AlertChannel(401, error=forbidden)
+    good = _AlertChannel(402)
+    bot = _alert_bot_with_guilds(
+        tmp_path,
+        _AlertGuild(4, system_channel=bad),
+        _AlertGuild(5, system_channel=good),
+    )
+    bot.record_startup_status(now=1000.0)
+    monkeypatch.setattr(
+        bot_module,
+        "read_battery_status",
+        lambda *a, **k: {"capacity": 8, "status": "DISCHARGING"},
+    )
+
+    assert asyncio.run(bot.check_low_battery_alert()) is True
+    assert len(good.sent) == 1
+    assert (
+        bot_module.extract_low_battery_alerted(
+            bot_module.read_status_record(bot.status_file_path)
+        )
+        is True
+    )
+    # 모두 실패하면 알림 상태를 세우지 않아 다음 주기에 다시 시도한다
+    only_bad = _alert_bot_with_guilds(tmp_path / "bad", _AlertGuild(6, system_channel=_AlertChannel(403, error=forbidden)))
+    (tmp_path / "bad").mkdir()
+    only_bad.record_startup_status(now=1000.0)
+    assert asyncio.run(only_bad.check_low_battery_alert()) is False
+    assert (
+        bot_module.extract_low_battery_alerted(
+            bot_module.read_status_record(only_bad.status_file_path)
+        )
+        is False
+    )
+
+
+def test_check_low_battery_alert_survives_restart_in_same_discharge(tmp_path, monkeypatch):
+    channel = _AlertChannel(501)
+    bot = _alert_bot_with_guilds(tmp_path, _AlertGuild(7, system_channel=channel))
+    Path(bot.status_file_path).write_text(
+        json.dumps({"last_alive_at": 1000.0, "low_battery_alerted": True}),
+        encoding="utf-8",
+    )
+    bot.record_startup_status(now=1060.0)  # 봇 재시작
+    monkeypatch.setattr(
+        bot_module,
+        "read_battery_status",
+        lambda *a, **k: {"capacity": 9, "status": "DISCHARGING"},
+    )
+
+    assert asyncio.run(bot.check_low_battery_alert()) is False
+    assert channel.sent == []
+    assert (
+        bot_module.extract_low_battery_alerted(
+            bot_module.read_status_record(bot.status_file_path)
+        )
+        is True
+    )
+    assert bot_module.read_status_record(bot.status_file_path)["last_alive_at"] == 1060.0
+
+
+def test_status_heartbeat_loop_checks_low_battery_periodically_and_survives_errors(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_module, "STATUS_HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(bot_module, "LOW_BATTERY_CHECK_INTERVAL_SECONDS", 0.02)
+    bot = _status_bot_with_tmp_file(tmp_path)
+    bot.record_startup_status(now=1000.0)
+    calls = []
+
+    async def fake_check():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return False
+
+    bot.check_low_battery_alert = fake_check
+
+    async def run_briefly():
+        task = asyncio.create_task(bot._status_heartbeat_loop())
+        await asyncio.sleep(0.09)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(run_briefly())
+
+    # 한 번 예외가 나도 루프가 죽지 않고 다음 주기에도 확인한다
+    assert len(calls) >= 2
+    record = bot_module.read_status_record(bot.status_file_path)
+    assert record["last_alive_at"] > 1000.0
 
 
 def _set_status_fake_metrics(monkeypatch, *, battery=None, memory=None, disk=None):
@@ -11365,12 +11856,12 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
     assert 'yt-dlp[default]' in script
 
 
-def test_version_file_exists_with_10_0():
+def test_version_file_exists_with_10_1():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "10.0\n"
-    assert bot_module.load_bot_ui_version() == "10.0"
-    assert bot_module.format_bot_ui_version() == "Bot UI 10.0"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.0"
+    assert version_path.read_text(encoding="utf-8") == "10.1\n"
+    assert bot_module.load_bot_ui_version() == "10.1"
+    assert bot_module.format_bot_ui_version() == "Bot UI 10.1"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.1"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -11378,17 +11869,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  10.0  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "10.0"
+    version_file.write_text("  10.1  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "10.1"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "10.0"
+    assert bot_module.load_bot_ui_version() == "10.1"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "10.0"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "10.1"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "10.0"
+    assert bot_module.load_bot_ui_version(str(missing)) == "10.1"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -11400,13 +11891,13 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(10.0)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*"
+    # version 생략 시 VERSION 파일(10.1)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -11459,7 +11950,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -11498,7 +11989,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -11544,8 +12035,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*"
     assert bot._startup_greeting_sent is True
 
 
@@ -11596,7 +12087,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -11667,7 +12158,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 10.0"
+    assert _embed_fields(embed)["버전"] == "Bot UI 10.1"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -11686,7 +12177,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "10.0" in readme
+    assert "10.1" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -11700,7 +12191,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟏𝟎.𝟎*" in env_example
+    assert "*𝟏𝟎.𝟏*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -12931,14 +13422,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 10.0)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 10.1)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 10.0)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 10.1)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -12984,7 +13475,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 10.0)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 10.1)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -13030,7 +13521,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 10.0)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 10.1)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -13064,7 +13555,7 @@ def test_recent_update_names_are_reserved_for_shortcuts():
 
 
 # ---------------------------------------------------------------------------
-# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 10.0)
+# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 10.1)
 # ---------------------------------------------------------------------------
 class FakeWordChainUser:
     def __init__(self, user_id: int, display_name: str = "tester", bot: bool = False):

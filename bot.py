@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "10.0"
+DEFAULT_BOT_UI_VERSION = "10.1"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.0)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.1)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 10.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 10.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -3325,6 +3325,11 @@ STATUS_FILE_PATH = os.path.join(
 )
 STATUS_HEARTBEAT_SECONDS = 30.0  # 실행 중 생존 시각을 기록하는 주기(초)
 BATTERY_SYS_DIR = "/sys/class/power_supply/battery"
+TERMUX_BATTERY_STATUS_TIMEOUT_SECONDS = 4.0  # termux-battery-status CLI 최대 대기(초)
+LOW_BATTERY_THRESHOLD_PERCENT = 15   # 이 값 미만으로 떨어지면 배터리 부족 알림
+LOW_BATTERY_RESET_PERCENT = 20       # 이 값 이상 회복(또는 충전 시작)하면 알림 상태 초기화
+LOW_BATTERY_CHECK_INTERVAL_SECONDS = 60.0  # 배터리 부족 확인 주기(초)
+LOW_BATTERY_ALERT_COLOR = 0xE67E22   # 주황 (배터리 부족 알림 임베드)
 GIB = 1024 ** 3
 KST = timezone(timedelta(hours=9))
 
@@ -3463,8 +3468,8 @@ def _read_sys_file(path: str) -> Optional[str]:
         return None
 
 
-def read_battery_status(base_dir: str = BATTERY_SYS_DIR) -> Dict[str, object]:
-    """안드로이드(Termux) 배터리 정보를 읽는다. 읽을 수 있는 값만 담는다.
+def _read_sysfs_battery_status(base_dir: str) -> Dict[str, object]:
+    """`/sys/class/power_supply/battery` 파일을 직접 읽는다. 읽을 수 있는 값만 담는다.
 
     `temp` 는 0.1°C 단위(예: 345 -> 34.5°C)이고, 범위를 벗어난 값은 무시한다.
     """
@@ -3490,6 +3495,212 @@ def read_battery_status(base_dir: str = BATTERY_SYS_DIR) -> Dict[str, object]:
         ):
             result["temp_c"] = temp_tenths / 10.0
     return result
+
+
+def _coerce_battery_capacity(value: object) -> Optional[int]:
+    """0~100 정수 배터리 잔량만 인정한다. (bool·소수·범위 밖·문자열 오류는 None)"""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not re.match(r"^\d+(?:\.0+)?$", text):
+            return None
+        value = float(text)
+    if not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or not number.is_integer():
+        return None
+    capacity = int(number)
+    if 0 <= capacity <= 100:
+        return capacity
+    return None
+
+
+def _coerce_battery_temp_c(value: object) -> Optional[float]:
+    """섭씨 온도로 볼 수 있는 값(-50~150°C, 유한한 수)만 인정한다."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        temp_c = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(temp_c) or not (-50.0 <= temp_c <= 150.0):
+        return None
+    return temp_c
+
+
+def parse_termux_battery_json(raw: object) -> Dict[str, object]:
+    """`termux-battery-status` 가 출력한 JSON 을 capacity/status/temp_c 로 바꾼다.
+
+    `percentage` → `capacity`, `status` → `status`, `temperature`(°C) → `temp_c`.
+    `plugged` 는 충전 판별 보조용이라 반환 값에는 넣지 않는다.
+    """
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    if not isinstance(raw, str):
+        return {}
+    text = raw.strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    result: Dict[str, object] = {}
+    capacity = _coerce_battery_capacity(data.get("percentage"))
+    if capacity is not None:
+        result["capacity"] = capacity
+    status = data.get("status")
+    if isinstance(status, str) and status.strip():
+        result["status"] = status.strip()
+    temp_c = _coerce_battery_temp_c(data.get("temperature"))
+    if temp_c is not None:
+        result["temp_c"] = temp_c
+    return result
+
+
+def read_termux_battery_status(
+    timeout: float = TERMUX_BATTERY_STATUS_TIMEOUT_SECONDS,
+) -> Dict[str, object]:
+    """Termux:API 의 `termux-battery-status` CLI 로 배터리 정보를 읽는다. 실패하면 빈 dict."""
+    executable = shutil.which("termux-battery-status")
+    if not executable:
+        return {}
+    try:
+        completed = subprocess.run(
+            [executable],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    if getattr(completed, "returncode", 1) != 0:
+        return {}
+    return parse_termux_battery_json(getattr(completed, "stdout", ""))
+
+
+def read_battery_status(base_dir: str = BATTERY_SYS_DIR) -> Dict[str, object]:
+    """안드로이드(Termux) 배터리 정보를 읽는다. 읽을 수 있는 값만 담는다.
+
+    먼저 `/sys/class/power_supply/battery` 파일을 직접 읽고, 최신 안드로이드
+    SELinux 환경에서 `capacity` 를 못 읽으면 Termux:API 의 `termux-battery-status`
+    CLI 출력(JSON)으로 대신 채운다. `temp_c` 는 섭씨(°C)이며 범위를 벗어난 값은 무시한다.
+    """
+    result = _read_sysfs_battery_status(base_dir)
+    if "capacity" in result:
+        return result
+    fallback = read_termux_battery_status()
+    for key, value in fallback.items():
+        result.setdefault(key, value)
+    return result
+
+
+CHARGING_STATUS_VALUES = {"charging", "full"}
+
+def is_battery_charging(battery: Optional[Dict[str, object]]) -> bool:
+    """충전 중(또는 완충)으로 볼 수 있으면 True. 불확실한 상태는 충전 아님으로 본다."""
+    if not isinstance(battery, dict):
+        return False
+    status = str(battery.get("status") or "").strip().lower()
+    if status in CHARGING_STATUS_VALUES:
+        return True
+    plugged = str(battery.get("plugged") or "").strip().upper()
+    if plugged.startswith("PLUGGED_"):
+        return True
+    return False
+
+
+def battery_capacity_percent(battery: Optional[Dict[str, object]]) -> Optional[int]:
+    if not isinstance(battery, dict):
+        return None
+    return _coerce_battery_capacity(battery.get("capacity"))
+
+
+def should_reset_low_battery_alert(battery: Optional[Dict[str, object]]) -> bool:
+    """배터리 부족 알림 상태를 풀 때인지: 잔량 20% 이상으로 회복되거나 충전을 시작했을 때."""
+    capacity = battery_capacity_percent(battery)
+    if capacity is not None and capacity >= LOW_BATTERY_RESET_PERCENT:
+        return True
+    return is_battery_charging(battery)
+
+
+def should_send_low_battery_alert(
+    battery: Optional[Dict[str, object]], *, already_alerted: bool = False
+) -> bool:
+    """지금 배터리 부족 알림을 보내야 하는지: 15% 미만 · 충전 아님 · 아직 안 보냄."""
+    if already_alerted:
+        return False
+    capacity = battery_capacity_percent(battery)
+    if capacity is None or capacity >= LOW_BATTERY_THRESHOLD_PERCENT:
+        return False
+    return not is_battery_charging(battery)
+
+
+def build_low_battery_embed(battery: Dict[str, object]) -> discord.Embed:
+    """배터리 부족 알림용 임베드 (잔량·온도·상태와 충전 안내)."""
+    capacity = battery_capacity_percent(battery) or 0
+    embed = discord.Embed(
+        title="🔋 봇 배터리가 부족해요!",
+        description=(
+            f"봇이 돌아가는 폰의 배터리가 **{capacity}%** 남았어요.\n"
+            "충전기를 꽂아 주세요!"
+        ),
+        color=LOW_BATTERY_ALERT_COLOR,
+    )
+    embed.add_field(name="현재 잔량", value=f"{capacity}%", inline=True)
+    temp_c = battery.get("temp_c")
+    if temp_c is not None:
+        try:
+            embed.add_field(name="온도", value=f"{float(temp_c):.1f}°C", inline=True)
+        except (TypeError, ValueError):
+            pass
+    status = battery.get("status")
+    if status:
+        label = BATTERY_STATUS_LABELS.get(str(status).strip().lower())
+        embed.add_field(name="상태", value=label or str(status), inline=True)
+    embed.add_field(
+        name="안내",
+        value=(
+            f"{LOW_BATTERY_THRESHOLD_PERCENT}% 미만일 때 한 번만 알려요. "
+            f"충전기를 꽂거나 {LOW_BATTERY_RESET_PERCENT}% 이상 회복하면 다시 알림을 보낼 수 있어요."
+        ),
+        inline=False,
+    )
+    return embed
+
+
+def channel_can_send_messages(channel, member) -> bool:
+    """채널에 봇이 메시지를 보낼 권한(send_messages)이 있는지 확인한다."""
+    permissions_for = getattr(channel, "permissions_for", None)
+    if not callable(permissions_for) or member is None:
+        return False
+    try:
+        permissions = permissions_for(member)
+    except Exception:
+        return False
+    return bool(getattr(permissions, "send_messages", False))
+
+
+def choose_guild_alert_channel(guild):
+    """길드에서 배터리 부족 알림을 보낼 채널 한 곳을 고른다.
+
+    `system_channel` 이 전송 가능하면 그곳, 아니면 전송 권한이 있는 첫 텍스트 채널.
+    """
+    if guild is None:
+        return None
+    member = getattr(guild, "me", None)
+    system_channel = getattr(guild, "system_channel", None)
+    if system_channel is not None and channel_can_send_messages(system_channel, member):
+        return system_channel
+    for channel in getattr(guild, "text_channels", None) or []:
+        if channel_can_send_messages(channel, member):
+            return channel
+    return None
 
 
 def format_battery_text(battery: Optional[Dict[str, object]]) -> Optional[str]:
@@ -3550,6 +3761,35 @@ def extract_startup_channel_id(record: Dict[str, object]) -> Optional[int]:
     return coerce_channel_id(record.get("startup_channel_id"))
 
 
+def extract_low_battery_alerted(record: Dict[str, object]) -> bool:
+    """`.bot_status.json` 기록에서 배터리 부족 알림을 이미 보냈는지 꺼낸다."""
+    if not isinstance(record, dict):
+        return False
+    return record.get("low_battery_alerted") is True
+
+
+def save_low_battery_alerted(alerted: bool, path: Optional[str] = None) -> bool:
+    """배터리 부족 알림 발송 상태를 `.bot_status.json` 에 저장한다(다른 필드는 보존)."""
+    target = path or STATUS_FILE_PATH
+    payload: Dict[str, object] = dict(read_status_record(target))
+    if alerted:
+        payload["low_battery_alerted"] = True
+    else:
+        payload.pop("low_battery_alerted", None)
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
 def resolve_welcome_channel_id(environ=None) -> Optional[int]:
     """`.env` 의 WELCOME_CHANNEL_ID 에서 시작 환영 메시지 채널 ID를 읽는다."""
     env = os.environ if environ is None else environ
@@ -3577,6 +3817,8 @@ def write_status_record(
         resolved_channel_id = extract_startup_channel_id(existing)
     if resolved_channel_id is not None:
         payload["startup_channel_id"] = resolved_channel_id
+    if extract_low_battery_alerted(existing):
+        payload["low_battery_alerted"] = True
     temp_path = f"{target}.tmp"
     try:
         with open(temp_path, "w", encoding="utf-8") as fh:
@@ -8852,9 +9094,66 @@ class MusicBot(commands.Bot):
         )
 
     async def _status_heartbeat_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        next_battery_check = loop.time() + LOW_BATTERY_CHECK_INTERVAL_SECONDS
         while True:
             await asyncio.sleep(STATUS_HEARTBEAT_SECONDS)
             self.write_alive_heartbeat()
+            if loop.time() < next_battery_check:
+                continue
+            next_battery_check = loop.time() + LOW_BATTERY_CHECK_INTERVAL_SECONDS
+            try:
+                await self.check_low_battery_alert()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("배터리 부족 알림 확인 중 오류")
+
+    def collect_low_battery_alert_channels(self) -> List[object]:
+        """서버(길드)마다 배터리 부족 알림을 보낼 채널 1곳을 고른다."""
+        channels: List[object] = []
+        for guild in getattr(self, "guilds", None) or []:
+            channel = choose_guild_alert_channel(guild)
+            if channel is not None:
+                channels.append(channel)
+        return channels
+
+    async def check_low_battery_alert(self) -> bool:
+        """배터리가 15% 미만이고 충전 중이 아니면 서버 채팅에 한 번 알린다.
+
+        한 번 보낸 뒤에는 20% 이상 회복(또는 충전 시작) 전까지 다시 보내지 않는다.
+        발송 상태는 `.bot_status.json` 의 `low_battery_alerted` 로 기록·복원한다.
+        """
+        try:
+            battery = await asyncio.to_thread(read_battery_status)
+        except Exception:
+            logger.exception("배터리 상태 확인 중 오류")
+            return False
+        if not isinstance(battery, dict):
+            return False
+        alerted = extract_low_battery_alerted(read_status_record(self.status_file_path))
+        if should_reset_low_battery_alert(battery):
+            if alerted:
+                save_low_battery_alerted(False, self.status_file_path)
+            return False
+        if not should_send_low_battery_alert(battery, already_alerted=alerted):
+            return False
+        embed = build_low_battery_embed(battery)
+        sent_count = 0
+        for channel in self.collect_low_battery_alert_channels():
+            try:
+                await channel.send(embed=embed)
+            except Exception as exc:
+                logger.warning(
+                    "배터리 부족 알림 전송 실패 (channel=%s): %s",
+                    getattr(channel, "id", "?"),
+                    exc,
+                )
+                continue
+            sent_count += 1
+        if sent_count > 0:
+            save_low_battery_alerted(True, self.status_file_path)
+        return sent_count > 0
 
     def start_status_heartbeat(self) -> None:
         task = self._status_heartbeat_task
@@ -8916,7 +9215,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟎*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
