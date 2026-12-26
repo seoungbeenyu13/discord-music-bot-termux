@@ -2,6 +2,26 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v15.1",
+      "version": "15.1",
+      "tag": "업데이트",
+      "title": "[Bot UI 15.1] 📱 삼성 One UI 폴드 38:62 레이아웃 · 🎤 전체화면 가사 전용 프리블러 배경 · ⚡ 가사 클릭 즉시 탐색 · 🎧 크로스페이드 딜레이 픽스",
+      "date": "2026-12-27",
+      "summary": "갤럭시 Z 폴드 펼침 화면이 이제 PC 줄인 버전이 아니라 삼성 One UI 설정 앱 같은 38:62 레이아웃으로 바뀌어요. 왼쪽 38%에는 프로필 카드와 ⚙️ 설정, 탭별 색 원형 아이콘 배지가 붙은 둥근 알약 메뉴(뮤직 대시보드 · 가사 · 소식 · 상태 · 관리 페이지), 맨 아래 엄지 자리에 떠 있는 🔍 검색 알약이 있고, 오른쪽 62%에는 여유 있는 둥근 콘텐츠 카드가 들어가요. PC(≥1025px)와 휴대폰(≤640px) 레이아웃은 그대로예요. 데스크톱과 폴드에서는 바깥 셸을 화면에 고정해 왼쪽 사이드바(계정 · 설정)가 페이지와 함께 흔들리지 않고 오른쪽 콘텐츠만 스크롤돼요. 전체화면 가사에는 대시보드 '블러 강도' 슬라이더와 무관한 전용 초강력 프리블러 배경(240×135 · blur 52px)을 새로 구워 가사 영상에 박힌 글씨까지 색감만 남기고 뭉개요 — 블러 강도 0%여도 글씨가 비치지 않아요. 가사 줄을 누르면 그 줄이 즉시 활성으로 표시되고 바로 탐색되며(-ss 입력 탐색 · 캐시 직통 URL 재사용), 활성 줄은 항상 딱 하나만 강조돼요. 흰 세로 막대를 없애고 은은한 둥근 배경 알약 · 왼쪽 정렬 기준 확대로 첫 글자('원')가 잘리지 않고, 인라인 가사의 과한 위·아래 여백도 줄여 0:00 인트로부터 첫 가사가 바로 보여요. 폴드 뮤직 탭은 NOW PLAYING · 대기열 · 가사를 한 화면에 맞추고, 크로스페이드는 기본 3초를 유지하면서 다음 곡 프리페치를 곡 끝나기 max(crossfade + 6, 10)초 전에 시작해 전환이 늦어지던 문제를 고쳤어요. 사이드바 순서도 뮤직 대시보드 → 🎤 가사 → 소식 → 상태 → 관리 페이지로 정리했어요.",
+      "changes": [
+        "삼성 One UI풍 폴드 38:62 레이아웃 (Bot UI 15.1) — `@media (min-width: 641px) and (max-width: 1024px)` 안에서만 `:root { --side-w: max(240px, 38%); }` · 왼쪽 38% One UI 내비게이션 판(둥근 알약 행 padding 9px 12px · 13.5px · 탭별 28px 색 원형 아이콘 배지 #2f7cf6 뮤직 / #7c5cff 가사 / #34c759 소식 / #0ea5a4 상태 / #ff9500 관리 · 활성 알약 · 프로필 카드 + ⚙️ 설정) · 아래 떠 있는 🔍 검색 알약(42px, 결과는 오른쪽 판 위 둥근 카드) · PC(≥1025px) 와 휴대폰(≤640px) CSS 는 한 줄도 바꾸지 않는다",
+        "오른쪽 62% 둥근 콘텐츠 카드 — padding 14px 16px · border-radius 22px · gap 14px · 다크/라이트 모드별 표면 · 폴드 뮤직 탭에서는 `html[data-lyrics=\"1\"]` 일 때 NOW PLAYING → 대기열(max 30%) → 가사(flex: 1) 로 한 화면에 고정",
+        "데스크톱·폴드 앱 셸 고정 — `@media (min-width: 641px)` 에서 `html, body, .app, .main-col { height: 100dvh; overflow: hidden }` · 오른쪽 `.content` 만 `overflow-y: auto; overscroll-behavior: contain` 으로 독립 스크롤(사이드바 · 계정 · ⚙️ 설정이 페이지와 함께 흔들리지 않는다)",
+        "전체화면 가사 전용 초강력 프리블러 배경 — `#ambient-lyrics`(`.ambient-lyrics-layer`) · 240×135 오프스크린 캔버스 `ctx.filter = \"blur(52px) saturate(1.35)\"` · 대시보드 '블러 강도' 슬라이더와 완전히 별개 · 깊은 스크림 다크 `rgba(6, 8, 14, 0.62)` / 라이트 `rgba(242, 246, 252, 0.72)` · `html[data-lyrics-fs=\"1\"] .ambient-layer { display: none }` · 저사양 모드(`html[data-perf=\"lite\"]`)는 불투명 단색 · 곡 변경·beforeunload 때 `URL.revokeObjectURL` 회수",
+        "가사 활성 줄 하나만 강조 — `clearActiveLyricLines()` · `setActiveLyricLine(idx)` 가 모든 `.lyrics-line` 에서 `.is-active` 를 지운 뒤 한 줄만 켠다 · 가사 줄 클릭 시 상태 폴링을 기다리지 않고 그 줄을 즉시 활성 표시 + `POST /api/action seek` · 왼쪽 흰 세로 막대(`box-shadow: inset 3px 0 0`) 제거 · 은은한 둥근 배경 알약 유지 · `transform-origin: left center`(인라인) / `center center`(전체화면) · `padding: 8px 16px` · `overflow-x: hidden` 으로 첫 글자 잘림 방지",
+        "인라인 가사 리스트 `padding-block: 18px 40px` (전체화면 `.is-fullscreen` 에서만 `padding-block: max(120px, 38%)` 중앙 정렬 스페이서) · 전체화면 곡 제목 `#lyrics-fs-title` `clamp(18px, 2.2vw, 24px)` 굵기 700 · 줄 높이 1.3",
+        "사이드바 순서 변경 — 뮤직 대시보드 → 🎤 가사 → 소식 → 상태 → 관리 페이지 (`#nav-lyrics-btn` 을 뮤직 바로 아래로 이동 · `#nav-glass-pill` 도 순서대로 미끄러진다)",
+        "크로스페이드 전환 딜레이 픽스 — `CROSSFADE_DEFAULT_SECONDS = 3` 유지 · `crossfade_prefetch_lead_seconds()` 가 곡 끝나기 `max(crossfade + 6, 10)`초 전에 프리페치 시작(기존 crossfade + 3초) · `CrossfadeSession` 에 `prefetch_resolve_ms` · `prefetch_prebuffer_ms` · `prefetch_total_ms` · `prefetch_source_kind` 기록 · `[prefetch_start]` → `[prefetch_ready] resolve_ms=… prebuffer_ms=… total_ms=…` → `[fade_start]` / `[fade_wait]` 로그",
+        "가사 클릭 탐색(seek) 속도 개선 — `seek_current` 의 `-ss` 는 항상 `-i` 앞(입력 탐색) · 이미 있는 직통 `stream_url` 은 재사용하고 캐시된 직통 URL 이 있으면 파이프 대신 즉시 그 URL 사용 · 이전 소스 ffmpeg 정리·리더 스레드 합류는 `run_in_executor` 로 백그라운드 · `[seek] position_s=… source=… input_seek=on resolve_ms=… prebuffer_ms=… total_ms=…` 로그",
+        "버전 15.1 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟓.𝟏) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신"
+      ]
+    },
+    {
       "id": "v15.0",
       "version": "15.0",
       "tag": "업데이트",

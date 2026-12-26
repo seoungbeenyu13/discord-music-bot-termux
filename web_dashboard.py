@@ -7384,69 +7384,187 @@ __ADMIN_STYLE__
   .st-bar { min-width: 1px; }
 }
 
-/* ── Bot UI 14.3: 갤럭시 Z 폴드 펼침 · 태블릿 전용 UI (641px ~ 1024px) ──
-   PC(≥1025px) 와 휴대폰(≤640px) 레이아웃은 그대로 두고, 정사각형에 가까운
-   폴드 펼침 화면에서만 이 규칙들이 적용된다. (바로 위 @media (max-width: 1024px)
-   태블릿 규칙 뒤에 와서 같은 구간에서 이 블록이 덮어쓴다.) */
+/* ── Bot UI 15.1: 갤럭시 Z 폴드 펼침 · 삼성 One UI 설정풍 38:62 레이아웃 (641px ~ 1024px) ──
+   PC(≥1025px) 와 휴대폰(≤640px) 레이아웃은 그대로 두고, 정사각형에 가까운 폴드 펼침 화면
+   (약 884~960px)에서만 적용된다. 왼쪽 38% = One UI 내비게이션 판 + 아래 떠 있는 검색 알약,
+   오른쪽 62% = 여유 있고 균형 잡힌 둥근 콘텐츠 카드. 그라데이션(--glass-sheen) 없이
+   단색·반투명 표면만 써서 저사양 모드에서도 GPU 부담이 없다. */
 @media (min-width: 641px) and (max-width: 1024px) {
-  :root { --side-w: 184px; }
+  :root { --side-w: max(240px, 38%); }
 
-  /* 1) 슬림 폴드 사이드바 — 184px 안에서 탭 설명은 한 줄, 설정·계정 카드는 플레이어 바 위에 항상 보인다 */
-  .sidebar { padding: 10px 9px 12px; gap: 7px; }
-  .brand { gap: 6px; padding: 1px 2px 2px; }
-  .brand .avatar { width: 28px; height: 28px; flex-basis: 28px; font-size: 13px; }
-  .brand-title { font-size: 0.88rem; }
-  .brand-sub { font-size: 0.64rem; }
-  .ver-badge { font-size: 0.56rem; padding: 1px 5px; }
-  .side-label { font-size: 0.62rem; padding: 0 5px; }
-  .guild-wrap .select { padding: 7px 8px; font-size: 0.8rem; }
-  .nav { gap: 3px; }
-  .nav-btn { padding: 6px 8px; gap: 6px; font-size: 0.8rem; }
-  .nav-btn svg { width: 15px; height: 15px; flex: 0 0 15px; }
-  .nav-btn .nav-text { gap: 0; }
-  .nav-btn .nav-label { font-size: 0.8rem; }
-  .nav-desc { font-size: 0.61rem; line-height: 1.22; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .side-guide-btn { padding: 4px 7px; gap: 4px; font-size: 0.63rem; line-height: 1.2; }
-  .side-guide-icon { font-size: 0.68rem; }
-  .side-guide-pop { margin-top: 4px; padding: 6px 8px; max-height: 132px; font-size: 0.63rem; }
-  .side-foot { padding: 5px 2px 0; }
-  .side-account { padding: 3px 2px 6px; gap: 6px; }
-  .side-account .avatar { width: 24px; height: 24px; flex-basis: 24px; font-size: 12px; }
-  .side-account-name { font-size: 0.74rem; }
-  .side-account-sub { font-size: 0.6rem; }
-  .side-settings-btn { padding: 7px 9px; margin-bottom: 5px; font-size: 0.78rem; }
-  .sync { font-size: 0.6rem; }
+  /* 1) 왼쪽 판 — One UI 설정 앱처럼 여유 있는 내비게이션 레일 (테두리 최소 · 아래 검색 알약 자리 확보) */
+  .sidebar { padding: 14px 12px 72px; gap: 12px; }
+  .sidebar .brand { order: 0; gap: 7px; padding: 2px 4px 2px; }
+  .sidebar .brand .avatar { width: 30px; height: 30px; flex-basis: 30px; font-size: 14px; }
+  .sidebar .brand-title { font-size: 0.9rem; }
+  .sidebar .brand-sub { font-size: 0.66rem; }
+  .sidebar .ver-badge { font-size: 0.58rem; padding: 1px 6px; }
+  .sidebar .side-foot {
+    order: 1; margin-top: 0; padding: 10px; border: 0; border-radius: 20px;
+    background: var(--surface-tint); display: flex; flex-direction: column; gap: 8px; text-shadow: none;
+  }
+  .sidebar .side-account { padding: 2px 4px 8px; gap: 10px; border-bottom: 1px solid var(--border); }
+  .sidebar .side-account .avatar { width: 34px; height: 34px; flex-basis: 34px; font-size: 15px; }
+  .sidebar .side-account-name { font-size: 0.86rem; }
+  .sidebar .side-account-sub { font-size: 0.68rem; }
+  .sidebar .side-settings-btn {
+    padding: 9px 12px; margin-bottom: 0; border-radius: 14px; border: 0;
+    background-image: none; background-color: var(--surface-hover); box-shadow: none;
+    font-size: 0.82rem; text-shadow: none;
+  }
+  [data-theme="light"] .sidebar .side-settings-btn { color: #0f172a; background-color: rgba(15,23,42,0.05); }
+  .sidebar .side-settings-btn:hover { background-image: none; box-shadow: none; }
+  .sidebar .sync { font-size: 0.62rem; padding: 0 4px; }
+  .sidebar .side-label { order: 2; font-size: 0.64rem; padding: 2px 6px 0; text-shadow: none; }
+  .sidebar .guild-wrap { order: 3; padding: 0; }
+  .sidebar .guild-wrap .select {
+    padding: 9px 13px; border-radius: 14px; font-size: 0.82rem;
+    background: var(--surface-tint); border-color: transparent;
+  }
+  .sidebar .side-guide { order: 5; }
+  .sidebar .side-guide-btn {
+    padding: 8px 10px; border: 0; border-radius: 14px; background: transparent;
+    font-size: 0.72rem; text-shadow: none;
+  }
+  [data-theme="light"] .sidebar .side-guide-btn { border-color: transparent; }
+  .sidebar .side-guide-pop { margin-top: 4px; padding: 8px 10px; max-height: 120px; font-size: 0.68rem; border-radius: 14px; }
 
-  /* 2) 한 줄 상단 바 — 검색창 placeholder 가 잘리지 않게 음성 컨트롤을 슬림하게, 스크롤 내용이 비쳐 보이지 않게 불투명 배경 */
+  /* 2) One UI 알약 내비게이션 — 둥근 알약 행 + 탭별 색 원형 아이콘 배지(28px) + 깔끔한 활성 알약 */
+  .sidebar .nav { order: 4; gap: 4px; margin-top: 0; }
+  .sidebar .nav-glass-pill { display: none; }
+  .sidebar .nav-btn {
+    gap: 11px; min-height: 44px; padding: 9px 12px; border: 0; border-radius: 999px;
+    font-size: 13.5px; font-weight: 700; color: var(--text);
+    text-shadow: none; box-shadow: none;
+    transition: background-color 0.18s ease, transform 0.18s ease;
+  }
+  [data-theme="light"] .sidebar .nav-btn { color: #0f172a; }
+  .sidebar .nav-btn svg {
+    box-sizing: border-box; width: 28px; height: 28px; flex: 0 0 28px; padding: 7px;
+    border-radius: 50%; color: #ffffff; background: #2f7cf6;
+  }
+  .sidebar .nav-btn .nav-lyrics-emoji {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; flex: 0 0 28px; border-radius: 50%;
+    font-size: 13px; background: #7c5cff;
+  }
+  .sidebar .nav-btn[data-tab="news"] svg { background: #34c759; }
+  .sidebar .nav-btn[data-tab="status"] svg { background: #0ea5a4; }
+  .sidebar .nav-btn[data-tab="admin"] svg { background: #ff9500; }
+  .sidebar .nav-btn .nav-text { gap: 0; }
+  .sidebar .nav-btn .nav-label { font-size: 13.5px; }
+  .sidebar .nav-desc { display: none; }
+  .sidebar .nav-btn:hover { background: rgba(255,255,255,0.06); }
+  [data-theme="light"] .sidebar .nav-btn:hover { background: rgba(15,23,42,0.04); }
+  .sidebar .nav-btn.active {
+    background: rgba(255,255,255,0.12); color: var(--text); text-shadow: none; box-shadow: none;
+  }
+  [data-theme="light"] .sidebar .nav-btn.active { background: #e6ebf3; color: #0f172a; }
+
+  /* 3) 오른쪽 판 상단 — 한 줄 음성 컨트롤만 남기고 검색은 왼쪽 판 아래 알약으로 이동 */
+  .main-col { margin-left: var(--side-w); padding-bottom: calc(var(--player-h, 72px) + 48px); }
   .topbar {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
-    padding: 7px 12px;
-    background: var(--surface-topbar-solid);
+    position: static; display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap;
+    gap: 8px; padding: 12px 16px 2px; background: transparent; border-bottom: 0; box-shadow: none;
   }
-  .search-shell { flex: 1 1 260px; min-width: 0; }
-  .search-form { flex: 1 1 auto; gap: 5px; min-width: 0; }
-  .search-input { height: 36px; padding: 0 11px; font-size: clamp(0.76rem, 1.55vw, 0.86rem); }
-  .search-form .btn-white { height: 36px; padding: 0 11px; font-size: clamp(0.72rem, 1.5vw, 0.82rem); flex: 0 0 auto; }
-  .voice-controls { flex: 0 0 auto; gap: 5px; margin-left: auto; min-width: 0; }
+  .voice-controls { flex: 0 0 auto; gap: 6px; margin-left: auto; min-width: 0; }
   .voice-controls .select {
-    width: clamp(94px, 16vw, 146px); min-width: 0; max-width: 146px; height: 34px; padding: 5px 8px;
-    font-size: clamp(0.68rem, 1.5vw, 0.78rem); text-overflow: ellipsis;
+    width: clamp(108px, 17vw, 168px); min-width: 0; max-width: 168px; height: 34px; padding: 5px 12px;
+    border-radius: 999px; border-color: transparent; background: var(--surface-tint);
+    font-size: clamp(0.72rem, 1.5vw, 0.8rem); text-overflow: ellipsis;
   }
-  .voice-controls .btn-ghost { height: 34px; padding: 0 9px; font-size: clamp(0.68rem, 1.5vw, 0.78rem); }
+  .voice-controls .btn-ghost { height: 34px; padding: 0 13px; border-radius: 999px; font-size: clamp(0.72rem, 1.5vw, 0.8rem); }
 
-  /* 3) 여유 있는 콘텐츠 여백 + 플레이어 바에 마지막 항목이 절대 가리지 않도록 충분한 하단 스크롤 여백 */
-  .content { padding: 12px 14px 24px; gap: 11px; scroll-padding-bottom: calc(var(--player-h, 72px) + 24px); }
-  .main-col { padding-bottom: calc(var(--player-h, 72px) + 48px); }
-  .card { padding: 11px 13px; }
+  /* 4) 왼쪽 판 아래에 떠 있는 검색 알약(42px) — 왼손 엄지가 닿는 자리 (One UI 설정 검색창) */
+  .topbar .search-shell {
+    position: fixed; left: 14px; bottom: calc(var(--player-h, 72px) + 14px);
+    width: calc(var(--side-w) - 28px); z-index: 28;
+  }
+  .topbar .search-shell .search-form {
+    display: flex; align-items: center; gap: 4px; height: 42px; padding: 3px 3px 3px 12px;
+    border: 0; border-radius: 999px; background: var(--surface-topbar-solid);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.20), 0 8px 22px rgba(0,0,0,0.26);
+  }
+  [data-theme="light"] .topbar .search-shell .search-form {
+    background: #ffffff;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 6px 18px rgba(15,23,42,0.12), inset 0 0 0 1px rgba(15,23,42,0.04);
+  }
+  .topbar .search-shell .search-form::before { content: "🔍"; flex: 0 0 auto; font-size: 0.82rem; line-height: 1; opacity: 0.72; }
+  .topbar .search-shell .search-input {
+    flex: 1 1 auto; min-width: 0; height: 36px; padding: 0 4px; border: 0; border-radius: 999px;
+    background: transparent; box-shadow: none; font-size: 0.84rem;
+  }
+  .topbar .search-shell .search-input:focus { border: 0; background: transparent; box-shadow: none; }
+  .topbar .search-shell .search-form .btn-white {
+    flex: 0 0 auto; height: 36px; padding: 0 13px; border-radius: 999px; border: 0;
+    background-color: var(--surface-hover-2); background-image: none; color: var(--text);
+    font-size: 0.78rem; font-weight: 800; box-shadow: none; text-shadow: none;
+  }
+  [data-theme="light"] .topbar .search-shell .search-form .btn-white { color: #0f172a; background-color: rgba(15,23,42,0.06); }
+  .topbar .search-shell.is-open .search-input { border-radius: 999px; }
+  /* 검색 결과는 왼쪽 내비게이션을 가리지 않고 오른쪽 62% 판 위에 둥근 카드로 뜬다 */
+  .topbar .search-shell .search-results-panel {
+    position: fixed; left: calc(var(--side-w) + 16px); right: 16px; top: auto;
+    bottom: calc(var(--player-h, 72px) + 14px); width: auto; max-height: min(66vh, 520px);
+    padding: 12px 14px; border: 1px solid var(--border-strong); border-radius: 20px;
+    background: var(--surface-topbar-solid); box-shadow: var(--shadow-dropdown);
+  }
+  .topbar .search-shell .search-results-panel .track-list { max-height: min(46vh, 360px); }
 
-  /* 4) 관리 페이지 통계 2×2 — '여유 169.4 GB' · '12/27 00:22:52' 이 3줄로 찢어지지 않는다 */
-  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .stat-card { padding: 11px 13px; border-radius: 13px; }
-  .stat-card h3 { font-size: 0.73rem; margin-bottom: 4px; }
-  .stat-card .big { font-size: clamp(17px, 2.4vw, 21px); line-height: 1.25; }
-  .stat-card .sub { font-size: 0.72rem; line-height: 1.35; }
+  /* 5) 오른쪽 62% — 균형 잡힌 둥근 콘텐츠 그룹 (과한 크기·중첩 박스 없이 여유 있게) */
+  .content {
+    padding: 10px 16px 28px; gap: 14px; max-width: none;
+    scroll-padding-bottom: calc(var(--player-h, 72px) + 28px);
+  }
+  .content .panel { gap: 14px; }
+  .content .card {
+    padding: 14px 16px; border-radius: 22px; border: 1px solid var(--glass-edge);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.20), var(--glass-rim);
+  }
+  [data-theme="light"] .content .card {
+    background: #ffffff;
+    box-shadow: 0 6px 20px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.95), inset 0 0 0 1px rgba(15,23,42,0.03);
+  }
+  .content .card-head { margin-bottom: 6px; }
+  .content .card-head h2 { font-size: 0.92rem; }
+  .content .now-card { gap: 14px; }
+  .content .now-art { width: 96px; height: 96px; flex-basis: 96px; border-radius: 18px; }
+  .content .now-title { margin: 6px 0 2px; font-size: clamp(0.98rem, 1.9vw, 1.18rem); }
+  .content .now-pill { font-size: 0.58rem; padding: 3px 8px; }
+  .content .lyrics-card { min-height: 220px; }
+  .content .lyrics-list { padding: 4px 6px; padding-block: 14px 34px; }
+  .content .lyrics-line { padding: 8px 14px; }
+  .content .news-list, .content .news-detail { border-radius: 22px; }
+  .content .news-head h2 { font-size: 1.3rem; }
+  .content .status-page { padding: 16px 16px 18px; border-radius: 22px; gap: 14px; }
+  .content .st-title { font-size: 1.28rem; }
+  .content .st-value { font-size: 1.24rem; }
+  .content .st-metric { padding: 11px 12px; border-radius: 14px; }
+  .content .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .content .stat-card { padding: 11px 12px; border-radius: 16px; }
+  .content .stat-card h3 { font-size: 0.73rem; margin-bottom: 4px; }
+  .content .stat-card .big { font-size: clamp(17px, 2.4vw, 21px); line-height: 1.25; }
+  .content .stat-card .sub { font-size: 0.72rem; line-height: 1.35; }
 
-  /* 5) 폴드 전용 컴팩트 하단 플레이어 바 */
+  /* 5-b) Bot UI 15.1: 폴드에서는 NOW PLAYING + 대기열 + 가사를 한 화면에 '딱' 맞춘다 —
+     페이지를 내리지 않아도 활성 가사 줄과 앞뒤 문맥이 항상 제자리에 보인다 */
+  html[data-lyrics="1"][data-tab="music"] .main-col { padding-bottom: calc(var(--player-h, 72px) + 6px); }
+  html[data-lyrics="1"][data-tab="music"] .content {
+    height: calc(100vh - var(--player-h, 72px) - 58px);
+    height: calc(100dvh - var(--player-h, 72px) - 58px);
+    padding: 6px 16px 10px; overflow: hidden;
+  }
+  html[data-lyrics="1"][data-tab="music"] .content #panel-music { height: 100%; min-height: 0; gap: 12px; }
+  html[data-lyrics="1"][data-tab="music"] #panel-music .now-card { flex: 0 0 auto; }
+  html[data-lyrics="1"][data-tab="music"] #panel-music #queue-card {
+    flex: 0 1 auto; min-height: 0; max-height: 30%; display: flex; flex-direction: column; overflow: hidden;
+  }
+  html[data-lyrics="1"][data-tab="music"] #panel-music #queue-card .track-list { flex: 1 1 auto; min-height: 0; max-height: none; }
+  html[data-lyrics="1"][data-tab="music"] #panel-music .lyrics-card { flex: 1 1 auto; min-height: 0; height: auto; }
+  html[data-lyrics="1"][data-tab="music"] #panel-music .lyrics-list,
+  html[data-lyrics="1"][data-tab="music"] #panel-music .lyrics-plain { flex: 1 1 auto; min-height: 0; max-height: none; }
+
+  /* 6) 폴드 전용 컴팩트 하단 플레이어 바 — 정사각형 화면에서도 콘텐츠를 가리지 않는다 */
   .player-bar {
     grid-template-columns: minmax(0, 1fr) minmax(250px, 1.45fr) minmax(0, 0.85fr);
     gap: 8px; padding: 5px 10px 7px;
@@ -7468,6 +7586,15 @@ __ADMIN_STYLE__
   .pb-right input[type="range"] { width: 64px; }
   .pb-vol { font-size: 0.66rem; min-width: 28px; }
   .battery-warning { font-size: 0.6rem; padding: 1px 7px; }
+}
+
+/* ── Bot UI 15.1: 데스크톱·폴드(>640px) — 바깥 앱 셸을 화면에 고정하고 오른쪽 콘텐츠 판만 스크롤한다.
+   왼쪽 사이드바(계정 · ⚙️ 설정)가 페이지와 함께 흔들리거나 튕기지 않는다. */
+@media (min-width: 641px) {
+  html, body { height: 100%; overflow: hidden; }
+  .app { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+  .main-col { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+  .content { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 }
 
 /* ── 휴대폰 (≤ 640px): 전용 모바일 UI ── */
@@ -8249,35 +8376,37 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
 .lyrics-badge[hidden] { display: none !important; }
 .lyrics-status, .lyrics-empty { padding: 10px 4px 8px; text-align: center; font-size: 0.82rem; color: var(--muted); }
 .lyrics-status[hidden], .lyrics-empty[hidden], .lyrics-list[hidden], .lyrics-plain[hidden] { display: none !important; }
-/* Bot UI 15.0: 첫 줄과 마지막 줄도 정확히 가운데로 올 수 있게 위·아래 안쪽 여백을 크게 둔다 */
+/* Bot UI 15.1: 인라인 리스트는 위·아래 여백을 최소로 — 0:00~인트로 구간에도 첫 가사가 빈 검정 없이 바로 보인다.
+   (화면을 채우는 가운데 정렬 스페이서 max(120px, 38%) 는 전체화면 .is-fullscreen 에서만 쓴다) */
 .lyrics-list {
   position: relative; display: flex; flex-direction: column; gap: 2px;
   flex: 1 1 auto; min-height: 200px; max-height: clamp(300px, 48vh, 560px);
-  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
-  padding: 6px 2px; padding-block: max(120px, 38%);
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin;
+  padding: 6px 8px; padding-block: 18px 40px;
 }
 .lyrics-line {
   appearance: none; display: block; width: 100%; border: 0; background: transparent; color: var(--text);
   font-family: inherit; font-size: calc(1.04rem * var(--lyric-size-scale, 1)); font-weight: 500; line-height: 1.5; text-align: left;
-  opacity: 0.36; padding: 8px 12px; border-radius: 12px; cursor: pointer; word-break: keep-all; overflow-wrap: anywhere;
+  opacity: 0.36; padding: 8px 16px; border-radius: 10px; cursor: pointer; word-break: keep-all; overflow-wrap: anywhere;
+  transform-origin: left center;
   transition: color 0.18s ease, opacity 0.18s ease, background-color 0.18s ease, transform 0.18s ease, font-size 0.18s ease;
 }
 .lyrics-line:hover { opacity: 0.72; background: var(--surface-hover); }
 .lyrics-line.is-active {
   opacity: 1; color: var(--lyric-active-color, #ffffff); font-weight: var(--lyric-active-weight, 800);
-  background: var(--surface-hover-2); box-shadow: inset 3px 0 0 var(--lyric-active-color, var(--white));
+  background: var(--surface-hover-2); box-shadow: none;
   transform: scale(1.03); transform-origin: left center;
   text-shadow: 0 0 18px rgba(255,255,255,0.22);
 }
 .lyrics-plain { white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; font-size: calc(0.92rem * var(--lyric-size-scale, 1)); line-height: 1.7; color: var(--text); padding: 6px 10px 10px; max-height: clamp(300px, 48vh, 560px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 [data-theme="light"] .lyrics-line { color: #0f172a; }
 [data-theme="light"] .lyrics-line:hover { background: rgba(15,23,42,0.05); }
-[data-theme="light"] .lyrics-line.is-active { color: var(--lyric-active-color, #0f172a); background: rgba(15,23,42,0.07); box-shadow: inset 3px 0 0 var(--lyric-active-color, #0f172a); text-shadow: none; }
+[data-theme="light"] .lyrics-line.is-active { color: var(--lyric-active-color, #0f172a); background: rgba(15,23,42,0.07); box-shadow: none; text-shadow: none; }
 [data-theme="light"] .lyrics-badge { color: #475569; }
 .lyrics-fs-btn { font-weight: 700; }
 .lyrics-fs-head { display: none; }
 .lyrics-fs-meta { min-width: 0; flex: 1 1 auto; }
-.lyrics-fs-title { font-size: clamp(0.92rem, 1.5vw, 1.12rem); font-weight: 800; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; text-shadow: 0 1px 10px rgba(0,0,0,0.35); }
+.lyrics-fs-title { font-size: clamp(18px, 2.2vw, 24px); font-weight: 700; line-height: 1.3; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; text-shadow: 0 1px 10px rgba(0,0,0,0.35); }
 .lyrics-fs-exit { appearance: none; flex: 0 0 auto; border: 1px solid var(--border-strong); background: var(--surface-tint); color: var(--text); font-size: 0.8rem; font-weight: 700; padding: 7px 14px; border-radius: 999px; cursor: pointer; }
 .lyrics-fs-exit:hover { background: var(--surface-hover-2); }
 [data-theme="light"] .lyrics-fs-title { text-shadow: none; }
@@ -8334,10 +8463,19 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
 html[data-lyrics-fs="1"] .app { z-index: auto; }
 html[data-lyrics-fs="1"] .ambient-bg { z-index: 70; }
 html[data-lyrics-fs="1"] #panel-music { display: flex !important; animation: none !important; transform: none !important; }
-html[data-lyrics-fs="1"] .ambient-layer.active { opacity: 1; }
-html[data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(8, 10, 16, 0.58); }
-html[data-theme="light"][data-lyrics-fs="1"] .ambient-bg { background: #eef2f8; }
-html[data-theme="light"][data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(240, 244, 250, 0.66); }
+/* Bot UI 15.1: 전체화면 가사 전용 초강력 프리블러 레이어 — 대시보드 '블러 강도' 슬라이더와 무관하게
+   가사 영상 썸네일에 박힌 글씨까지 색감만 남기고 뭉개 버린다. 일반 앰비언트 원본 레이어는 숨긴다. */
+.ambient-lyrics-layer {
+  position: absolute; inset: -2%; background-size: cover; background-position: center; background-repeat: no-repeat;
+  contain: strict; transform: translateZ(0); opacity: 0; visibility: hidden;
+  transition: opacity 0.5s ease; pointer-events: none;
+}
+html[data-lyrics-fs="1"] .ambient-layer { display: none; }
+html[data-lyrics-fs="1"] .ambient-lyrics-layer.is-ready { opacity: 1; visibility: visible; }
+html[data-lyrics-fs="1"] .ambient-bg { background: #06080e; }
+html[data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(6, 8, 14, 0.62); }
+html[data-theme="light"][data-lyrics-fs="1"] .ambient-bg { background: #f2f6fc; }
+html[data-theme="light"][data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(242, 246, 252, 0.72); }
 html[data-lyrics-fs="1"] .toast { z-index: 85; }
 /* 저사양 모드: 앰비언트 블러 없이 불투명 단색 배경 (안전 · GPU 0%) */
 html[data-perf="lite"] #lyrics-panel.lyrics-card.is-fullscreen {
@@ -8351,6 +8489,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
 <div class="ambient-bg" id="ambient-bg" aria-hidden="true">
   <div class="ambient-layer" id="ambient-a"></div>
   <div class="ambient-layer" id="ambient-b"></div>
+  <div class="ambient-lyrics-layer" id="ambient-lyrics" aria-hidden="true"></div>
   <div class="ambient-scrim"></div>
 </div>
 <div class="app">
@@ -8381,6 +8520,13 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
           <span class="nav-desc">검색 · 대기열 · 재생 제어</span>
         </span>
       </button>
+      <button type="button" class="nav-btn nav-item nav-lyrics-btn" id="nav-lyrics-btn" aria-pressed="false" title="가사 전체화면 켜기/끄기">
+        <span class="nav-lyrics-emoji" aria-hidden="true">🎤</span>
+        <span class="nav-text">
+          <span class="nav-label">가사</span>
+          <span class="nav-desc">싱크 가사 · 전체화면</span>
+        </span>
+      </button>
       <button type="button" class="nav-btn nav-item" data-tab="news">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
         <span class="nav-text">
@@ -8400,13 +8546,6 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
         <span class="nav-text">
           <span class="nav-label">관리 페이지<span class="red-dot nav-dot" id="admin-update-dot" aria-label="새 업데이트" hidden></span></span>
           <span class="nav-desc">배터리 · 재시작 · 권한</span>
-        </span>
-      </button>
-      <button type="button" class="nav-btn nav-item nav-lyrics-btn" id="nav-lyrics-btn" aria-pressed="false" title="가사 전체화면 켜기/끄기">
-        <span class="nav-lyrics-emoji" aria-hidden="true">🎤</span>
-        <span class="nav-text">
-          <span class="nav-label">가사</span>
-          <span class="nav-desc">싱크 가사 · 전체화면</span>
         </span>
       </button>
     </nav>
@@ -9312,6 +9451,12 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   var ytHdOrder = [];
   var ambientBlurCache = {};
   var ambientBlurOrder = [];
+  // Bot UI 15.1: 전체화면 가사 전용 초강력 프리블러 배경 상태 — 대시보드 '블러 강도' 슬라이더와 완전히 별개
+  var LYRICS_FS_BG_W = 240;
+  var LYRICS_FS_BG_H = 135;
+  var LYRICS_FS_BG_BLUR_PX = 52;
+  var LYRICS_FS_BG_QUALITY = 0.78;
+  var lyricsFsBg = { layer: null, sourceUrl: "", objectUrl: "", renderKey: "", seq: 0 };
 
   // ----- Bot UI 12.0: 테마 (다크 · 라이트 · 시스템) -----
   var THEME_KEY = "botui_theme";
@@ -9402,6 +9547,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     // Bot UI 13.4: 저사양 모드로 켜면 남아 있던 앰비언트 blob: URL·캐시를 즉시 회수하고 다시 적용한다
     if (on && typeof revokeAllAmbientBlobs === "function") { revokeAllAmbientBlobs(); }
     if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(0); }
+    if (typeof syncLyricsFsBackdrop === "function") { syncLyricsFsBackdrop(); }
   }
   if (perfToggle) {
     perfToggle.addEventListener("change", function () { applyPerfMode(perfToggle.checked, true); });
@@ -10087,6 +10233,17 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   // ----- 검색 (Bot UI 12.4: 검색창에 붙은 드롭다운 + 250ms 디바운스 실시간 검색) -----
   var searchInput = $("search-input");
   var searchBtn = $("search-btn");
+  // Bot UI 15.1: 폴드 펼침(641~1024px) 왼쪽 판 아래 검색 알약에는 짧은 안내문을 쓴다
+  var SEARCH_PLACEHOLDER_WIDE = "노래 제목, 아티스트 또는 YouTube URL 검색...";
+  var SEARCH_PLACEHOLDER_FOLD = "노래 · 아티스트 검색";
+  function syncFoldSearchPlaceholder() {
+    if (!searchInput) { return; }
+    var w = Number(window.innerWidth) || 0;
+    var want = (w >= 641 && w <= 1024) ? SEARCH_PLACEHOLDER_FOLD : SEARCH_PLACEHOLDER_WIDE;
+    if (searchInput.getAttribute("placeholder") !== want) { searchInput.setAttribute("placeholder", want); }
+  }
+  syncFoldSearchPlaceholder();
+  window.addEventListener("resize", syncFoldSearchPlaceholder);
   var searchShell = $("search-shell");
   var searchCard = $("search-results-card");
   var searchList = $("search-results");
@@ -11488,12 +11645,33 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     lyricsListEl.scrollTop = targetTop;
   }
 
+  function clearActiveLyricLines() {
+    var nodes = lyrics.elNodes || [];
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      if (node && node.classList) { node.classList.remove("is-active"); }
+    }
+  }
+
+  // Bot UI 15.1: 활성 가사 줄은 항상 딱 하나 — 전부 지우고 고른 줄 하나만 켠다 (누른 줄 즉시 반영)
+  function setActiveLyricLine(idx) {
+    if (!lyrics.synced || !lyrics.lines.length) { return -1; }
+    var n = Number(idx);
+    if (!isFinite(n) || n < 0 || n >= lyrics.elNodes.length) { n = -1; }
+    clearActiveLyricLines();
+    lyrics.activeIndex = n;
+    var nextEl = n >= 0 ? lyrics.elNodes[n] : null;
+    if (nextEl && nextEl.classList) { nextEl.classList.add("is-active"); }
+    if (n >= 0 && nextEl && (lyrics.open || lyrics.fullscreen)) { centerLyricsLine(nextEl); }
+    return n;
+  }
+
   function updateActiveLyric(forceScroll) {
     if (!lyrics.synced || !lyrics.lines.length) { return; }
     var idx = currentLyricIndex(lyricsElapsedSeconds());
     if (idx === lyrics.activeIndex && !forceScroll) { return; }   // 바뀐 게 없으면 DOM·스크롤 0
-    var prevEl = lyrics.activeIndex >= 0 ? lyrics.elNodes[lyrics.activeIndex] : null;
-    if (prevEl && prevEl.classList) { prevEl.classList.remove("is-active"); }
+    // Bot UI 15.1: 이전 인덱스가 어긋났어도 활성 줄은 언제나 하나만 — 모든 줄에서 지우고 새 줄만 켠다
+    clearActiveLyricLines();
     lyrics.activeIndex = idx;
     var nextEl = idx >= 0 ? lyrics.elNodes[idx] : null;
     if (nextEl && nextEl.classList) { nextEl.classList.add("is-active"); }
@@ -11530,9 +11708,9 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       btn.setAttribute("data-index", String(i));
       btn.setAttribute("role", "listitem");
       btn.textContent = String(line.text === undefined || line.text === null ? "" : line.text);
-      (function (timeValue) {
-        btn.addEventListener("click", function () { seekToLyricTime(timeValue); });
-      })(Number(line.time));
+      (function (timeValue, lineIndex) {
+        btn.addEventListener("click", function () { seekToLyricTime(timeValue, lineIndex); });
+      })(Number(line.time), i);
       if (lyricsListEl) { lyricsListEl.appendChild(btn); }
       lyrics.elNodes.push(btn);
     }
@@ -11733,6 +11911,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (lyricsPanel) { lyricsPanel.classList.toggle("is-fullscreen", on); }
     if (on) { document.documentElement.setAttribute("data-lyrics-fs", "1"); }
     else { document.documentElement.removeAttribute("data-lyrics-fs"); }
+    // Bot UI 15.1: 전체화면 전용 초강력 프리블러 배경을 켜고/내린다 (닫을 때는 현재 곡 블롭을 캐시해 둔다)
+    syncLyricsFsBackdrop();
     if (lyricsFullscreenBtn) {
       lyricsFullscreenBtn.setAttribute("aria-pressed", on ? "true" : "false");
       lyricsFullscreenBtn.setAttribute("aria-label", on ? "가사 전체화면 닫기" : "가사 전체화면");
@@ -11757,13 +11937,17 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     }
   }
 
-  function seekToLyricTime(seconds) {
+  function seekToLyricTime(seconds, lineIndex) {
     var time = Number(seconds);
     if (!isFinite(time) || time < 0) { return; }
     var player = state.status && state.status.player;
     if (!player || !player.current) { showToast("지금 재생 중인 곡이 없어요.", "error"); return; }
     if (!(progress.duration > 0) || progress.live) { showToast("이 곡은 위치를 옮길 수 없어요.", "error"); return; }
+    // Bot UI 15.1: 누른 줄을 상태 폴링을 기다리지 않고 그 자리에서 즉시 활성으로 표시한다
+    var hasLineIndex = (lineIndex !== undefined && lineIndex !== null);
+    if (hasLineIndex) { setActiveLyricLine(Number(lineIndex)); }
     commitSeekTime(time);
+    if (hasLineIndex) { setActiveLyricLine(Number(lineIndex)); }
   }
 
   if (lyricsToggleBtn) {
@@ -12677,6 +12861,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (bg) { bg.classList.remove("has-fallback"); }
     if (layerA) { layerA.style.backgroundImage = ""; layerA.classList.remove("is-fading", "is-fallback"); }
     if (layerB) { layerB.style.backgroundImage = ""; layerB.classList.remove("is-fading", "is-fallback"); }
+    // Bot UI 15.1: 전체화면 가사 전용 프리블러 블롭도 함께 회수한다 (저사양 전환 · beforeunload)
+    if (typeof dropLyricsFsBackdrop === "function") { dropLyricsFsBackdrop(); }
   }
   function applyAmbientLiteBackdrop() {
     var layerA = $("ambient-a");
@@ -12764,6 +12950,149 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     };
     img.onerror = function () { if (done) { return; } done = true; clearTimeout(timer); releaseCanvas(); cb(null); };
     img.src = url;
+  }
+  // Bot UI 15.1: 전체화면 가사 전용 초강력 프리블러 배경 — 대시보드 '블러 강도' 슬라이더와 무관하게
+  // 240×135 캔버스에 blur 52px 을 한 번 구워 가사 영상에 박힌 글씨까지 색감만 남기고 뭉갠다.
+  // html[data-lyrics-fs="1"] 일 때만 그리고, 곡이 바뀌거나 내려가면 blob: URL 을 즉시 회수한다.
+  function lyricsFsLayer() {
+    if (!lyricsFsBg.layer) { lyricsFsBg.layer = $("ambient-lyrics"); }
+    return lyricsFsBg.layer;
+  }
+  function isLyricsFsActive() {
+    return document.documentElement.getAttribute("data-lyrics-fs") === "1" && !isAmbientLite();
+  }
+  function hideLyricsFsLayer() {
+    var layer = lyricsFsLayer();
+    if (layer) { layer.classList.remove("is-ready"); }
+  }
+  function applyLyricsFsLayer(objectUrl) {
+    var layer = lyricsFsLayer();
+    if (!layer) { return; }
+    if (!objectUrl) {
+      var old = lyricsFsBg.objectUrl;
+      lyricsFsBg.objectUrl = "";
+      layer.style.backgroundImage = "";
+      layer.classList.remove("is-ready");
+      if (old) { safeRevokeObjectURL(old); }
+      return;
+    }
+    var prev = lyricsFsBg.objectUrl;
+    layer.style.backgroundImage = "url('" + String(objectUrl).replace(/['\"]/g, "") + "')";
+    lyricsFsBg.objectUrl = objectUrl;
+    layer.classList.add("is-ready");
+    if (prev && prev !== objectUrl) { safeRevokeObjectURL(prev); }
+  }
+  function dropLyricsFsBackdrop() {
+    lyricsFsBg.seq += 1;
+    lyricsFsBg.sourceUrl = "";
+    lyricsFsBg.renderKey = "";
+    var old = lyricsFsBg.objectUrl;
+    lyricsFsBg.objectUrl = "";
+    var layer = lyricsFsLayer();
+    if (layer) {
+      layer.style.backgroundImage = "";
+      layer.classList.remove("is-ready");
+    }
+    if (old) { safeRevokeObjectURL(old); }
+  }
+  function renderLyricsFsBitmap(url, cb) {
+    var cw = LYRICS_FS_BG_W;
+    var ch = LYRICS_FS_BG_H;
+    var canvas = document.createElement("canvas");
+    canvas.width = cw;
+    canvas.height = ch;
+    var ctx = null;
+    try { ctx = canvas.getContext("2d"); } catch (err) { ctx = null; }
+    if (!ctx || typeof ctx.filter !== "string") { cb(null); return; }
+    var img = new Image();
+    img.crossOrigin = "anonymous";
+    var done = false;
+    var timer = setTimeout(function () { if (done) { return; } done = true; cb(null); }, 5000);
+    function releaseCanvas() {
+      try { canvas.width = 0; canvas.height = 0; } catch (err) {}
+    }
+    img.onload = function () {
+      if (done) { return; }
+      done = true;
+      clearTimeout(timer);
+      try {
+        var sw = img.naturalWidth || img.width || cw;
+        var sh = img.naturalHeight || img.height || ch;
+        var blurPx = LYRICS_FS_BG_BLUR_PX;
+        var pad = Math.ceil(blurPx * 2) + 4;
+        var scale = Math.max((cw + pad * 2) / sw, (ch + pad * 2) / sh);
+        var dw = sw * scale;
+        var dh = sh * scale;
+        ctx.filter = "blur(" + blurPx + "px) saturate(1.35)";
+        ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+        ctx.filter = "none";
+      } catch (err) {
+        releaseCanvas();
+        cb(null);
+        return;
+      }
+      if (typeof canvas.toBlob === "function") {
+        try {
+          canvas.toBlob(function (blob) {
+            var result = null;
+            try {
+              if (blob && typeof URL.createObjectURL === "function") { result = URL.createObjectURL(blob); }
+              if (!result) { result = canvas.toDataURL("image/jpeg", LYRICS_FS_BG_QUALITY); }
+            } catch (err) { result = null; }
+            releaseCanvas();
+            cb(result || null);
+          }, "image/jpeg", LYRICS_FS_BG_QUALITY);
+          return;
+        } catch (err) {
+          releaseCanvas();
+          cb(null);
+          return;
+        }
+      }
+      try {
+        var dataUrl = canvas.toDataURL("image/jpeg", LYRICS_FS_BG_QUALITY);
+        releaseCanvas();
+        cb(dataUrl || null);
+      } catch (err) {
+        releaseCanvas();
+        cb(null);
+      }
+    };
+    img.onerror = function () { if (done) { return; } done = true; clearTimeout(timer); releaseCanvas(); cb(null); };
+    img.src = url;
+  }
+  function syncLyricsFsBackdrop(resolvedUrl) {
+    var layer = lyricsFsLayer();
+    if (!layer) { return; }
+    var source = typeof resolvedUrl === "string" ? resolvedUrl : (ambientResolvedUrl || "");
+    if (!isLyricsFsActive()) {
+      hideLyricsFsLayer();
+      if (source !== lyricsFsBg.sourceUrl && lyricsFsBg.sourceUrl) { dropLyricsFsBackdrop(); }
+      return;
+    }
+    if (!source) {
+      hideLyricsFsLayer();
+      if (lyricsFsBg.sourceUrl) { dropLyricsFsBackdrop(); }
+      return;
+    }
+    if (source !== lyricsFsBg.sourceUrl) {
+      dropLyricsFsBackdrop();
+      lyricsFsBg.sourceUrl = source;
+    }
+    if (lyricsFsBg.objectUrl) {
+      layer.classList.add("is-ready");
+      return;
+    }
+    if (lyricsFsBg.renderKey === source) { return; }
+    lyricsFsBg.renderKey = source;
+    var seq = lyricsFsBg.seq;
+    renderLyricsFsBitmap(source, function (objectUrl) {
+      if (lyricsFsBg.renderKey === source) { lyricsFsBg.renderKey = ""; }
+      if (seq !== lyricsFsBg.seq || source !== lyricsFsBg.sourceUrl) { tryRevokeAmbientUrl(objectUrl); return; }
+      if (!isLyricsFsActive()) { tryRevokeAmbientUrl(objectUrl); return; }
+      if (!objectUrl) { hideLyricsFsLayer(); return; }
+      applyLyricsFsLayer(objectUrl);
+    });
   }
   // Bot UI 14.1: 폴백 레이어(블러 없는 원본)일 때만 .ambient-bg 에 has-fallback 을 달아 스크림 베일을 한 겹 더한다
   function syncAmbientFallbackVeil() {
@@ -12951,17 +13280,20 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (!url) {
       ambientResolvedUrl = "";
       applyAmbientLayer("", false);
+      syncLyricsFsBackdrop("");
       return;
     }
     if (isAmbientLite()) {
       ambientResolvedUrl = url;
       applyAmbientLiteBackdrop();
+      dropLyricsFsBackdrop();
       return;
     }
     resolveAmbientThumb(url, function (resolvedUrl) {
       if (seq !== ambientSeq || url !== ambientUrl) { return; }
       ambientResolvedUrl = resolvedUrl;
       paintAmbient(resolvedUrl);
+      syncLyricsFsBackdrop(resolvedUrl);
     });
   }
 

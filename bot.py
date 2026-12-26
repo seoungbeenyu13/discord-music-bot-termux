@@ -70,7 +70,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "15.0"
+DEFAULT_BOT_UI_VERSION = "15.1"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -103,7 +103,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(15.0)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(15.1)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -114,13 +114,13 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 15.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 15.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
@@ -186,8 +186,11 @@ CROSSFADE_MIN_SECONDS = 0
 CROSSFADE_MAX_SECONDS = 10
 CROSSFADE_RANGE_ERROR = "0~10 사이의 숫자를 입력해 주세요."
 CROSSFADE_STATUS_KEY = "crossfade_seconds"
-# 페이드 시작보다 이만큼 먼저 다음 곡 스트림을 백그라운드로 준비해 둔다 (prebuffer 완료 보장)
-CROSSFADE_PREFETCH_LEAD_SECONDS = 3.0
+# Bot UI 15.1: 다음 곡 프리페치 리드 타임 — 곡이 끝나기 max(crossfade + 6, 10)초 전에 시작한다.
+# (기존 crossfade + 3초는 Termux 에서 유튜브 스트림 해석 + ffmpeg 기동 + 선버퍼링에 4~6초가
+#  걸려 페이드 시작 시각을 넘기면 전환이 늦어졌다 — 넉넉히 10초 전에는 시작해 미리 준비해 둔다)
+CROSSFADE_PREFETCH_LEAD_SECONDS = 10.0
+CROSSFADE_PREFETCH_EXTRA_SECONDS = 6.0
 # 재생 중 곡의 남은 시간을 확인하는 주기 (가벼운 asyncio.sleep — 오디오 스레드를 막지 않는다)
 CROSSFADE_POLL_INTERVAL_SECONDS = 0.25
 # Discord PCM: 48kHz · stereo · signed 16-bit LE → 192,000 bytes/sec · 3,840 bytes/20ms frame
@@ -236,6 +239,21 @@ def format_crossfade_label(seconds: object) -> str:
     """`0` → `끔`, `3` → `3초` 처럼 표시용 문구를 만든다."""
     value = clamp_crossfade_seconds(seconds)
     return "끔" if value <= 0 else f"{value}초"
+
+
+def crossfade_prefetch_lead_seconds(crossfade_seconds: object) -> float:
+    """곡이 끝나기 몇 초 전에 다음 곡 프리페치를 시작할지 — max(crossfade + 6, 10)초.
+
+    기본 3초 페이드면 10초 전, 10초 페이드면 16초 전에 프리페치를 시작해
+    스트림 해석·ffmpeg 기동·선버퍼링(4~6초)이 끝난 뒤 여유 있게 3초 페이드를 시작한다.
+    """
+    try:
+        fade = float(crossfade_seconds)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        fade = float(CROSSFADE_DEFAULT_SECONDS)
+    if not math.isfinite(fade) or fade < 0:
+        fade = float(CROSSFADE_DEFAULT_SECONDS)
+    return max(CROSSFADE_PREFETCH_LEAD_SECONDS, fade + CROSSFADE_PREFETCH_EXTRA_SECONDS)
 
 
 def mix_crossfade_frames(outgoing: bytes, incoming: bytes, progress: float) -> bytes:
@@ -6714,11 +6732,12 @@ class Track:
 
 @dataclass
 class CrossfadeSession:
-    """한 곡 재생 동안의 크로스페이드 감시·준비 상태 (Bot UI 14.4).
+    """한 곡 재생 동안의 크로스페이드 감시·준비 상태 (Bot UI 14.4 · 15.1).
 
-    watchdog(`_crossfade_watch_loop`)가 남은 시간을 확인해 끝나기 `crossfade + 3`초 전에
+    watchdog(`_crossfade_watch_loop`)가 남은 시간을 확인해 끝나기 `max(crossfade + 6, 10)`초 전에
     다음 곡 소스를 백그라운드로 준비하고(prefetch), 끝나기 `crossfade`초 전에
     `CrossfadeAudioSource` 를 현재 PCMVolumeTransformer.original 에 끼워 넣는다.
+    Bot UI 15.1 부터는 프리페치 단계별 타이밍(resolve_ms · prebuffer_ms · total_ms)을 기록한다.
     """
 
     guild_id: int
@@ -6739,6 +6758,14 @@ class CrossfadeSession:
     prefetch_started: bool = False
     prefetch_failed: bool = False
     prefetch_task: Optional[asyncio.Task] = None
+    prefetch_started_at: Optional[float] = None
+    prefetch_remaining_at_start: Optional[float] = None
+    prefetch_resolve_ms: float = 0.0
+    prefetch_prebuffer_ms: float = 0.0
+    prefetch_total_ms: float = 0.0
+    prefetch_source_kind: str = ""
+    prefetch_ready_at: Optional[float] = None
+    fade_wait_logged: bool = False
     cancelled: bool = False
     fade_started: bool = False
     fade_source: Optional["CrossfadeAudioSource"] = None
@@ -8958,12 +8985,13 @@ class MusicBot(commands.Bot):
                 fade_seconds = self.get_crossfade_seconds()
                 if fade_seconds <= 0:
                     continue
-                # 1) 끝나기 (crossfade + 3)초 전: 다음 곡 소스를 백그라운드로 준비한다
+                lead_seconds = crossfade_prefetch_lead_seconds(fade_seconds)
+                # 1) 끝나기 max(crossfade + 6, 10)초 전: 다음 곡 소스를 백그라운드로 준비한다
                 if (
                     not session.prefetch_started
                     and not session.prefetch_failed
                     and session.prepared_source is None
-                    and remaining <= fade_seconds + CROSSFADE_PREFETCH_LEAD_SECONDS
+                    and remaining <= lead_seconds
                 ):
                     candidate, from_queue, repeat_copy = (
                         self._pick_crossfade_candidate(state, session.outgoing_track)
@@ -8973,11 +9001,36 @@ class MusicBot(commands.Bot):
                         session.candidate_track = candidate
                         session.from_queue = from_queue
                         session.repeat_copy = repeat_copy
+                        session.prefetch_started_at = time.monotonic()
+                        session.prefetch_remaining_at_start = max(0.0, remaining)
+                        logger.info(
+                            "크로스페이드 프리페치 시작 [prefetch_start] remaining_s=%.1f lead_s=%.1f fade_s=%s: %s",
+                            max(0.0, remaining),
+                            lead_seconds,
+                            fade_seconds,
+                            safe_title(getattr(candidate, "title", ""), 50),
+                        )
                         session.prefetch_task = asyncio.create_task(
                             self._prepare_crossfade_candidate(guild, state, session)
                         )
                         self._track_background_task(session.prefetch_task)
-                # 2) 끝나기 crossfade 초 전 & 준비 완료: 실제 페이드를 시작한다
+                # 2) 페이드 시작 시각(남은 crossfade 초)을 넘겼는데 아직 준비가 안 됐다면 한 번 경고한다
+                if (
+                    remaining <= fade_seconds
+                    and not session.prepared_ready
+                    and not session.fade_started
+                    and not session.fade_wait_logged
+                ):
+                    session.fade_wait_logged = True
+                    logger.warning(
+                        "크로스페이드 준비 지연 [fade_wait] remaining_s=%.1f fade_s=%s resolve_ms=%.0f prebuffer_ms=%.0f prefetch_started=%s",
+                        max(0.0, remaining),
+                        fade_seconds,
+                        session.prefetch_resolve_ms,
+                        session.prefetch_prebuffer_ms,
+                        session.prefetch_started,
+                    )
+                # 3) 끝나기 crossfade 초 전 & 준비 완료: 실제 페이드를 시작한다
                 if (
                     remaining <= fade_seconds
                     and session.prepared_ready
@@ -8997,13 +9050,27 @@ class MusicBot(commands.Bot):
     async def _prepare_crossfade_candidate(
         self, guild, state: GuildState, session: CrossfadeSession
     ) -> None:
-        """다음 곡 소스를 백그라운드에서 미리 해석·선버퍼링한다 (재생 스레드 비차단)."""
+        """다음 곡 소스를 백그라운드에서 미리 해석·선버퍼링한다 (재생 스레드 비차단).
+
+        Bot UI 15.1: 단계별 소요 시간(resolve_ms · prebuffer_ms · total_ms)을 로그로 남기고
+        CrossfadeSession 에도 기록해 Termux 에서 전환 지연의 원인을 바로 확인할 수 있다.
+        """
         track = session.candidate_track
         if track is None:
             return
+        started_at = session.prefetch_started_at
+        if started_at is None:
+            started_at = time.monotonic()
+            session.prefetch_started_at = started_at
+        title = getattr(track, "title", "?")
+        timing: Dict[str, object] = {
+            "resolve_ms": 0.0,
+            "prebuffer_ms": 0.0,
+            "source_kind": "",
+        }
         source: Optional[discord.AudioSource] = None
         try:
-            source = await self._build_crossfade_track_source(track)
+            source = await self._build_crossfade_track_source(track, timing=timing)
         except asyncio.CancelledError:
             if source is not None:
                 self._cleanup_source(source)
@@ -9011,35 +9078,90 @@ class MusicBot(commands.Bot):
         except Exception:
             logger.debug(
                 "크로스페이드 다음 곡 준비 실패(무시): %s",
-                getattr(track, "title", "?"),
+                title,
                 exc_info=True,
             )
             source = None
+        resolve_ms = float(timing.get("resolve_ms") or 0.0)
+        prebuffer_ms = float(timing.get("prebuffer_ms") or 0.0)
+        source_kind = str(timing.get("source_kind") or "")
+        session.prefetch_resolve_ms = resolve_ms
+        session.prefetch_prebuffer_ms = prebuffer_ms
+        session.prefetch_source_kind = source_kind
         if session.cancelled or getattr(state, "crossfade_session", None) is not session:
             if source is not None:
                 self._cleanup_source(source)
             return
+        total_ms = max(0.0, (time.monotonic() - started_at) * 1000.0)
+        session.prefetch_total_ms = total_ms
         if source is None:
             session.prefetch_failed = True
             session.prefetch_started = False
             session.candidate_track = None
             session.from_queue = False
             session.repeat_copy = False
+            logger.info(
+                "크로스페이드 프리페치 실패 [prefetch_failed] resolve_ms=%.0f prebuffer_ms=%.0f total_ms=%.0f: %s",
+                resolve_ms,
+                prebuffer_ms,
+                total_ms,
+                safe_title(title, 50),
+            )
             return
+        ready_at = time.monotonic()
+        session.prefetch_ready_at = ready_at
+        remaining_at_start = session.prefetch_remaining_at_start
+        remaining_text = "?"
+        if remaining_at_start is not None:
+            remaining_now = max(0.0, float(remaining_at_start) - (ready_at - started_at))
+            remaining_text = f"{remaining_now:.1f}"
         session.prepared_source = source
         session.incoming_raw = source
         session.prepared_ready = True
         logger.info(
-            "크로스페이드 다음 곡 준비 완료: %s",
-            getattr(track, "title", "?"),
+            "크로스페이드 프리페치 준비 완료 [prefetch_ready] resolve_ms=%.0f prebuffer_ms=%.0f total_ms=%.0f remaining_s=%s source=%s: %s",
+            resolve_ms,
+            prebuffer_ms,
+            total_ms,
+            remaining_text,
+            source_kind or "?",
+            safe_title(title, 50),
         )
 
     async def _build_crossfade_track_source(
-        self, track: Track
+        self, track: Track, timing: Optional[Dict[str, object]] = None
     ) -> Optional[discord.AudioSource]:
-        """advance() 의 직통 스트림(→파이프 폴백) 경로를 재사용해 다음 곡 소스를 만든다."""
+        """advance() 의 직통 스트림(→파이프 폴백) 경로를 재사용해 다음 곡 소스를 만든다.
+
+        Bot UI 15.1: 스트림 해석(resolve_ms)과 선버퍼링(prebuffer_ms) 시간을 따로 잰다.
+        무거운 작업은 모두 asyncio.to_thread / 백그라운드 리더 스레드에서 돌아
+        오디오 재생 스레드를 막지 않는다. 이미 유효한 stream_url 이 있으면 다시 해석하지 않는다.
+        """
+        stats = timing if isinstance(timing, dict) else {}
+        stats.setdefault("resolve_ms", 0.0)
+        stats.setdefault("prebuffer_ms", 0.0)
+        stats.setdefault("source_kind", "")
+
+        async def _resolve_timed(awaitable):
+            started = time.perf_counter()
+            try:
+                return await awaitable
+            finally:
+                stats["resolve_ms"] = float(stats.get("resolve_ms") or 0.0) + (
+                    time.perf_counter() - started
+                ) * 1000.0
+
+        async def _prebuffer_timed(target):
+            started = time.perf_counter()
+            try:
+                return await asyncio.to_thread(target.prebuffer)
+            finally:
+                stats["prebuffer_ms"] = float(stats.get("prebuffer_ms") or 0.0) + (
+                    time.perf_counter() - started
+                ) * 1000.0
+
         if track.needs_stream_resolution:
-            await self.resolve_track_stream(track)
+            await _resolve_timed(self.resolve_track_stream(track))
         raw_source: Optional[discord.AudioSource] = None
         if track.local_path:
             ffmpeg_source = discord.FFmpegPCMAudio(
@@ -9050,11 +9172,12 @@ class MusicBot(commands.Bot):
                 options=FFMPEG_OPTIONS,
             )
             wrapped = PrebufferedAudioSource(ffmpeg_source)
-            buffered = await asyncio.to_thread(wrapped.prebuffer)
+            buffered = await _prebuffer_timed(wrapped)
             if buffered <= 0:
                 wrapped.cleanup()
                 return None
             raw_source = wrapped
+            stats["source_kind"] = "local"
         else:
             stream_url = (track.stream_url or "").strip()
             direct_headers = dict(track.http_headers or {})
@@ -9068,9 +9191,11 @@ class MusicBot(commands.Bot):
             ):
                 try:
                     async with self._extract_semaphore:
-                        direct_result = await asyncio.to_thread(
-                            self._extract_direct_stream_sync,
-                            track.webpage_url,
+                        direct_result = await _resolve_timed(
+                            asyncio.to_thread(
+                                self._extract_direct_stream_sync,
+                                track.webpage_url,
+                            )
                         )
                 except Exception:
                     logger.debug(
@@ -9100,9 +9225,10 @@ class MusicBot(commands.Bot):
                     )
                     direct_source = None
                 if direct_source is not None:
-                    buffered = await asyncio.to_thread(direct_source.prebuffer)
+                    buffered = await _prebuffer_timed(direct_source)
                     if buffered > 0:
                         raw_source = direct_source
+                        stats["source_kind"] = "direct"
                         remember_working_player_client(direct_client)
                     else:
                         direct_source.cleanup()
@@ -9128,9 +9254,10 @@ class MusicBot(commands.Bot):
                 pipe_source = PipedYTDLSource(
                     track.webpage_url, player_client=used_client
                 )
-                buffered = await asyncio.to_thread(pipe_source.prebuffer)
+                buffered = await _prebuffer_timed(pipe_source)
                 if buffered > 0:
                     raw_source = pipe_source
+                    stats["source_kind"] = "pipe"
                     remember_working_player_client(used_client)
                 else:
                     pipe_source.cleanup()
@@ -9149,11 +9276,12 @@ class MusicBot(commands.Bot):
                     ffmpeg_source = None
                 if ffmpeg_source is not None:
                     wrapped = PrebufferedAudioSource(ffmpeg_source)
-                    buffered = await asyncio.to_thread(wrapped.prebuffer)
+                    buffered = await _prebuffer_timed(wrapped)
                     if buffered <= 0:
                         wrapped.cleanup()
                         return None
                     raw_source = wrapped
+                    stats["source_kind"] = "ffmpeg"
         if raw_source is None:
             return None
         start_reader = getattr(raw_source, "start_background_reader", None)
@@ -11284,8 +11412,16 @@ class MusicBot(commands.Bot):
 
         `state.current`·대기열·반복·볼륨·일시정지 상태는 그대로 두고, ffmpeg 소스만
         `-ss <초>` 로 새로 만들어 `state.current_started_at` 기준점을 옮긴다.
+        Bot UI 15.1: `-ss` 는 항상 `-i` 앞(입력 탐색 — 빠른 seek)에 넣는다. 이미 있는 직통
+        stream_url 을 그대로 재사용하고, 파이프 입력만 예외적으로 출력 `-ss` 로 건너뛴다.
+        이전 소스 정리(ffmpeg 종료·리더 스레드 합류)는 새 재생을 막지 않도록 백그라운드로 돌린다.
         """
         async with state.lock:
+            seek_started_at = time.monotonic()
+            resolve_ms = 0.0
+            prebuffer_ms = 0.0
+            source_kind = "local"
+            input_seek = True
             vc = guild.voice_client
             track = state.current
             if vc is None or not vc.is_connected():
@@ -11304,6 +11440,7 @@ class MusicBot(commands.Bot):
 
             raw_source: Optional[discord.AudioSource] = None
             if track.local_path:
+                source_kind = "local"
                 before = build_ffmpeg_before_options(
                     track.http_headers, local_path=track.local_path
                 )
@@ -11318,6 +11455,7 @@ class MusicBot(commands.Bot):
             else:
                 stream_url = (track.stream_url or "").strip()
                 if is_http_stream_url(stream_url):
+                    source_kind = "direct"
                     raw_source = DirectStreamAudioSource(
                         stream_url,
                         http_headers=dict(track.http_headers or {}),
@@ -11328,21 +11466,49 @@ class MusicBot(commands.Bot):
                         start_seconds=offset,
                     )
                 elif track.webpage_url:
-                    used_client = track.pipe_player_client
-                    if used_client is None:
-                        remembered = get_last_working_player_client()
-                        used_client = (
-                            remembered
-                            if remembered in PIPE_PLAYER_CLIENT_SEQUENCE
-                            else PIPE_PLAYER_CLIENT_SEQUENCE[0]
+                    # Bot UI 15.1: 파이프(yt-dlp 콜드 스타트 + 출력 -ss 디코드 건너뛰기)로 떨어지기 전에
+                    # 캐시에 남아 있는 직통 URL 이 있으면 재해석 0ms 로 즉시 입력 -ss 탐색한다
+                    cached_direct = None
+                    if not track.direct_attempted:
+                        try:
+                            cached_direct = get_cached_direct_stream_result(
+                                track.webpage_url
+                            )
+                        except Exception:
+                            cached_direct = None
+                    if cached_direct is not None and is_http_stream_url(
+                        cached_direct.url
+                    ):
+                        source_kind = "direct"
+                        track.stream_url = cached_direct.url
+                        track.http_headers = dict(cached_direct.http_headers or {})
+                        track.stream_player_client = cached_direct.player_client
+                        track.stream_from_cache = True
+                        raw_source = DirectStreamAudioSource(
+                            cached_direct.url,
+                            http_headers=dict(cached_direct.http_headers or {}),
+                            player_client=cached_direct.player_client,
+                            start_seconds=offset,
                         )
-                    track.pipe_player_client = used_client
-                    raw_source = PipedYTDLSource(
-                        track.webpage_url,
-                        player_client=used_client,
-                        start_seconds=offset,
-                    )
+                    else:
+                        source_kind = "pipe"
+                        input_seek = False   # stdin 파이프는 출력 -ss 로만 건너뛴다
+                        used_client = track.pipe_player_client
+                        if used_client is None:
+                            remembered = get_last_working_player_client()
+                            used_client = (
+                                remembered
+                                if remembered in PIPE_PLAYER_CLIENT_SEQUENCE
+                                else PIPE_PLAYER_CLIENT_SEQUENCE[0]
+                            )
+                        track.pipe_player_client = used_client
+                        raw_source = PipedYTDLSource(
+                            track.webpage_url,
+                            player_client=used_client,
+                            start_seconds=offset,
+                        )
                 elif stream_url:
+                    source_kind = "ffmpeg"
                     before = build_ffmpeg_before_options(track.http_headers)
                     seek = format_seek_seconds(offset)
                     if seek:
@@ -11357,7 +11523,9 @@ class MusicBot(commands.Bot):
 
             prebuffer = getattr(raw_source, "prebuffer", None)
             if callable(prebuffer):
+                prebuffer_started = time.monotonic()
                 buffered = await asyncio.to_thread(prebuffer)
+                prebuffer_ms = (time.monotonic() - prebuffer_started) * 1000.0
                 if buffered <= 0:
                     self._cleanup_source(raw_source)
                     raise MusicError("선택한 위치에서 재생을 시작하지 못했어요.")
@@ -11369,11 +11537,11 @@ class MusicBot(commands.Bot):
             token = state.token
             token_box = [token]
             state.token_holder = token_box
+            old_source = state.current_source
             try:
                 vc.stop()
             except Exception:
                 logger.debug("탐색 전 기존 재생 정지 중 오류(무시)", exc_info=True)
-            self._cleanup_source(state.current_source)
             state.current_source = None
             state.current_raw_source = None
             source = discord.PCMVolumeTransformer(raw_source, volume=state.volume)
@@ -11390,10 +11558,30 @@ class MusicBot(commands.Bot):
             start_reader = getattr(raw_source, "start_background_reader", None)
             if callable(start_reader):
                 start_reader()
+            # Bot UI 15.1: 이전 소스 정리는 새 재생을 막지 않도록 백그라운드로 돌린다
+            # (ffmpeg 종료·리더 스레드 합류를 기다리다 첫 소리가 늦어지던 것을 없앤다)
+            if old_source is not None:
+                try:
+                    asyncio.get_running_loop().run_in_executor(
+                        None, self._cleanup_source, old_source
+                    )
+                except Exception:
+                    self._cleanup_source(old_source)
             state.current_started_at = time.monotonic() - offset
             self._start_crossfade_watch(guild, state, track, raw_source, token, token_box)
             if was_paused:
                 vc.pause()
+            total_ms = (time.monotonic() - seek_started_at) * 1000.0
+            logger.info(
+                "탐색 완료 [seek] position_s=%.2f source=%s input_seek=%s resolve_ms=%.0f prebuffer_ms=%.0f total_ms=%.0f: %s",
+                offset,
+                source_kind,
+                "on" if (input_seek and offset > 0) else "off",
+                resolve_ms,
+                prebuffer_ms,
+                total_ms,
+                safe_title(getattr(track, "title", ""), 40),
+            )
             self.request_player_update(state, create_if_missing=True)
 
     # ----- 명령어 처리 -----
