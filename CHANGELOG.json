@@ -2,6 +2,32 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v15.0",
+      "version": "15.0",
+      "tag": "업데이트",
+      "title": "[Bot UI 15.0] 🎤 한국 신곡 가사 멀티소스 폴백 (LRCLIB → NetEase → QQ) · 📜 대기열 아래 상시 가사 카드 · ⛶ 전체화면 가사(블러 배경) · 🎛️ 가사 스타일 설정",
+      "date": "2026-12-27",
+      "summary": "유튜브 제목에 '(가사 \\I Lyrics)' 같은 이상한 구분자가 붙거나 lrclib.net 에 없는 한국 신곡도 이제 가사가 나와요. LRCLIB 다음으로 NetEase Cloud Music 과 QQ Music 을 무료·API 키 없이 차례로 찾아 싱크 가사(LRC)를 가져오고, 아티스트·길이를 엄격하게 대조해 다른 곡·커버·반주는 거릅니다(실제로 '이찬혁 - 멸종위기사랑' 이 NetEase 에서 64줄 싱크 가사로 잡혀요). 가사 카드는 대기열 바로 아래로 옮겨 PC·갤럭시 Z 폴드 펼침에서는 곡이 재생 중이면 기본으로 펼쳐 보여 주고, 휴대폰은 [🎤 가사] 바텀 시트 그대로예요. 헤더의 [⛶ 전체화면] 또는 사이드바의 [🎤 가사](싱크 가사 · 전체화면)를 누르면 화면을 꽉 채우는 Apple Music 스타일 전체화면 가사가 열려요 — 기존 앨범아트 프리블러 앰비언트 레이어 위에 깊은 스크림을 얹고, 활성 줄만 밝고 굵게 커지며 정확히 가운데로 부드럽게 따라가요(첫 줄과 마지막 줄도 중앙 정렬). 설정에는 가사 스타일(활성 줄 색 프리셋·직접 색 고르기, 글씨 두께 600~900, 글씨 크기 80~140%)이 생겼고, 설정 창은 PC 에서 2열 넓은 그리드로 바뀌며 유리 투명도 0% 에서도 글자가 비치지 않는 표면을 써요.",
+      "changes": [
+        "한국 신곡 멀티소스 가사 폴백 (Bot UI 15.0) — `fetch_lyrics(title, artist, duration)` 가 **LRCLIB** → **NetEase Cloud Music**(`/api/cloudsearch/pc` 검색 + `/api/song/lyric`) → **QQ Music**(`c.y.qq.com` 검색 + base64 LRC 가사) 순서로 무료·API 키 없이 시도한다. 각 요청 4초 타임아웃(aiohttp) · 단계별 예외는 조용히 다음 소스로 넘어가고 `/api/status`·재생을 절대 막지 않는다. 응답 `{ ok, found, synced, lines, plain, source }` 의 `source` 는 실제로 찾은 `\"lrclib\"` · `\"netease\"` · `\"qq\"` 를 정직하게 적는다",
+        "엄격한 곡 매칭 — NetEase 는 한국어 곡명 대신 영문 곡명만 줄 때가 있어(예: 멸종위기사랑 → Endangered Love) 아티스트가 맞고 길이가 ±2.5초 안일 때만 같은 곡으로 인정한다. QQ 는 `('아이유' ↔ 'IU')` 같은 한글·영문 표기 차이를 길이 일치로 보완한다. 반주·가라오케·MR·다른 아티스트의 같은 제목 커버는 `_lyrics_is_instrumental_text` · 아티스트 대조 · 길이 차이(15초 초과 폐기)로 거르고, LRC 앞머리의 작사·작곡·세션 크레딧 줄은 `_filter_external_credit_lines` 로 걷어낸다",
+        "유튜브 제목 청소 강화 `clean_youtube_title` — `(가사 \\I Lyrics)` · `(가사 | Lyrics)` · `(가사/Lyrics)` · `[가사/번역]` · `(Official Video)` · `[4K]` · `[MV]` · `(Inst.)` 처럼 괄호 안에 가사·독음·해석·번역·자막·Lyrics·MV·Official·4K·HD·Audio·Full·Live 가 있으면 구분자(`\\I`, `|`, `/`)와 상관없이 지운다. 앞뒤 장식 이모지(🎵 🔥 ★ ♪ 등)와 `Official MV : …` 같은 `:` 앞 홍보 문구도 걷어내고, `M/V`·`MV` 도 잡음으로 본다. `parse_lyrics_query(\"이찬혁 - 멸종위기사랑 (가사 \\\\I Lyrics)\")` → (`\"멸종위기사랑\"`, `\"이찬혁\"`)",
+        "메모리 LRU 캐시 `LyricsCache` 유지 — 최대 60곡 · 찾음 6시간 · 못 찾음(부정 캐시) 30분. `clear_lyrics_cache()` · `lyrics_cache_size()` · 공개 API `GET /api/lyrics?title=...&artist=...&duration=...` 그대로",
+        "대기열 아래 상시 가사 카드 — `#lyrics-panel` 을 `#queue-card`(대기열) 바로 아래로 옮긴다(흐름: NOW PLAYING → 📜 대기열 → 🎤 가사). PC(≥1025px)·갤럭시 Z 폴드 펼침(641~1024px)에서는 곡이 재생 중이면 기본으로 펼쳐 보여 주고 `NOW PLAYING` 의 `#lyrics-toggle-btn`(🎤 가사)과 헤더의 닫기로 접고 펼 수 있다. 휴대폰(≤640px)은 기존처럼 [🎤 가사] 버튼으로 여는 바텀 시트 그대로",
+        "넉넉한 가사 카드 — `min-height: 260px`, 리스트 `max-height: clamp(300px, 48vh, 560px)`, 글씨 `1.04rem × --lyric-size-scale`, 활성 줄은 밝고 굵게(`font-weight: var(--lyric-active-weight, 800)`, `transform: scale(1.03)`), 비활성 줄은 `opacity: 0.36; font-weight: 500` 으로 또렷하게 구분한다. 줄을 누르면 그 시각으로 바로 탐색(seek)",
+        "정확한 실시간 싱크 — `currentProgressSeconds()` 가 `progress.base + (performance.now() - progress.baseAt) / 1000` 으로 상태 폴링(1.5초) 사이도 보간해 250ms `lyricsTick()` 이 활성 줄을 따라간다. 일시정지↔재생 전환 때 기준점을 다시 잡아 시간이 튀지 않게 했고, 대기열 아래 인라인 카드와 전체화면(`html[data-lyrics-fs=\"1\"]`) 양쪽에서 동작한다. 활성 줄이 바뀔 때만 DOM·스크롤을 만지고, `scrollTo({ top, behavior: lite ? \"auto\" : \"smooth\" })` 로 스크롤 컨테이너만 부드럽게 움직인다(scrollIntoView 금지)",
+        "활성 줄 항상 가운데 — `.lyrics-list` 에 `padding-block: max(120px, 38%)` 안쪽 여백을 두고 `targetTop = offsetTop - clientHeight / 2 + offsetHeight / 2` 로 계산해 첫 줄과 마지막 줄도 정확히 화면 가운데로 온다. 사용자가 4초 안에 직접 스크롤하면 잠시 자동 스크롤을 멈춘다",
+        "전체화면 가사 `#lyrics-fullscreen-btn` (⛶ 전체화면) — `#lyrics-panel` 헤더에 PC·폴드·휴대폰 모두 보이는 버튼을 추가, `#lyrics-panel.is-fullscreen` + `html[data-lyrics-fs=\"1\"]` 로 `inset: 0; width: 100vw; height: 100dvh; border-radius: 0; margin: 0` 인 몰입형 Apple Music 스타일 오버레이를 연다. 같은 활성 줄 DOM·클릭 seek 를 그대로 재사용해 중복 폴링·GPU 낭비가 없다",
+        "전체화면 헤더 · 나가기 — 상단에 현재 곡 제목 · 아티스트(`#lyrics-fs-title`)와 `축소` 버튼(`#lyrics-fs-exit-btn`)을 보여 주고 `Esc` 로도 닫힌다. 닫으면 원래 탭·레이아웃으로 깔끔하게 돌아온다",
+        "전체화면 블러 배경 — `html[data-lyrics-fs=\"1\"]` 일 때 `.app { z-index: auto }`, `.ambient-bg { z-index: 70 }`, `#lyrics-panel { z-index: 80 }`, `.ambient-layer.active { opacity: 1 }` 로 기존 프리블러 앨범아트 앰비언트 레이어가 화면 전체를 덮고, 그 위에 깊은 스크림(다크 `rgba(8,10,16,0.58)` · 라이트 `rgba(240,244,250,0.66)`)을 얹는다. 가사 패널은 투명 배경이라 앨범 색감이 살아 있게 비친다. `html[data-perf=\"lite\"]` 에서는 앰비언트 없이 불투명 단색 배경 · 그림자/애니메이션 0, 라이트·다크 모두 가독성 확보",
+        "사이드바 `🎤 가사` 버튼 `#nav-lyrics-btn` — `관리 페이지` 바로 아래, `💡 이 대시보드에서 할 수 있는 것` 위에 추가(하위 라벨 `싱크 가사 · 전체화면`). 누르면 전체화면 가사를 열고, 닫으면 원래 활성 탭과 `#nav-glass-pill` 이 제자리로 돌아온다. 전체화면 중에는 이 버튼이 `.active` 가 되어 슬라이딩 글래스 알약이 그 위로 미끄러진다",
+        "`가사 스타일` 설정 (#settings-modal) — 활성 줄 색 프리셋(기본 auto · 화이트 · 스카이 · 민트 · 핑크 · 골드) + native `<input type=\"color\">` 직접 색 고르기, 글씨 두께 세그먼트(`600 보통` · `700 굵게` · `800 진하게` · `900 아주 굵게`, 기본 800), 글씨 크기 슬라이더(80~140%, 기본 100%), `기본값` 리셋. localStorage(`botui_lyric_color` · `botui_lyric_weight` · `botui_lyric_size`)에만 저장하고 CSS 변수 `--lyric-active-color` · `--lyric-active-weight` · `--lyric-size-scale` 만 바꿔 서버 왕복·GPU 부담이 없다",
+        "설정 창 넓은 2열 그리드 · 가독성 — PC(≥900px)에서 `#settings-modal` 을 `width: min(820px, 92vw)` 로 넓히고 왼쪽(테마 · 배경 효과) / 오른쪽(가사 스타일 · 재생 전환 · 애니메이션 느낌 · 성능) 2열 그리드로 배치(휴대폰은 1열 그대로). 유리 투명도 0% · 유리 블러 0px 에서도 배경 글씨가 비치지 않도록 설정 모달 배경을 `rgba(14,17,24,0.94)`(라이트 `rgba(255,255,255,0.96)`)로 고정",
+        "테스트 — `clean_youtube_title` 한국 신곡 제목·이모지·콜론 프리픽스 케이스, LRCLIB 빈 결과 → NetEase(또는 QQ) 폴백 `synced: true, source: \"netease\"` 모의 테스트, `#lyrics-panel` 이 `#queue-card` 아래인지·PC/폴드 기본 펼침·휴대폰 바텀 시트 검사, 전체화면 `#lyrics-fullscreen-btn` · `data-lyrics-fs` · `Esc` · 사이드바 `#nav-lyrics-btn` · 가사 스타일 설정 · 설정 2열 그리드 · QuickJS 부팅 스모크(가사 틱이 0→1줄로 진행하는지 확인)",
+        "버전 15.0 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟓.𝟎) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신"
+      ]
+    },
+    {
       "id": "v14.5",
       "version": "14.5",
       "tag": "업데이트",

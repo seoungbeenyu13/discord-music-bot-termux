@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime
 import gzip
 import hashlib
@@ -96,17 +97,24 @@ DASHBOARD_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Bot UI 13.4: 서버 배터리 잔량 경고 기준 — 이 값 이하(≤ 15%)이고 충전 중이 아닐 때만 경고한다
 BATTERY_WARNING_THRESHOLD_PERCENT = 15
 
-# Bot UI 14.5: 실시간 싱크 가사 (LRCLIB — 무료 · API 키 없음)
+# Bot UI 15.0: 실시간 싱크 가사 (LRCLIB → NetEase → QQ · 무료 · API 키 없음 · 각 단계 4초 타임아웃)
 LYRICS_API_GET_URL = "https://lrclib.net/api/get"
 LYRICS_API_SEARCH_URL = "https://lrclib.net/api/search"
+LYRICS_NETEASE_SEARCH_URL = "https://music.163.com/api/cloudsearch/pc"
+LYRICS_NETEASE_LYRIC_URL = "https://music.163.com/api/song/lyric"
+LYRICS_QQ_SEARCH_URL = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp"
+LYRICS_QQ_LYRIC_URL = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
+LYRICS_SOURCE_ORDER = ("lrclib", "netease", "qq")
 LYRICS_TIMEOUT_SECONDS = 4.0
 LYRICS_CACHE_MAX_ENTRIES = 60
 LYRICS_CACHE_TTL_SECONDS = 6 * 60 * 60           # 찾은 가사는 6시간 캐시
-LYRICS_NEGATIVE_CACHE_TTL_SECONDS = 30 * 60      # 못 찾은 곡도 30분 캐시 (lrclib.net 도배 방지)
-LYRICS_USER_AGENT = "Bot UI 14.5 (Discord music bot dashboard)"
+LYRICS_NEGATIVE_CACHE_TTL_SECONDS = 30 * 60      # 못 찾은 곡도 30분 캐시 (가사 서버 도배 방지)
+LYRICS_USER_AGENT = "Bot UI 15.0 (Discord music bot dashboard)"
 LYRICS_MAX_QUERY_LENGTH = 120
 LYRICS_DURATION_TOLERANCE_SECONDS = 2.5
 LYRICS_DURATION_MAX_DIFF_SECONDS = 15.0
+LYRICS_NETEASE_HEADERS = {"Referer": "https://music.163.com/"}
+LYRICS_QQ_HEADERS = {"Referer": "https://y.qq.com/"}
 
 # Bot UI 14.5: 허용 사용자 이름 캐시 — 봇 재시작 직후 Discord 캐시가 비어 있어도
 # 백그라운드 `fetch_user` 조회로 이름(F2X 등)을 되찾아 캐시에 기억한다 (/api/status 는 기다리지 않음)
@@ -3763,6 +3771,12 @@ _LYRICS_BRACKET_RE = re.compile(r"[\[\(\{【]([^\[\]\(\)\{\}【】]*)[\]\)\}】]
 _LYRICS_FEAT_RE = re.compile(r"\s+(?:feat\.?|ft\.?)\s+.*$", re.IGNORECASE)
 _LYRICS_SPACE_RE = re.compile(r"\s+")
 _LYRICS_EDGE_JUNK_RE = re.compile(r"^[\s\-–—:|·/]+|[\s\-–—:|·/]+$")
+# Bot UI 15.0: 앞뒤 장식 이모지·기호(🎵 🔥 ★ ♪ 등)와 `:` 앞 홍보 문구(Official MV : …)까지 걷어낸다
+_LYRICS_EDGE_DECOR_RE = re.compile(
+    r"^[\s\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u2190-\u21FF\u25A0-\u25FF\u266A-\u266C\-–—:|·/★☆♥♡]+|"
+    r"[\s\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u2190-\u21FF\u25A0-\u25FF\u266A-\u266C\-–—:|·/★☆♥♡]+$"
+)
+_LYRICS_HYPE_PREFIX_RE = re.compile(r"^([^:：]{1,40}?)\s*[:：]\s*(.+)$")
 _LYRICS_TITLE_SPLIT_RE = re.compile(r"\s+[-–—]\s+")
 _LYRICS_TOPIC_SUFFIX_RE = re.compile(r"\s*-\s*topic\s*$", re.IGNORECASE)
 _LYRICS_OFFICIAL_SUFFIX_RE = re.compile(
@@ -3806,14 +3820,49 @@ def _lyrics_bracket_is_noise(inner: str) -> bool:
     for token in tokens:
         if token in _LYRICS_NOISE_TOKENS:
             return True
+    # Bot UI 15.0: `M/V` · `MV` 처럼 `/` 로 갈라진 뮤직비디오 표기도 잡음으로 본다
+    if "".join(tokens) in ("mv", "mvs", "officialmv", "officialmvs"):
+        return True
+    return False
+
+
+def _strip_lyrics_edge_decor(text: str) -> str:
+    """앞뒤의 장식 이모지·기호를 걷어내고 공백을 정리한다."""
+    cleaned = _LYRICS_EDGE_DECOR_RE.sub("", str(text or ""))
+    return _LYRICS_SPACE_RE.sub(" ", cleaned).strip()
+
+
+def _lyrics_is_instrumental_text(*texts: Any) -> bool:
+    """제목·앨범명이 반주·MR·가라오케 판인지 판단한다 (원곡 가사와 섞이지 않게 거른다)."""
+    for raw in texts:
+        low = str(raw or "").lower().strip()
+        if not low:
+            continue
+        for keyword in ("instrumental", "karaoke", "inst.", "(inst", "[inst", "반주", "伴奏", "mr version", "mr ver"):
+            if keyword in low:
+                return True
+        tokens = {token for token in _LYRICS_TOKEN_SPLIT_RE.split(low) if token}
+        if tokens & {"inst", "instrumental", "karaoke"}:
+            return True
     return False
 
 
 def clean_youtube_title(raw: Any) -> str:
-    """유튜브 제목에서 (Official Video) · [MV] · (가사/독음/해석) · [4K] · ft. 같은 잡음을 걷어낸다."""
+    """유튜브 제목에서 (Official Video) · [MV] · (가사 \\I Lyrics) · [4K] · ft. · 앞뒤 장식 이모지와 `:` 앞 홍보 문구를 걷어낸다."""
     text = str(raw or "").strip()
     if not text:
         return ""
+    text = _strip_lyrics_edge_decor(text)
+    # Bot UI 15.0: `Official MV : 아티스트 - 곡명` 처럼 `:` 앞이 홍보 문구면 떼어 낸다
+    for _ in range(2):
+        match = _LYRICS_HYPE_PREFIX_RE.match(text)
+        if not match:
+            break
+        prefix = match.group(1).strip()
+        rest = match.group(2).strip()
+        if not prefix or not rest or not _lyrics_bracket_is_noise(prefix):
+            break
+        text = _strip_lyrics_edge_decor(rest)
     for _ in range(4):
         def _replace(match: "re.Match[str]") -> str:
             return " " if _lyrics_bracket_is_noise(match.group(1)) else match.group(0)
@@ -3825,8 +3874,8 @@ def clean_youtube_title(raw: Any) -> str:
     text = _LYRICS_FEAT_RE.sub("", text)
     text = _LYRICS_SPACE_RE.sub(" ", text).strip()
     text = _LYRICS_EDGE_JUNK_RE.sub("", text)
-    text = _LYRICS_SPACE_RE.sub(" ", text).strip()
-    return text
+    text = _strip_lyrics_edge_decor(text)
+    return _LYRICS_SPACE_RE.sub(" ", text).strip()
 
 
 def clean_lyrics_artist(raw: Any) -> str:
@@ -3962,14 +4011,14 @@ def lyrics_cache_size() -> int:
     return len(_LYRICS_CACHE)
 
 
-def _empty_lyrics_result() -> Dict[str, Any]:
+def _empty_lyrics_result(source: str = "lrclib") -> Dict[str, Any]:
     return {
         "ok": True,
         "found": False,
         "synced": False,
         "lines": [],
         "plain": "",
-        "source": "lrclib",
+        "source": source,
     }
 
 
@@ -4075,13 +4124,17 @@ def _build_lyrics_payload(record: Any) -> Dict[str, Any]:
     }
 
 
-async def _lrclib_get_json(url: str, params: Dict[str, Any]) -> Any:
-    """LRCLIB 에 GET 요청을 보내고 JSON 을 돌려준다. 404·타임아웃·네트워크 오류는 None."""
+async def _lyrics_http_get_json(
+    url: str, params: Optional[Dict[str, Any]], headers: Dict[str, str]
+) -> Any:
+    """가사 소스 공통 GET JSON — 4초 타임아웃 · 404·네트워크 오류는 None (예외 안 던짐)."""
     timeout = aiohttp.ClientTimeout(total=LYRICS_TIMEOUT_SECONDS)
-    headers = {"Accept": "application/json", "User-Agent": LYRICS_USER_AGENT}
+    merged_headers = {"Accept": "application/json", "User-Agent": LYRICS_USER_AGENT}
+    if headers:
+        merged_headers.update(headers)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, params=params, headers=headers) as response:
+            async with session.get(url, params=params, headers=merged_headers) as response:
                 if response.status != 200:
                     return None
                 try:
@@ -4091,8 +4144,23 @@ async def _lrclib_get_json(url: str, params: Dict[str, Any]) -> Any:
     except asyncio.CancelledError:
         raise
     except Exception:
-        logger.debug("LRCLIB 가사 요청 실패(무시): %s", url, exc_info=True)
+        logger.debug("가사 요청 실패(무시): %s", url, exc_info=True)
         return None
+
+
+async def _lrclib_get_json(url: str, params: Dict[str, Any]) -> Any:
+    """LRCLIB 에 GET 요청을 보내고 JSON 을 돌려준다. 404·타임아웃·네트워크 오류는 None."""
+    return await _lyrics_http_get_json(url, params, {})
+
+
+async def _netease_get_json(url: str, params: Optional[Dict[str, Any]] = None) -> Any:
+    """NetEase Cloud Music (music.163.com) 공개 JSON — User-Agent·Referer 헤더 포함."""
+    return await _lyrics_http_get_json(url, params, LYRICS_NETEASE_HEADERS)
+
+
+async def _qq_get_json(url: str, params: Optional[Dict[str, Any]] = None) -> Any:
+    """QQ Music (y.qq.com) 공개 JSON — User-Agent·Referer 헤더 포함."""
+    return await _lyrics_http_get_json(url, params, LYRICS_QQ_HEADERS)
 
 
 async def _lookup_lyrics(
@@ -4133,12 +4201,431 @@ async def _lookup_lyrics(
     return _empty_lyrics_result()
 
 
-async def fetch_lyrics(title: Any, artist: Any = "", duration: Any = None) -> Dict[str, Any]:
-    """Bot UI 14.5: 곡 제목·아티스트·길이로 LRCLIB 에서 싱크 가사(LRC) 또는 일반 가사를 찾는다.
+# ---------------------------------------------------------------------------
+# Bot UI 15.0: 한국 신곡 가사 멀티소스 폴백 — NetEase Cloud Music · QQ Music (무료 · API 키 없음)
+# ---------------------------------------------------------------------------
+_LYRICS_CREDIT_LINE_RE = re.compile(
+    r"^(?:作词|作曲|编曲|词|曲|制作人|混音|录音|母带|吉他|贝斯|鼓|键盘|钢琴|和声|伴唱|人声|"
+    r"background vocals|bass|drum|drums|percussion|guitar|piano|keyboard|synthesizer|"
+    r"producer|composed by|arranged by|written by|lyrics by|mixed by|mastered by|recorded by|"
+    r"vocals|chorus|strings|brass|composer|arranger|mixing|mastering|recorded|engineer|"
+    r"작사|작곡|편곡|믹싱|마스터링)\s*[:：]",
+    re.IGNORECASE,
+)
 
-    반환 모양은 항상 `{ ok, found, synced, lines: [{time, text}], plain, source: "lrclib" }` 이고
-    타임아웃·네트워크 오류에서도 예외를 던지지 않고 `{ ok: True, found: False }` 를 돌려준다.
-    결과는 메모리 LRU 캐시(최대 60개 · 찾음 6시간 · 못 찾음 30분)에 저장해 lrclib.net 을 반복 호출하지 않는다.
+
+def _lyrics_text_tokens(text: str) -> Set[str]:
+    cleaned = clean_youtube_title(text).lower()
+    return {token for token in _LYRICS_TOKEN_SPLIT_RE.split(cleaned) if token}
+
+
+def _lyrics_title_matches(expected: str, candidates: Sequence[Any]) -> bool:
+    """검색어 곡명과 후보 곡명(이름·별칭)을 토큰 포함 관계로 꼼꼼히 비교한다."""
+    expected_clean = clean_youtube_title(expected).lower()
+    if not expected_clean:
+        return True
+    expected_tokens = _lyrics_text_tokens(expected_clean)
+    if not expected_tokens:
+        return True
+    for candidate in candidates:
+        if not isinstance(candidate, str) or not candidate.strip():
+            continue
+        candidate_clean = clean_youtube_title(candidate).lower()
+        if not candidate_clean:
+            continue
+        if expected_clean in candidate_clean or candidate_clean in expected_clean:
+            return True
+        candidate_tokens = _lyrics_text_tokens(candidate_clean)
+        if not candidate_tokens:
+            continue
+        if candidate_tokens <= expected_tokens or expected_tokens <= candidate_tokens:
+            return True
+        if expected_tokens & candidate_tokens:
+            return True
+    return False
+
+
+def _filter_external_credit_lines(lines: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """NetEase·QQ LRC 앞머리의 작사·작곡·편곡·세션 크레딧 줄을 걷어낸다."""
+    filtered: List[Dict[str, Any]] = []
+    for line in lines:
+        text = str(line.get("text") or "").strip()
+        if text and _LYRICS_CREDIT_LINE_RE.match(text):
+            continue
+        filtered.append(line)
+    return filtered
+
+
+def _build_external_lyrics_payload(lyric_raw: Any, source: str) -> Dict[str, Any]:
+    """LRC 문자열(또는 dict.lrc.lyric)을 공통 `{ok, found, synced, lines, plain, source}` 로 바꾼다."""
+    lrc_text = ""
+    if isinstance(lyric_raw, str):
+        lrc_text = lyric_raw
+    elif isinstance(lyric_raw, dict):
+        lrc = lyric_raw.get("lrc")
+        if isinstance(lrc, dict) and isinstance(lrc.get("lyric"), str):
+            lrc_text = lrc.get("lyric") or ""
+        elif isinstance(lrc, str):
+            lrc_text = lrc
+        elif isinstance(lyric_raw.get("lyric"), str):
+            lrc_text = lyric_raw.get("lyric") or ""
+    if not lrc_text or not lrc_text.strip():
+        return _empty_lyrics_result(source)
+    lines = _filter_external_credit_lines(parse_lrc(lrc_text))
+    plain = "\n".join(line["text"] for line in lines).strip() if lines else ""
+    if not lines and not plain:
+        return _empty_lyrics_result(source)
+    return {
+        "ok": True,
+        "found": True,
+        "synced": bool(lines),
+        "lines": lines,
+        "plain": plain,
+        "source": source,
+    }
+
+
+def _netease_song_title_names(song: Dict[str, Any]) -> List[str]:
+    names: List[str] = []
+    for key in ("name", "alias", "transNames", "trans"):
+        val = song.get(key)
+        if isinstance(val, str) and val.strip():
+            names.append(val.strip())
+        elif isinstance(val, (list, tuple)):
+            names.extend(str(item).strip() for item in val if isinstance(item, str) and item.strip())
+    return names
+
+
+def _netease_song_artist_names(song: Dict[str, Any]) -> List[str]:
+    names: List[str] = []
+    for key in ("ar", "artists"):
+        for artist in song.get(key) or []:
+            if not isinstance(artist, dict):
+                continue
+            for field in ("name", "alias"):
+                val = artist.get(field)
+                if isinstance(val, str) and val.strip():
+                    names.append(val.strip())
+                elif isinstance(val, (list, tuple)):
+                    names.extend(str(item).strip() for item in val if isinstance(item, str) and item.strip())
+            tns = artist.get("tns")
+            if isinstance(tns, str) and tns.strip():
+                names.append(tns.strip())
+            elif isinstance(tns, (list, tuple)):
+                names.extend(str(item).strip() for item in tns if isinstance(item, str) and item.strip())
+    return names
+
+
+def _netease_song_duration(song: Dict[str, Any]) -> Optional[float]:
+    for key in ("dt", "duration", "interval"):
+        raw = song.get(key)
+        if raw is None:
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(value) or value <= 0:
+            continue
+        return value / 1000.0 if value > 1000.0 else value
+    return None
+
+
+def _score_netease_song(
+    song: Dict[str, Any], title: str, artist: str, duration: Optional[float], rank: int = 0
+) -> Optional[float]:
+    if not isinstance(song, dict) or not song.get("id"):
+        return None
+    title_names = _netease_song_title_names(song)
+    if not title_names:
+        return None
+    album = song.get("album") if isinstance(song.get("album"), dict) else {}
+    if _lyrics_is_instrumental_text(*title_names, album.get("name") if album else ""):
+        return None
+    song_dur = _netease_song_duration(song)
+    dur_diff = abs(song_dur - duration) if (duration and song_dur) else None
+    if dur_diff is not None and dur_diff > LYRICS_DURATION_MAX_DIFF_SECONDS:
+        return None
+    title_ok = _lyrics_title_matches(title, title_names)
+    artist_names = _netease_song_artist_names(song)
+    artist_ok = True
+    if artist and artist_names:
+        artist_ok = any(_lyrics_artist_matches(artist, name) for name in artist_names)
+    if not title_ok:
+        # NetEase 는 한국어 곡명 대신 영문 곡명만 줄 때가 있다 (예: 멸종위기사랑 → Endangered Love).
+        # 아티스트가 맞고 길이가 2.5초 이내로 일치할 때만 같은 곡으로 인정한다 (커버·다른 곡 거르기).
+        if not (
+            artist
+            and artist_names
+            and artist_ok
+            and dur_diff is not None
+            and dur_diff <= LYRICS_DURATION_TOLERANCE_SECONDS
+        ):
+            return None
+    elif artist and artist_names and not artist_ok:
+        return None
+    score = 100.0 if title_ok else 0.0
+    if artist_ok and artist and artist_names:
+        score += 60.0
+    if dur_diff is not None:
+        if dur_diff <= LYRICS_DURATION_TOLERANCE_SECONDS:
+            score += 80.0
+        elif dur_diff <= 6.0:
+            score += 30.0
+    score -= rank * 2.0
+    return score
+
+
+def pick_best_netease_song(
+    songs: Any,
+    title: str = "",
+    artist: str = "",
+    duration: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    if not isinstance(songs, list):
+        return None
+    best: Optional[Dict[str, Any]] = None
+    best_score: Optional[float] = None
+    for rank, song in enumerate(songs):
+        if not isinstance(song, dict):
+            continue
+        score = _score_netease_song(song, title, artist, duration, rank)
+        if score is None:
+            continue
+        if best_score is None or score > best_score:
+            best = song
+            best_score = score
+    return best
+
+
+async def _lookup_lyrics_netease(
+    track_name: str, artist_name: str, duration: Optional[float]
+) -> Dict[str, Any]:
+    """NetEase Cloud Music 검색 → song/lyric (한국어 곡명·영문 곡명 모두 커버)."""
+    queries: List[str] = []
+    if artist_name:
+        queries.append((artist_name + " " + track_name).strip())
+    queries.append(track_name)
+    seen: Set[str] = set()
+    for query in queries:
+        q = query.strip()
+        if not q or q.lower() in seen:
+            continue
+        seen.add(q.lower())
+        data = await _netease_get_json(
+            LYRICS_NETEASE_SEARCH_URL, {"s": q, "type": 1, "limit": 10, "offset": 0}
+        )
+        raw_songs = None
+        if isinstance(data, dict):
+            result = data.get("result")
+            if isinstance(result, dict):
+                raw_songs = result.get("songs")
+        best = pick_best_netease_song(raw_songs, track_name, artist_name, duration)
+        if best is None:
+            continue
+        lyric = await _netease_get_json(
+            LYRICS_NETEASE_LYRIC_URL, {"id": best.get("id"), "lv": -1, "tv": -1}
+        )
+        payload = _build_external_lyrics_payload(lyric, "netease")
+        if payload.get("found"):
+            return payload
+    return _empty_lyrics_result("netease")
+
+
+def _qq_song_title_names(song: Dict[str, Any]) -> List[str]:
+    names: List[str] = []
+    for key in ("name", "title", "subtitle"):
+        val = song.get(key)
+        if isinstance(val, str) and val.strip():
+            names.append(val.strip())
+    return names
+
+
+def _qq_song_artist_names(song: Dict[str, Any]) -> List[str]:
+    names: List[str] = []
+    for key in ("singer", "singers"):
+        for artist in song.get(key) or []:
+            if isinstance(artist, dict) and isinstance(artist.get("name"), str) and artist["name"].strip():
+                names.append(artist["name"].strip())
+    return names
+
+
+def _qq_song_duration(song: Dict[str, Any]) -> Optional[float]:
+    raw = song.get("interval")
+    if raw is None:
+        raw = song.get("duration")
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return value / 1000.0 if value > 1000.0 else value
+
+
+def _score_qq_song(
+    song: Dict[str, Any], title: str, artist: str, duration: Optional[float], rank: int = 0
+) -> Optional[float]:
+    if not isinstance(song, dict):
+        return None
+    if not (song.get("mid") or song.get("songmid")):
+        return None
+    title_names = _qq_song_title_names(song)
+    if not title_names:
+        return None
+    if _lyrics_is_instrumental_text(*title_names):
+        return None
+    song_dur = _qq_song_duration(song)
+    dur_diff = abs(song_dur - duration) if (duration and song_dur) else None
+    if dur_diff is not None and dur_diff > LYRICS_DURATION_MAX_DIFF_SECONDS:
+        return None
+    title_ok = _lyrics_title_matches(title, title_names)
+    artist_names = _qq_song_artist_names(song)
+    artist_ok = True
+    if artist and artist_names:
+        artist_ok = any(_lyrics_artist_matches(artist, name) for name in artist_names)
+    if not title_ok:
+        if not (
+            artist
+            and artist_names
+            and artist_ok
+            and dur_diff is not None
+            and dur_diff <= LYRICS_DURATION_TOLERANCE_SECONDS
+        ):
+            return None
+    elif artist and artist_names and not artist_ok:
+        # 아이유 ↔ IU 처럼 한글·영문 표기가 다르면 길이가 정확히 맞을 때만 허용한다
+        if not (dur_diff is not None and dur_diff <= LYRICS_DURATION_TOLERANCE_SECONDS):
+            return None
+    score = 100.0 if title_ok else 0.0
+    if artist_ok and artist and artist_names:
+        score += 60.0
+    if dur_diff is not None:
+        if dur_diff <= LYRICS_DURATION_TOLERANCE_SECONDS:
+            score += 80.0
+        elif dur_diff <= 6.0:
+            score += 30.0
+    score -= rank * 2.0
+    return score
+
+
+def pick_best_qq_song(
+    songs: Any,
+    title: str = "",
+    artist: str = "",
+    duration: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    if not isinstance(songs, list):
+        return None
+    best: Optional[Dict[str, Any]] = None
+    best_score: Optional[float] = None
+    for rank, song in enumerate(songs):
+        if not isinstance(song, dict):
+            continue
+        score = _score_qq_song(song, title, artist, duration, rank)
+        if score is None:
+            continue
+        if best_score is None or score > best_score:
+            best = song
+            best_score = score
+    return best
+
+
+def _decode_qq_lyric_text(payload: Any) -> str:
+    """QQ Music 가사 응답(base64 lyric)을 UTF-8 LRC 문자열로 푼다."""
+    if not isinstance(payload, dict):
+        return ""
+    raw = payload.get("lyric")
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    text = raw
+    try:
+        decoded = base64.b64decode(raw, validate=False).decode("utf-8", "replace")
+        if "[" in decoded and "]" in decoded:
+            text = decoded
+    except Exception:
+        text = raw
+    return html.unescape(text).replace("&#58;", ":").replace("&#10;", "\n")
+
+
+async def _lookup_lyrics_qq(
+    track_name: str, artist_name: str, duration: Optional[float]
+) -> Dict[str, Any]:
+    """QQ Music 검색 → 가사(base64 LRC) — 한국 곡명·아티스트 표기가 그대로 들어온다."""
+    queries: List[str] = []
+    if artist_name:
+        queries.append((artist_name + " " + track_name).strip())
+    queries.append(track_name)
+    seen: Set[str] = set()
+    for query in queries:
+        q = query.strip()
+        if not q or q.lower() in seen:
+            continue
+        seen.add(q.lower())
+        data = await _qq_get_json(
+            LYRICS_QQ_SEARCH_URL,
+            {"w": q, "format": "json", "n": 10, "cr": 1, "p": 1, "new_json": 1},
+        )
+        raw_songs = None
+        if isinstance(data, dict):
+            data_block = data.get("data")
+            if isinstance(data_block, dict):
+                song_block = data_block.get("song")
+                if isinstance(song_block, dict):
+                    raw_songs = song_block.get("list")
+        best = pick_best_qq_song(raw_songs, track_name, artist_name, duration)
+        if best is None:
+            continue
+        mid = best.get("mid") or best.get("songmid")
+        lyric = await _qq_get_json(
+            LYRICS_QQ_LYRIC_URL,
+            {
+                "songmid": mid,
+                "format": "json",
+                "nobase64": 0,
+                "g_tk": 5381,
+                "loginUin": 0,
+                "hostUin": 0,
+                "inCharset": "utf8",
+                "outCharset": "utf-8",
+            },
+        )
+        payload = _build_external_lyrics_payload(_decode_qq_lyric_text(lyric), "qq")
+        if payload.get("found"):
+            return payload
+    return _empty_lyrics_result("qq")
+
+
+async def _lookup_lyrics_sources(
+    track_name: str, artist_name: str, duration: Optional[float]
+) -> Dict[str, Any]:
+    """LRCLIB → NetEase → QQ 순서로 시도한다. 각 단계 실패·타임아웃은 조용히 다음 소스로."""
+    for lookup in (_lookup_lyrics, _lookup_lyrics_netease, _lookup_lyrics_qq):
+        try:
+            result = await lookup(track_name, artist_name, duration)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug(
+                "가사 소스 조회 실패(무시): %s", getattr(lookup, "__name__", lookup), exc_info=True
+            )
+            continue
+        if isinstance(result, dict) and result.get("found"):
+            return result
+    return _empty_lyrics_result()
+
+
+async def fetch_lyrics(title: Any, artist: Any = "", duration: Any = None) -> Dict[str, Any]:
+    """Bot UI 15.0: 곡 제목·아티스트·길이로 싱크 가사(LRC) 또는 일반 가사를 찾는다.
+
+    LRCLIB → NetEase Cloud Music → QQ Music 순서의 무료·API 키 없는 멀티소스 폴백이며
+    반환 모양은 항상 `{ ok, found, synced, lines: [{time, text}], plain, source }`
+    (`source` 는 실제로 찾은 소스: "lrclib" · "netease" · "qq").
+    각 요청 4초 타임아웃 · 타임아웃·네트워크 오류에서도 예외를 던지지 않고
+    `{ ok: True, found: False }` 를 돌려준다. 결과는 메모리 LRU 캐시(최대 60개 · 찾음 6시간 · 못 찾음 30분)에
+    저장해 가사 서버를 반복 호출하지 않는다.
     """
     track_name, artist_name = parse_lyrics_query(title, artist)
     if not track_name:
@@ -4149,11 +4636,11 @@ async def fetch_lyrics(title: Any, artist: Any = "", duration: Any = None) -> Di
     if cached is not None:
         return cached
     try:
-        result = await _lookup_lyrics(track_name, artist_name, dur)
+        result = await _lookup_lyrics_sources(track_name, artist_name, dur)
     except asyncio.CancelledError:
         raise
     except Exception:
-        logger.debug("LRCLIB 가사 조회 중 오류(무시)", exc_info=True)
+        logger.debug("가사 조회 중 오류(무시)", exc_info=True)
         result = _empty_lyrics_result()
     ttl = LYRICS_CACHE_TTL_SECONDS if result.get("found") else LYRICS_NEGATIVE_CACHE_TTL_SECONDS
     _LYRICS_CACHE.put(key, result, ttl)
@@ -6416,6 +6903,7 @@ h2, h3, p { margin: 0; }
   font-size: 0.86rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap;
 }
 .nav-btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
+.nav-lyrics-emoji { width: 16px; flex: 0 0 16px; font-size: 14px; line-height: 1; text-align: center; }
 .nav-btn:hover { background: linear-gradient(135deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.04) 100%); color: var(--text); }
 [data-theme="light"] .nav-btn:hover { background: linear-gradient(135deg, rgba(15,23,42,0.07) 0%, rgba(15,23,42,0.03) 100%); color: #0f172a; }
 .nav-btn.active { background: transparent; color: #ffffff; text-shadow: 0 1px 2px rgba(0,0,0,0.35); }
@@ -7358,7 +7846,26 @@ __ADMIN_STYLE__
 /* ── Bot UI 12.0: ⚙️ 설정 모달 (테마 · 배경 효과 · 애니메이션 느낌 · 계정 · 로그아웃) ── */
 .settings-backdrop { position: fixed; inset: 0; z-index: 70; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.22s ease; }
 .settings-backdrop.open { opacity: 1; pointer-events: auto; }
-.settings-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(var(--motion-scale-from, 0.98)); width: min(92vw, 420px); max-height: 86vh; overflow-y: auto; background: var(--surface-modal); color: var(--text); border: 1px solid var(--glass-edge); border-radius: 20px; padding: 18px 18px 16px; box-shadow: var(--glass-rim), var(--shadow-sheet); backdrop-filter: none; -webkit-backdrop-filter: none; opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 0.22s ease, transform var(--motion-dur, 300ms) var(--ease-spring), visibility 0s linear var(--motion-dur, 300ms); }
+.settings-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(var(--motion-scale-from, 0.98)); width: min(92vw, 460px); max-height: 88vh; overflow-y: auto; background: rgba(14, 17, 24, 0.94); color: var(--text); border: 1px solid var(--glass-edge); border-radius: 20px; padding: 18px 18px 16px; box-shadow: var(--glass-rim), var(--shadow-sheet); backdrop-filter: none; -webkit-backdrop-filter: none; opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 0.22s ease, transform var(--motion-dur, 300ms) var(--ease-spring), visibility 0s linear var(--motion-dur, 300ms); }
+/* Bot UI 15.0: 설정 모달은 유리 투명도 0% · 유리 블러 0px 에서도 글자가 비치지 않는 불투명한 표면을 쓴다 */
+[data-theme="light"] .settings-modal { background: rgba(255, 255, 255, 0.96); }
+/* Bot UI 15.0: PC(≥900px)는 넓은 2열 그리드 — 왼쪽 테마·배경 효과 / 오른쪽 가사 스타일·재생 전환·애니메이션·성능 */
+.settings-grid { display: flex; flex-direction: column; }
+.settings-col { display: flex; flex-direction: column; min-width: 0; }
+.settings-col > .settings-section:first-child { border-top: 1px solid var(--border); }
+@media (min-width: 900px) {
+  .settings-modal { width: min(820px, 92vw); max-width: min(820px, 92vw); }
+  .settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 20px; align-items: start; }
+}
+/* Bot UI 15.0: 가사 스타일 — 색상 스와치 · 글씨 두께 세그먼트 · 크기 슬라이더 */
+.lyric-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lyric-swatch { appearance: none; width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--border-strong); padding: 0; cursor: pointer; background-color: #94a3b8; background-image: none; }
+.lyric-swatch[data-lyric-color="auto"] { background-color: #64748b; background-image: linear-gradient(135deg, #ffffff 50%, #0f172a 50%); }
+.lyric-swatch.active { outline: 2px solid var(--text); outline-offset: 2px; }
+.lyric-color-picker { width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--border-strong); padding: 0; background: transparent; cursor: pointer; }
+#lyric-weight-seg { grid-template-columns: repeat(4, 1fr); }
+#lyric-weight-seg .lyric-weight-opt { font-size: clamp(0.64rem, 0.9vw, 0.74rem); padding: 8px 2px; overflow: hidden; text-overflow: ellipsis; }
+.lyric-style-hint { font-size: 0.7rem; color: var(--muted-2); line-height: 1.45; }
 .settings-modal.open { opacity: 1; pointer-events: auto; visibility: visible; transform: translate(-50%, -50%) scale(1); transition: opacity 0.22s ease, transform var(--motion-dur, 300ms) var(--ease-spring), visibility 0s; }
 /* Bot UI 14.2: 설정 모달이 실제로 열려 있을 때만 backdrop-filter — 닫힌(visibility: hidden) 상태엔 블러 레이어 0 */
 .settings-modal.open:not(.is-closing) { backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); }
@@ -7730,34 +8237,52 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   .nav-desc, .side-guide { display: none; }
 }
 
-/* ── Bot UI 14.5: 실시간 싱크 가사 패널 (LRCLIB · NOW PLAYING 아래 카드 / 휴대폰은 바텀 시트) ── */
+/* ── Bot UI 15.0: 실시간 싱크 가사 패널 — 대기열 아래 카드(PC·폴드 기본 펼침) / 휴대폰 바텀 시트 / 전체화면 ── */
 .now-head-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .lyrics-toggle { height: 28px; padding: 0 10px; font-size: 0.72rem; font-weight: 700; }
 .lyrics-toggle[aria-expanded="true"] { border-color: var(--border-strong); background-image: none; background-color: var(--surface-hover-2); }
 .lyrics-backdrop { display: none; }
-.lyrics-card { display: flex; flex-direction: column; gap: 4px; }
+.lyrics-card { display: flex; flex-direction: column; gap: 4px; min-height: 260px; }
 .lyrics-card[hidden] { display: none !important; }
 .lyrics-head { margin-bottom: 2px; }
 .lyrics-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--surface-tint); border: 1px solid var(--border); font-size: 0.62rem; font-weight: 800; color: var(--muted); letter-spacing: 0; }
 .lyrics-badge[hidden] { display: none !important; }
 .lyrics-status, .lyrics-empty { padding: 10px 4px 8px; text-align: center; font-size: 0.82rem; color: var(--muted); }
 .lyrics-status[hidden], .lyrics-empty[hidden], .lyrics-list[hidden], .lyrics-plain[hidden] { display: none !important; }
-.lyrics-list { display: flex; flex-direction: column; gap: 2px; max-height: min(46vh, 360px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 6px 2px; }
-.lyrics-line {
-  appearance: none; display: block; width: 100%; border: 0; background: transparent; color: var(--muted);
-  font-family: inherit; font-size: 0.92rem; font-weight: 600; line-height: 1.5; text-align: left;
-  padding: 6px 10px; border-radius: 10px; cursor: pointer; word-break: keep-all; overflow-wrap: anywhere;
-  transition: color 0.18s ease, background-color 0.18s ease;
+/* Bot UI 15.0: 첫 줄과 마지막 줄도 정확히 가운데로 올 수 있게 위·아래 안쪽 여백을 크게 둔다 */
+.lyrics-list {
+  position: relative; display: flex; flex-direction: column; gap: 2px;
+  flex: 1 1 auto; min-height: 200px; max-height: clamp(300px, 48vh, 560px);
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  padding: 6px 2px; padding-block: max(120px, 38%);
 }
-.lyrics-line:hover { color: var(--text); background: var(--surface-hover); }
-.lyrics-line.is-active { color: var(--text); font-weight: 800; background: var(--surface-hover-2); box-shadow: inset 3px 0 0 var(--white); }
-.lyrics-plain { white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; font-size: 0.9rem; line-height: 1.65; color: var(--text); padding: 6px 10px 10px; max-height: min(46vh, 360px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-[data-theme="light"] .lyrics-line { color: #475569; }
-[data-theme="light"] .lyrics-line:hover { color: #0f172a; background: rgba(15,23,42,0.05); }
-[data-theme="light"] .lyrics-line.is-active { color: #0f172a; background: rgba(15,23,42,0.07); box-shadow: inset 3px 0 0 #0f172a; }
+.lyrics-line {
+  appearance: none; display: block; width: 100%; border: 0; background: transparent; color: var(--text);
+  font-family: inherit; font-size: calc(1.04rem * var(--lyric-size-scale, 1)); font-weight: 500; line-height: 1.5; text-align: left;
+  opacity: 0.36; padding: 8px 12px; border-radius: 12px; cursor: pointer; word-break: keep-all; overflow-wrap: anywhere;
+  transition: color 0.18s ease, opacity 0.18s ease, background-color 0.18s ease, transform 0.18s ease, font-size 0.18s ease;
+}
+.lyrics-line:hover { opacity: 0.72; background: var(--surface-hover); }
+.lyrics-line.is-active {
+  opacity: 1; color: var(--lyric-active-color, #ffffff); font-weight: var(--lyric-active-weight, 800);
+  background: var(--surface-hover-2); box-shadow: inset 3px 0 0 var(--lyric-active-color, var(--white));
+  transform: scale(1.03); transform-origin: left center;
+  text-shadow: 0 0 18px rgba(255,255,255,0.22);
+}
+.lyrics-plain { white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; font-size: calc(0.92rem * var(--lyric-size-scale, 1)); line-height: 1.7; color: var(--text); padding: 6px 10px 10px; max-height: clamp(300px, 48vh, 560px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+[data-theme="light"] .lyrics-line { color: #0f172a; }
+[data-theme="light"] .lyrics-line:hover { background: rgba(15,23,42,0.05); }
+[data-theme="light"] .lyrics-line.is-active { color: var(--lyric-active-color, #0f172a); background: rgba(15,23,42,0.07); box-shadow: inset 3px 0 0 var(--lyric-active-color, #0f172a); text-shadow: none; }
 [data-theme="light"] .lyrics-badge { color: #475569; }
+.lyrics-fs-btn { font-weight: 700; }
+.lyrics-fs-head { display: none; }
+.lyrics-fs-meta { min-width: 0; flex: 1 1 auto; }
+.lyrics-fs-title { font-size: clamp(0.92rem, 1.5vw, 1.12rem); font-weight: 800; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; text-shadow: 0 1px 10px rgba(0,0,0,0.35); }
+.lyrics-fs-exit { appearance: none; flex: 0 0 auto; border: 1px solid var(--border-strong); background: var(--surface-tint); color: var(--text); font-size: 0.8rem; font-weight: 700; padding: 7px 14px; border-radius: 999px; cursor: pointer; }
+.lyrics-fs-exit:hover { background: var(--surface-hover-2); }
+[data-theme="light"] .lyrics-fs-title { text-shadow: none; }
 @media (max-width: 640px) {
-  /* 휴대폰: 가사는 NOW PLAYING 아래가 아니라 화면 아래에서 올라오는 시트로 보여 준다 */
+  /* 휴대폰: 가사는 대기열 아래가 아니라 화면 아래에서 올라오는 시트로 보여 준다 */
   html[data-lyrics="1"] #panel-music { animation: none !important; transform: none !important; }
   .lyrics-card {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 61; max-height: 72vh; overflow-y: auto; margin: 0;
@@ -7774,6 +8299,51 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   .lyrics-backdrop.open { opacity: 1; pointer-events: auto; }
   html:not([data-lyrics="1"]) .lyrics-backdrop { display: none; }
 }
+/* ── Bot UI 15.0: 전체화면 가사 (⛶ 전체화면 · 사이드바 🎤 가사) — 화면을 꽉 채우는 Apple Music 스타일 ── */
+#lyrics-panel.lyrics-card.is-fullscreen {
+  position: fixed; inset: 0; z-index: 80;
+  width: 100vw; height: 100vh; height: 100dvh; max-height: none;
+  margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; overflow: hidden;
+  background: transparent; background-color: transparent;
+  gap: 0;
+}
+#lyrics-panel.lyrics-card.is-fullscreen .lyrics-head { display: none; }
+#lyrics-panel.lyrics-card.is-fullscreen .lyrics-fs-head {
+  display: flex; align-items: center; gap: 12px; flex: 0 0 auto;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) clamp(16px, 4vw, 40px) 10px;
+}
+#lyrics-panel.lyrics-card.is-fullscreen .lyrics-list,
+#lyrics-panel.lyrics-card.is-fullscreen .lyrics-plain {
+  flex: 1 1 auto; min-height: 0; max-height: none; width: 100%; max-width: 1200px; margin: 0 auto;
+  padding-inline: clamp(16px, 6vw, 96px); padding-block: max(120px, 38%);
+  align-items: stretch; border: 0; box-shadow: none; background: transparent;
+}
+#lyrics-panel.lyrics-card.is-fullscreen .lyrics-line {
+  text-align: center; font-size: calc(clamp(20px, 3vw, 34px) * var(--lyric-size-scale, 1));
+  line-height: 1.45; padding: 12px 24px; border-radius: 16px; background: transparent; box-shadow: none;
+  transform-origin: center center;
+}
+#lyrics-panel.lyrics-card.is-fullscreen .lyrics-line.is-active {
+  background: transparent; box-shadow: none; transform: scale(1.05);
+  text-shadow: 0 2px 24px rgba(0,0,0,0.45);
+}
+[data-theme="light"] #lyrics-panel.lyrics-card.is-fullscreen .lyrics-line.is-active { text-shadow: none; }
+#lyrics-panel.lyrics-card.is-fullscreen .lyrics-plain { text-align: center; white-space: pre-wrap; padding-bottom: 120px; }
+/* Bot UI 15.0: 전체화면에서는 기존 앨범아트 프리블러 앰비언트 레이어가 화면 전체를 덮고,
+   그 위에 깊은 스크림 · 가사 패널은 투명하게 얹혀 앨범 색감이 살아 있게 비친다 */
+html[data-lyrics-fs="1"] .app { z-index: auto; }
+html[data-lyrics-fs="1"] .ambient-bg { z-index: 70; }
+html[data-lyrics-fs="1"] #panel-music { display: flex !important; animation: none !important; transform: none !important; }
+html[data-lyrics-fs="1"] .ambient-layer.active { opacity: 1; }
+html[data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(8, 10, 16, 0.58); }
+html[data-theme="light"][data-lyrics-fs="1"] .ambient-bg { background: #eef2f8; }
+html[data-theme="light"][data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(240, 244, 250, 0.66); }
+html[data-lyrics-fs="1"] .toast { z-index: 85; }
+/* 저사양 모드: 앰비언트 블러 없이 불투명 단색 배경 (안전 · GPU 0%) */
+html[data-perf="lite"] #lyrics-panel.lyrics-card.is-fullscreen {
+  background: var(--surface-topbar-solid) !important; background-color: var(--surface-topbar-solid) !important; background-image: none !important;
+}
+html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { box-shadow: none !important; transition: none !important; animation: none !important; background-image: none !important; }
 
 </style>
 </head>
@@ -7830,6 +8400,13 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
         <span class="nav-text">
           <span class="nav-label">관리 페이지<span class="red-dot nav-dot" id="admin-update-dot" aria-label="새 업데이트" hidden></span></span>
           <span class="nav-desc">배터리 · 재시작 · 권한</span>
+        </span>
+      </button>
+      <button type="button" class="nav-btn nav-item nav-lyrics-btn" id="nav-lyrics-btn" aria-pressed="false" title="가사 전체화면 켜기/끄기">
+        <span class="nav-lyrics-emoji" aria-hidden="true">🎤</span>
+        <span class="nav-text">
+          <span class="nav-label">가사</span>
+          <span class="nav-desc">싱크 가사 · 전체화면</span>
         </span>
       </button>
     </nav>
@@ -7911,21 +8488,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
           </div>
         </article>
 
-        <article class="card lyrics-card" id="lyrics-panel" aria-label="가사" hidden>
-          <div class="card-head lyrics-head">
-            <h2>🎤 가사 <span class="lyrics-badge" id="lyrics-badge" hidden></span></h2>
-            <div class="card-head-right">
-              <button type="button" class="btn-text lyrics-close" id="lyrics-close-btn" aria-label="가사 닫기">닫기</button>
-            </div>
-          </div>
-          <p class="lyrics-status" id="lyrics-status" role="status" aria-live="polite" hidden>가사를 불러오는 중…</p>
-          <div class="lyrics-list" id="lyrics-list" role="list" hidden></div>
-          <div class="lyrics-plain" id="lyrics-plain" hidden></div>
-          <p class="lyrics-empty" id="lyrics-empty" hidden>이 곡의 가사를 찾지 못했어요.</p>
-        </article>
-        <div class="lyrics-backdrop" id="lyrics-backdrop" hidden></div>
-
-        <article class="card" aria-label="재생 대기열">
+        <article class="card" id="queue-card" aria-label="재생 대기열">
           <div class="card-head">
             <h2>📜 대기열 <span class="count" id="queue-count"></span></h2>
             <div class="card-head-right">
@@ -7935,6 +8498,27 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
           </div>
           <div id="queue-list" class="track-list"></div>
         </article>
+
+        <article class="card lyrics-card" id="lyrics-panel" aria-label="가사" hidden>
+          <div class="card-head lyrics-head">
+            <h2>🎤 가사 <span class="lyrics-badge" id="lyrics-badge" hidden></span></h2>
+            <div class="card-head-right">
+              <button type="button" class="btn-text lyrics-fs-btn" id="lyrics-fullscreen-btn" aria-label="가사 전체화면" aria-pressed="false">⛶ 전체화면</button>
+              <button type="button" class="btn-text lyrics-close" id="lyrics-close-btn" aria-label="가사 닫기">닫기</button>
+            </div>
+          </div>
+          <div class="lyrics-fs-head" id="lyrics-fs-head">
+            <div class="lyrics-fs-meta">
+              <div class="lyrics-fs-title" id="lyrics-fs-title">—</div>
+            </div>
+            <button type="button" class="lyrics-fs-exit" id="lyrics-fs-exit-btn" aria-label="전체화면 닫기">축소</button>
+          </div>
+          <p class="lyrics-status" id="lyrics-status" role="status" aria-live="polite" hidden>가사를 불러오는 중…</p>
+          <div class="lyrics-list" id="lyrics-list" role="list" hidden></div>
+          <div class="lyrics-plain" id="lyrics-plain" hidden></div>
+          <p class="lyrics-empty" id="lyrics-empty" hidden>이 곡의 가사를 찾지 못했어요.</p>
+        </article>
+        <div class="lyrics-backdrop" id="lyrics-backdrop" hidden></div>
       </section>
 
       <section class="panel" data-panel="news" aria-label="소식" hidden>
@@ -8164,6 +8748,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     <h2 id="settings-title">⚙️ 설정</h2>
     <button type="button" class="settings-close" id="settings-close" aria-label="설정 닫기">✕</button>
   </div>
+  <div class="settings-grid">
+  <div class="settings-col">
   <div class="settings-section">
     <h3>테마</h3>
     <div class="theme-seg" id="theme-seg" role="radiogroup" aria-label="테마">
@@ -8193,6 +8779,38 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     </div>
     <button type="button" class="btn-ghost ambient-reset" id="ambient-reset-btn">기본값</button>
   </div>
+  </div>
+  <div class="settings-col">
+  <div class="settings-section" id="lyric-style-section">
+    <h3>가사 스타일</h3>
+    <div class="ambient-control">
+      <div class="ambient-control-head"><span>글씨 색 (활성 줄)</span><span class="ambient-value" id="lyric-color-value">기본</span></div>
+      <div class="lyric-swatches" id="lyric-swatches" role="group" aria-label="활성 가사 줄 색상">
+        <button type="button" class="lyric-swatch active" data-lyric-color="auto" aria-label="기본 (다크/라이트 자동)" title="기본" role="radio" aria-checked="true"></button>
+        <button type="button" class="lyric-swatch" data-lyric-color="#ffffff" aria-label="화이트" title="화이트" role="radio" aria-checked="false" style="background-color:#ffffff"></button>
+        <button type="button" class="lyric-swatch" data-lyric-color="#38bdf8" aria-label="스카이" title="스카이" role="radio" aria-checked="false" style="background-color:#38bdf8"></button>
+        <button type="button" class="lyric-swatch" data-lyric-color="#5eead4" aria-label="민트" title="민트" role="radio" aria-checked="false" style="background-color:#5eead4"></button>
+        <button type="button" class="lyric-swatch" data-lyric-color="#fb7185" aria-label="핑크" title="핑크" role="radio" aria-checked="false" style="background-color:#fb7185"></button>
+        <button type="button" class="lyric-swatch" data-lyric-color="#fbbf24" aria-label="골드" title="골드" role="radio" aria-checked="false" style="background-color:#fbbf24"></button>
+        <input type="color" class="lyric-color-picker" id="lyric-color-picker" value="#ffd166" aria-label="직접 색 고르기" title="직접 색 고르기">
+      </div>
+    </div>
+    <div class="ambient-control">
+      <div class="ambient-control-head"><span>글씨 두께 (활성 줄)</span></div>
+      <div class="theme-seg" id="lyric-weight-seg" role="radiogroup" aria-label="활성 가사 줄 글씨 두께">
+        <span class="seg-glass-pill" id="lyric-weight-glass-pill" aria-hidden="true"></span>
+        <button type="button" class="theme-opt lyric-weight-opt" data-lyric-weight="600" role="radio" aria-checked="false">600 보통</button>
+        <button type="button" class="theme-opt lyric-weight-opt" data-lyric-weight="700" role="radio" aria-checked="false">700 굵게</button>
+        <button type="button" class="theme-opt lyric-weight-opt active" data-lyric-weight="800" role="radio" aria-checked="true">800 진하게</button>
+        <button type="button" class="theme-opt lyric-weight-opt" data-lyric-weight="900" role="radio" aria-checked="false">900 아주 굵게</button>
+      </div>
+    </div>
+    <div class="ambient-control">
+      <div class="ambient-control-head"><label for="lyric-size-slider">글씨 크기</label><span class="ambient-value" id="lyric-size-value">100%</span></div>
+      <input type="range" class="ambient-range" id="lyric-size-slider" min="80" max="140" step="5" value="100" aria-label="가사 글씨 크기">
+    </div>
+    <button type="button" class="btn-ghost ambient-reset" id="lyric-style-reset-btn">기본값</button>
+  </div>
   <div class="settings-section" id="crossfade-section">
     <h3>재생 전환</h3>
     <div class="ambient-control">
@@ -8220,6 +8838,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
       </span>
       <input type="checkbox" class="perf-switch" id="perf-mode-toggle" role="switch" aria-label="저사양 그래픽 모드">
     </label>
+  </div>
+  </div>
   </div>
   <div class="settings-section">
     <h3>계정</h3>
@@ -9031,6 +9651,115 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     });
     renderCrossfadeSlider(CROSSFADE_DEFAULT, true);
   }
+
+  // ----- Bot UI 15.0: 가사 스타일 (활성 줄 색 · 두께 · 크기 — localStorage · CSS 변수만 · 서버 왕복 0) -----
+  var LYRIC_COLOR_KEY = "botui_lyric_color";
+  var LYRIC_WEIGHT_KEY = "botui_lyric_weight";
+  var LYRIC_SIZE_KEY = "botui_lyric_size";
+  var LYRIC_WEIGHT_DEFAULT = 800;
+  var LYRIC_SIZE_DEFAULT = 100;
+  var LYRIC_SIZE_MIN = 80;
+  var LYRIC_SIZE_MAX = 140;
+  var LYRIC_COLOR_LABELS = { auto: "기본", "#ffffff": "화이트", "#38bdf8": "스카이", "#5eead4": "민트", "#fb7185": "핑크", "#fbbf24": "골드" };
+  var lyricSwatches = Array.prototype.slice.call(document.querySelectorAll(".lyric-swatch"));
+  var lyricColorPicker = $("lyric-color-picker");
+  var lyricColorValue = $("lyric-color-value");
+  var lyricWeightBtns = Array.prototype.slice.call(document.querySelectorAll(".lyric-weight-opt"));
+  var lyricSizeSlider = $("lyric-size-slider");
+  var lyricSizeValue = $("lyric-size-value");
+  var lyricStyleResetBtn = $("lyric-style-reset-btn");
+  function normalizeLyricColor(raw) {
+    var value = String(raw || "").trim().toLowerCase();
+    if (!value || value === "auto" || value === "default") { return "auto"; }
+    if (/^#[0-9a-f]{6}$/.test(value)) { return value; }
+    if (/^#[0-9a-f]{3}$/.test(value)) {
+      return "#" + value.charAt(1) + value.charAt(1) + value.charAt(2) + value.charAt(2) + value.charAt(3) + value.charAt(3);
+    }
+    return "auto";
+  }
+  function clampLyricWeight(raw) {
+    var n = Number(raw);
+    if (!isFinite(n)) { return LYRIC_WEIGHT_DEFAULT; }
+    var allowed = [600, 700, 800, 900];
+    var best = LYRIC_WEIGHT_DEFAULT;
+    var bestDiff = Infinity;
+    allowed.forEach(function (w) {
+      var diff = Math.abs(w - n);
+      if (diff < bestDiff) { bestDiff = diff; best = w; }
+    });
+    return best;
+  }
+  function clampLyricSize(raw) {
+    var n = Number(raw);
+    if (!isFinite(n)) { return LYRIC_SIZE_DEFAULT; }
+    return Math.max(LYRIC_SIZE_MIN, Math.min(LYRIC_SIZE_MAX, Math.round(n / 5) * 5));
+  }
+  function setLyricColorUi(color, customColor) {
+    var isAuto = color === "auto";
+    if (lyricColorValue) { lyricColorValue.textContent = isAuto ? "기본" : (LYRIC_COLOR_LABELS[color] || String(color).toUpperCase()); }
+    lyricSwatches.forEach(function (btn) {
+      var on = btn.getAttribute("data-lyric-color") === color;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    if (lyricColorPicker && customColor) { lyricColorPicker.value = customColor; }
+  }
+  function applyLyricColor(raw, persist, pickerValue) {
+    var color = normalizeLyricColor(raw);
+    if (color === "auto") { document.documentElement.style.removeProperty("--lyric-active-color"); }
+    else { document.documentElement.style.setProperty("--lyric-active-color", color); }
+    var picker = pickerValue || (color !== "auto" ? color : (lyricColorPicker ? lyricColorPicker.value : "#ffd166"));
+    setLyricColorUi(color, picker);
+    if (persist) { storeValue(LYRIC_COLOR_KEY, color); }
+  }
+  function applyLyricWeight(raw, persist, fromUi) {
+    var weight = clampLyricWeight(raw);
+    document.documentElement.style.setProperty("--lyric-active-weight", String(weight));
+    lyricWeightBtns.forEach(function (btn) {
+      var on = Number(btn.getAttribute("data-lyric-weight")) === weight;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    if (fromUi && typeof scheduleSegGlassPills === "function") { scheduleSegGlassPills(); }
+    if (persist) { storeValue(LYRIC_WEIGHT_KEY, String(weight)); }
+  }
+  function applyLyricSize(raw, persist) {
+    var size = clampLyricSize(raw);
+    document.documentElement.style.setProperty("--lyric-size-scale", String(size / 100));
+    if (lyricSizeSlider) { lyricSizeSlider.value = String(size); }
+    if (lyricSizeValue) { lyricSizeValue.textContent = size + "%"; }
+    if (persist) { storeValue(LYRIC_SIZE_KEY, String(size)); }
+  }
+  lyricSwatches.forEach(function (btn) {
+    btn.addEventListener("click", function () { applyLyricColor(btn.getAttribute("data-lyric-color"), true, null); });
+  });
+  if (lyricColorPicker) {
+    lyricColorPicker.addEventListener("input", function () { applyLyricColor(lyricColorPicker.value, true, lyricColorPicker.value); });
+    lyricColorPicker.addEventListener("change", function () { applyLyricColor(lyricColorPicker.value, true, lyricColorPicker.value); });
+  }
+  lyricWeightBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () { applyLyricWeight(btn.getAttribute("data-lyric-weight"), true, true); });
+  });
+  if (lyricSizeSlider) {
+    lyricSizeSlider.addEventListener("input", function () { applyLyricSize(lyricSizeSlider.value, true); });
+  }
+  if (lyricStyleResetBtn) {
+    lyricStyleResetBtn.addEventListener("click", function () {
+      removeStored(LYRIC_COLOR_KEY); removeStored(LYRIC_WEIGHT_KEY); removeStored(LYRIC_SIZE_KEY);
+      applyLyricColor("auto", false, null);
+      applyLyricWeight(LYRIC_WEIGHT_DEFAULT, false, true);
+      applyLyricSize(LYRIC_SIZE_DEFAULT, false);
+    });
+  }
+  (function loadLyricStylePrefs() {
+    var savedColor = readStored(LYRIC_COLOR_KEY);
+    applyLyricColor(savedColor || "auto", false, null);
+    var savedWeight = readStored(LYRIC_WEIGHT_KEY);
+    applyLyricWeight(savedWeight || LYRIC_WEIGHT_DEFAULT, false, false);
+    var savedSize = readStored(LYRIC_SIZE_KEY);
+    applyLyricSize(savedSize || LYRIC_SIZE_DEFAULT, false);
+    if (typeof scheduleSegGlassPills === "function") { scheduleSegGlassPills(); }
+  })();
 
   // ----- Bot UI 12.0: ⚙️ 설정 모달 (테마 · 계정 · 로그아웃) -----
   var settingsModal = $("settings-modal");
@@ -9925,22 +10654,34 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (!isFinite(pos) || pos < 0) { pos = 0; }
     var key = String(player.guild_id || "") + "|" + String(cur.title || "") + "|" + String(dur || 0);
     var livePos = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
-    if (!seekLocked() && (key !== state.playerKey || Math.abs(pos - livePos) > 2.5)) {
+    var nowPlaying = !!(player.is_playing && !player.is_paused);
+    // Bot UI 15.0: 일시정지↔재생 전환 순간에도 기준점을 다시 잡아 가사 시간이 튀지 않게 한다
+    if (!seekLocked() && (key !== state.playerKey || nowPlaying !== progress.playing || Math.abs(pos - livePos) > 2.5)) {
       state.playerKey = key;
       progress.base = pos;
       progress.baseAt = performance.now();
     }
     progress.duration = live ? 0 : Number(dur);
     progress.live = live;
-    progress.playing = !!(player.is_playing && !player.is_paused);
+    progress.playing = nowPlaying;
     progress.paused = !!player.is_paused;
     renderProgress();
+  }
+  // Bot UI 15.0: 현재 재생 시각(초) — 폴링 사이도 performance.now() 경과로 부드럽게 보간한다
+  function currentProgressSeconds() {
+    if ((state.seeking || state.seekDragging) && state.seekPreview !== null && state.seekPreview !== undefined) {
+      var preview = Number(state.seekPreview);
+      if (isFinite(preview)) { return Math.max(0, preview); }
+    }
+    var elapsed = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
+    if (progress.duration > 0) { elapsed = Math.min(elapsed, progress.duration); }
+    return Math.max(0, elapsed);
   }
   // Bot UI 14.2: 진행률 다시 그리기 — 실제로 바뀐 값만 DOM 에 쓰고,
   // 채워지는 막대는 width %(레이아웃) 대신 transform: scaleX()(합성만) 로 칠한다
   // (2560×1440 창에서 1초마다 레이아웃 스래시가 나지 않게). progressPaint 는 부트 안전을 위해 위에서 초기화한다.
   function renderProgress() {
-    var elapsed = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
+    var elapsed = currentProgressSeconds();
     if (progress.duration > 0) { elapsed = Math.min(elapsed, progress.duration); }
     // 탐색 중(드래그·응답 대기)에는 미리보기 위치를 그리고, 폴링·250ms 틱은 슬라이더를
     // 되돌리지 않는다.
@@ -10609,15 +11350,18 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     });
   });
 
-  // ----- Bot UI 14.5: 실시간 싱크 가사 (LRCLIB — 🎤 가사 패널) -----
+  // ----- Bot UI 15.0: 실시간 싱크 가사 (LRCLIB → NetEase → QQ · 대기열 아래 카드 · 전체화면) -----
   // GET /api/lyrics 가 LRC 를 파싱해 [{time, text}] 로 내려 주면 진행률(progress)과 맞춰
   // 활성 줄만 바꾸고(activeIndex 가 바뀔 때만 DOM 쓰기 · 유휴 GPU 0%), 활성 줄이 바뀔 때만
   // 가운데로 부드럽게 스크롤한다. 줄을 누르면 그 시각으로 탐색(seek)한다.
   var LYRICS_TICK_MS = 250;
   var LYRICS_SCROLL_PAUSE_MS = 4000;
   var LYRICS_CACHE_LIMIT = 20;
+  var LYRICS_PHONE_MAX_WIDTH = 640;
   var lyrics = {
     open: false,
+    fullscreen: false,
+    userCollapsed: false,
     mode: "idle",          // idle | loading | synced | plain | empty | error
     key: "",
     loading: false,
@@ -10636,6 +11380,10 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   var lyricsBackdrop = $("lyrics-backdrop");
   var lyricsToggleBtn = $("lyrics-toggle-btn");
   var lyricsCloseBtn = $("lyrics-close-btn");
+  var lyricsFullscreenBtn = $("lyrics-fullscreen-btn");
+  var lyricsFsExitBtn = $("lyrics-fs-exit-btn");
+  var lyricsFsTitleEl = $("lyrics-fs-title");
+  var navLyricsBtn = $("nav-lyrics-btn");
   var lyricsStatusEl = $("lyrics-status");
   var lyricsListEl = $("lyrics-list");
   var lyricsPlainEl = $("lyrics-plain");
@@ -10653,6 +11401,28 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     var dur = Number(cur.duration_seconds);
     var durKey = (isFinite(dur) && dur > 0) ? String(Math.round(dur)) : "0";
     return String(cur.title || "") + "|" + String(cur.uploader || "") + "|" + durKey;
+  }
+
+  function isPhoneLyricsLayout() {
+    var width = Number(window.innerWidth);
+    return isFinite(width) && width > 0 && width <= LYRICS_PHONE_MAX_WIDTH;
+  }
+
+  function currentLyricsTrack() {
+    var player = state.status && state.status.player;
+    return (player && player.current) || null;
+  }
+
+  function updateLyricsFullscreenMeta(cur) {
+    if (!lyricsFsTitleEl) { return; }
+    var current = cur || currentLyricsTrack();
+    var text = "재생 중인 곡이 없어요";
+    if (current && current.title) {
+      var title = String(current.title || "");
+      var artist = String(current.uploader || "");
+      text = artist ? (title + " · " + artist) : title;
+    }
+    if (lyricsFsTitleEl.textContent !== text) { lyricsFsTitleEl.textContent = text; }
   }
 
   function setLyricsBool(el, visible) {
@@ -10683,13 +11453,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   }
 
   function lyricsElapsedSeconds() {
-    if ((state.seeking || state.seekDragging) && state.seekPreview !== null && state.seekPreview !== undefined) {
-      var preview = Number(state.seekPreview);
-      if (isFinite(preview)) { return Math.max(0, preview); }
-    }
-    var elapsed = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
-    if (progress.duration > 0) { elapsed = Math.min(elapsed, progress.duration); }
-    return Math.max(0, elapsed);
+    // Bot UI 15.0: 폴링 사이도 보간되는 현재 재생 시각(탐색 미리보기 포함)
+    return currentProgressSeconds();
   }
 
   function currentLyricIndex(elapsed) {
@@ -10710,14 +11475,17 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (!lyricsListEl || !lineEl) { return; }
     var listHeight = lyricsListEl.clientHeight || 0;
     if (!listHeight) { return; }
-    var offset = (lineEl.offsetTop || 0) + ((lineEl.offsetHeight || 0) / 2) - (listHeight / 2);
-    if (offset < 0) { offset = 0; }
+    // Bot UI 15.0: 활성 줄을 스크롤 컨테이너 한가운데에 정확히 맞춘다 — scrollIntoView 금지
+    var targetTop = (lineEl.offsetTop || 0) - (listHeight / 2) + ((lineEl.offsetHeight || 0) / 2);
+    if (targetTop < 0) { targetTop = 0; }
+    var maxTop = (lyricsListEl.scrollHeight || 0) - listHeight;
+    if (maxTop > 0 && targetTop > maxTop) { targetTop = maxTop; }
     lyrics.programmaticUntil = Date.now() + 600;
     var lite = document.documentElement.getAttribute("data-perf") === "lite";
     if (typeof lyricsListEl.scrollTo === "function") {
-      try { lyricsListEl.scrollTo({ top: offset, behavior: lite ? "auto" : "smooth" }); return; } catch (err) {}
+      try { lyricsListEl.scrollTo({ top: targetTop, behavior: lite ? "auto" : "smooth" }); return; } catch (err) {}
     }
-    lyricsListEl.scrollTop = offset;
+    lyricsListEl.scrollTop = targetTop;
   }
 
   function updateActiveLyric(forceScroll) {
@@ -10729,16 +11497,19 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     lyrics.activeIndex = idx;
     var nextEl = idx >= 0 ? lyrics.elNodes[idx] : null;
     if (nextEl && nextEl.classList) { nextEl.classList.add("is-active"); }
-    if (lyrics.open && idx >= 0 && nextEl) {
+    if ((lyrics.open || lyrics.fullscreen) && idx >= 0 && nextEl) {
       var recentManual = (Date.now() - lyrics.lastUserScrollAt) < LYRICS_SCROLL_PAUSE_MS;
       if (forceScroll || !recentManual) { centerLyricsLine(nextEl); }
     }
   }
 
   function lyricsTick() {
-    if (!lyrics.open || !lyrics.synced) { return; }
-    if (document.hidden || activeTab !== "music") { return; }
-    if (document.documentElement.getAttribute("data-idle") === "1") { return; }
+    if (!lyrics.synced || !lyrics.lines.length) { return; }
+    if (!lyrics.open && !lyrics.fullscreen) { return; }
+    if (document.hidden) { return; }
+    // Bot UI 15.0: 대기열 아래 인라인 카드 · 전체화면(다른 탭에서 열어도) 둘 다에서 진행
+    if (activeTab !== "music" && !lyrics.fullscreen) { return; }
+    if (document.documentElement.getAttribute("data-idle") === "1" && !lyrics.fullscreen) { return; }
     if (!progress.playing) { return; }
     updateActiveLyric(false);
   }
@@ -10881,6 +11652,36 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   function syncLyricsForTrack(cur) {
     var key = cur ? lyricsTrackKey(cur) : "";
     if (lyricsToggleBtn) { lyricsToggleBtn.disabled = !cur; }
+    updateLyricsFullscreenMeta(cur);
+    if (!cur && lyrics.fullscreen) { setLyricsFullscreen(false); }
+    if (!isPhoneLyricsLayout()) {
+      // PC·폴드(≥641px): 곡이 재생 중이면 가사 카드를 대기열 아래에 기본으로 펼쳐 보여 준다
+      if (!cur) {
+        if (lyrics.open) { setLyricsOpen(false); }
+        else if (key !== lyrics.key) {
+          lyrics.key = key;
+          lyrics.fetchSeq += 1;
+          lyrics.loading = false;
+          resetLyricsContent();
+          setLyricsMode("idle", "");
+        }
+        return;
+      }
+      if (!lyrics.userCollapsed && !lyrics.open) { setLyricsOpen(true); }
+      if (lyrics.open) {
+        if (key !== lyrics.key) { loadLyricsForCurrentTrack(true); }
+        return;
+      }
+      if (key !== lyrics.key) {
+        lyrics.key = key;
+        lyrics.fetchSeq += 1;
+        lyrics.loading = false;
+        resetLyricsContent();
+        setLyricsMode("idle", "");
+      }
+      return;
+    }
+    // 휴대폰(≤640px): [🎤 가사] 버튼을 누르면 바텀 시트로 올라온다
     if (!lyrics.open) {
       if (key !== lyrics.key) {
         lyrics.key = key;
@@ -10894,8 +11695,11 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (key !== lyrics.key) { loadLyricsForCurrentTrack(true); }
   }
 
-  function setLyricsOpen(open) {
-    lyrics.open = !!open;
+  function setLyricsOpen(open, fromUser) {
+    open = !!open;
+    if (fromUser) { lyrics.userCollapsed = !open && !isPhoneLyricsLayout(); }
+    if (!open && lyrics.fullscreen) { setLyricsFullscreen(false); }
+    lyrics.open = open;
     if (lyricsPanel) { lyricsPanel.hidden = !lyrics.open; }
     if (lyricsBackdrop) {
       lyricsBackdrop.hidden = !lyrics.open;
@@ -10915,6 +11719,44 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     }
   }
 
+  function setLyricsFullscreen(on) {
+    on = !!on;
+    if (on) {
+      var cur = currentLyricsTrack();
+      if (!cur) { showToast("지금 재생 중인 곡이 없어요.", "error"); return; }
+      if (!lyrics.open) {
+        lyrics.userCollapsed = false;
+        setLyricsOpen(true);
+      }
+    }
+    lyrics.fullscreen = on;
+    if (lyricsPanel) { lyricsPanel.classList.toggle("is-fullscreen", on); }
+    if (on) { document.documentElement.setAttribute("data-lyrics-fs", "1"); }
+    else { document.documentElement.removeAttribute("data-lyrics-fs"); }
+    if (lyricsFullscreenBtn) {
+      lyricsFullscreenBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      lyricsFullscreenBtn.setAttribute("aria-label", on ? "가사 전체화면 닫기" : "가사 전체화면");
+      lyricsFullscreenBtn.textContent = on ? "⛶ 축소" : "⛶ 전체화면";
+    }
+    updateLyricsFullscreenMeta();
+    if (on) {
+      tabButtons.forEach(function (btn) { btn.classList.remove("active"); btn.setAttribute("aria-current", "false"); });
+      if (navLyricsBtn) { navLyricsBtn.classList.add("active"); navLyricsBtn.setAttribute("aria-pressed", "true"); }
+    } else {
+      if (navLyricsBtn) { navLyricsBtn.classList.remove("active"); navLyricsBtn.setAttribute("aria-pressed", "false"); }
+      tabButtons.forEach(function (btn) {
+        var onTab = btn.getAttribute("data-tab") === activeTab;
+        btn.classList.toggle("active", onTab);
+        btn.setAttribute("aria-current", onTab ? "page" : "false");
+      });
+    }
+    scheduleNavGlassPill();
+    if (lyrics.open && lyrics.mode === "synced") {
+      lyrics.activeIndex = -1;
+      updateActiveLyric(true);
+    }
+  }
+
   function seekToLyricTime(seconds) {
     var time = Number(seconds);
     if (!isFinite(time) || time < 0) { return; }
@@ -10925,13 +11767,25 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   }
 
   if (lyricsToggleBtn) {
-    lyricsToggleBtn.addEventListener("click", function () { setLyricsOpen(!lyrics.open); });
+    lyricsToggleBtn.addEventListener("click", function () { setLyricsOpen(!lyrics.open, true); });
   }
   if (lyricsCloseBtn) {
-    lyricsCloseBtn.addEventListener("click", function () { setLyricsOpen(false); });
+    lyricsCloseBtn.addEventListener("click", function () { setLyricsOpen(false, true); });
   }
   if (lyricsBackdrop) {
-    lyricsBackdrop.addEventListener("click", function () { setLyricsOpen(false); });
+    lyricsBackdrop.addEventListener("click", function () { setLyricsOpen(false, true); });
+  }
+  if (lyricsFullscreenBtn) {
+    lyricsFullscreenBtn.addEventListener("click", function () { setLyricsFullscreen(!lyrics.fullscreen); });
+  }
+  if (lyricsFsExitBtn) {
+    lyricsFsExitBtn.addEventListener("click", function () { setLyricsFullscreen(false); });
+  }
+  if (navLyricsBtn) {
+    navLyricsBtn.addEventListener("click", function () {
+      if (lyrics.fullscreen) { setLyricsFullscreen(false); return; }
+      setLyricsFullscreen(true);
+    });
   }
   if (lyricsListEl) {
     lyricsListEl.addEventListener("scroll", function () {
@@ -10939,16 +11793,30 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
       lyrics.lastUserScrollAt = Date.now();
     }, { passive: true });
   }
+  window.addEventListener("resize", function () {
+    var cur = currentLyricsTrack();
+    syncLyricsForTrack(cur);
+    if (lyrics.open && lyrics.synced) { lyrics.activeIndex = -1; updateActiveLyric(true); }
+  });
   (function initLyricsUi() {
     lyrics.open = false;
-    if (lyricsPanel) { lyricsPanel.hidden = true; }
+    lyrics.fullscreen = false;
+    lyrics.userCollapsed = false;
+    if (lyricsPanel) { lyricsPanel.hidden = true; lyricsPanel.classList.remove("is-fullscreen"); }
     if (lyricsBackdrop) { lyricsBackdrop.hidden = true; lyricsBackdrop.classList.remove("open"); }
+    document.documentElement.removeAttribute("data-lyrics-fs");
     setLyricsBool(lyricsStatusEl, false);
     setLyricsBool(lyricsListEl, false);
     setLyricsBool(lyricsPlainEl, false);
     setLyricsBool(lyricsEmptyEl, false);
     setLyricsBool(lyricsBadgeEl, false);
     if (lyricsToggleBtn) { lyricsToggleBtn.setAttribute("aria-expanded", "false"); lyricsToggleBtn.disabled = true; }
+    if (lyricsFullscreenBtn) {
+      lyricsFullscreenBtn.setAttribute("aria-pressed", "false");
+      lyricsFullscreenBtn.setAttribute("aria-label", "가사 전체화면");
+      lyricsFullscreenBtn.textContent = "⛶ 전체화면";
+    }
+    if (navLyricsBtn) { navLyricsBtn.classList.remove("active"); navLyricsBtn.setAttribute("aria-pressed", "false"); }
   })();
 
   var queueClearEl = $("queue-clear");
@@ -12432,7 +13300,8 @@ __ADMIN_SCRIPT__
     if (isMobileSearchOpen()) { closeMobileSearch(false); return; }
     if (settingsModal && settingsModal.classList.contains("open")) { closeSettings(); return; }
     if (nowSheet && nowSheet.classList.contains("open")) { closeSheet(); return; }
-    if (lyrics.open) { setLyricsOpen(false); return; }
+    if (lyrics.fullscreen) { setLyricsFullscreen(false); return; }
+    if (lyrics.open) { setLyricsOpen(false, true); return; }
     if (typeof closeConfirm === "function" && typeof pendingConfirm !== "undefined" && pendingConfirm) { closeConfirm(); return; }
     var openNewsDetail = $("news-detail");
     var newsPanel = document.querySelector('[data-panel="news"]');
