@@ -78,6 +78,14 @@ LOGIN_FAILURE_DELAY_SECONDS = 0.25
 # 제어 응답을 먼저 돌려준 뒤 재시작·업데이트를 시작하기까지의 여유(초)
 RESTART_DELAY_SECONDS = 0.3
 UPDATE_DELAY_SECONDS = 0.2
+# Bot UI 13.4: 관리자 전용 새 업데이트 확인 — 5분(300초)에 한 번, 백그라운드 비동기로 origin/main 과
+# 로컬 HEAD 를 비교한다. /api/status 는 캐시된 값만 읽어 절대 기다리지 않는다.
+UPDATE_CHECK_INTERVAL_SECONDS = 300
+UPDATE_CHECK_TIMEOUT_SECONDS = 4.0
+UPDATE_CHECK_REMOTE_REF = "refs/heads/main"
+DASHBOARD_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# Bot UI 13.4: 서버 배터리 잔량 경고 기준 — 이 값 이하(≤ 15%)이고 충전 중이 아닐 때만 경고한다
+BATTERY_WARNING_THRESHOLD_PERCENT = 15
 
 MAX_REQUEST_BODY_BYTES = 64 * 1024
 MAX_TEXT_LENGTH = 120
@@ -1614,6 +1622,8 @@ def build_public_status_payload(
     user_voice_channel_id, user_voice_channel_name = resolve_user_voice_channel(
         selected_guild, discord_user_id
     )
+    # Bot UI 13.4: 서버 배터리 15% 이하 · 충전 아님 경고 — 공개 응답에는 안전한 불리언만 넣는다
+    low_battery = detect_low_battery_warning(bot, bot_mod)
 
     return {
         "version": bot_mod.format_bot_ui_version(),
@@ -1649,7 +1659,48 @@ def build_public_status_payload(
         "server_time": int(now),
         "server_time_text": bot_mod.format_kst_timestamp(now),
         "auto_refresh_seconds": AUTO_REFRESH_SECONDS,
+        "low_battery_warning": bool(low_battery.get("low_battery_warning")),
     }
+
+
+def evaluate_low_battery_warning(bot_mod: Any, battery: Any) -> Dict[str, Any]:
+    """배터리 정보에서 `<= 15%` · 충전 아님 경고 여부를 계산한다.
+
+    공개 응답에는 불리언(`low_battery_warning`)만 내보내고, 잔량 %(`low_battery_pct`)는
+    관리자 인증 응답에만 붙인다. 판독 실패·값 없음은 조용히 경고 없음.
+    """
+    out: Dict[str, Any] = {"low_battery_warning": False, "low_battery_pct": None}
+    if not isinstance(battery, dict) or not battery:
+        return out
+    try:
+        capacity = bot_mod.battery_capacity_percent(battery)
+        charging = bool(bot_mod.is_battery_charging(battery))
+    except Exception:
+        return out
+    if capacity is None:
+        return out
+    try:
+        pct = int(round(float(capacity)))
+    except (TypeError, ValueError):
+        return out
+    if pct <= BATTERY_WARNING_THRESHOLD_PERCENT and not charging:
+        out["low_battery_warning"] = True
+        out["low_battery_pct"] = pct
+    return out
+
+
+def detect_low_battery_warning(bot: Any, bot_mod: Any = None) -> Dict[str, Any]:
+    """공개 상태용 — 배터리를 읽어 `<= 15%` · 충전 아님 경고 불리언을 만든다 (실패는 경고 없음)."""
+    if bot_mod is None:
+        bot_mod = _bot_module()
+    reader = getattr(bot_mod, "read_battery_status", None)
+    if not callable(reader):
+        return {"low_battery_warning": False, "low_battery_pct": None}
+    try:
+        battery = reader()
+    except Exception:
+        battery = None
+    return evaluate_low_battery_warning(bot_mod, battery)
 
 
 def build_status_payload(
@@ -1689,6 +1740,14 @@ def build_status_payload(
     payload["disk"] = build_disk_payload(disk)
     payload["battery"] = build_battery_payload(battery)
     payload["allowed_users"] = collect_allowed_users(bot)
+    # Bot UI 13.4: 잔량 % 는 관리자 인증 응답에만 (같은 판독값으로 공개 불리언도 맞춘다)
+    low_battery = evaluate_low_battery_warning(bot_mod, battery)
+    payload["low_battery_warning"] = bool(low_battery.get("low_battery_warning"))
+    payload["low_battery_pct"] = (
+        low_battery.get("low_battery_pct")
+        if low_battery.get("low_battery_warning")
+        else None
+    )
     return payload
 
 
@@ -2911,6 +2970,95 @@ def persist_web_update_note(
     return saved_any
 
 
+# ---------------------------------------------------------------------------
+# Bot UI 13.4 — 관리자 전용 새 업데이트 확인 (5분 캐시 · 비동기 짧은 타임아웃)
+# ---------------------------------------------------------------------------
+def resolve_update_repo_dir(bot: Any = None) -> str:
+    """업데이트를 확인할 git 저장소 폴더 (봇 모듈의 BASE_DIR → 대시보드 폴더 순)."""
+    bot_mod = _bot_module()
+    base = getattr(bot_mod, "BASE_DIR", None)
+    if isinstance(base, str) and base.strip():
+        return base
+    return DASHBOARD_BASE_DIR
+
+
+async def _run_git_quick(repo_dir: str, args: Sequence[str], timeout: float) -> str:
+    """짧은 git 명령의 첫 줄을 비동기로 읽는다 (timeout=4초 · 실패·시간 초과는 빈 문자열)."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git",
+            "-C",
+            repo_dir,
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except Exception:
+        return ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return ""
+    except asyncio.CancelledError:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        raise
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return ""
+    if proc.returncode != 0:
+        return ""
+    text = (out or b"").decode("utf-8", "replace").strip()
+    return text.splitlines()[0].strip() if text else ""
+
+
+async def check_update_available(
+    repo_dir: Optional[str] = None, *, timeout: float = UPDATE_CHECK_TIMEOUT_SECONDS
+) -> Dict[str, Any]:
+    """`origin/main` 이 로컬 HEAD 와 다른지(새 커밋이 있는지) 확인한다.
+
+    `git rev-parse HEAD` 와 `git ls-remote origin refs/heads/main` 을 각각 짧은 타임아웃으로
+    비교하고, ls-remote 가 실패하면(오프라인 등) 로컬 원격 추적 브랜치(`origin/main`)로 대체한다.
+    git·네트워크가 없으면 조용히 `update_available: False`. 예외를 밖으로 던지지 않는다.
+    """
+    cwd = repo_dir or DASHBOARD_BASE_DIR
+    result: Dict[str, Any] = {
+        "update_available": False,
+        "latest_commit_short": "",
+        "local_commit_short": "",
+    }
+    try:
+        local_sha = await _run_git_quick(cwd, ["rev-parse", "HEAD"], timeout)
+        if not local_sha:
+            return result
+        result["local_commit_short"] = local_sha[:7]
+        remote_sha = ""
+        remote_line = await _run_git_quick(
+            cwd, ["ls-remote", "origin", UPDATE_CHECK_REMOTE_REF], timeout
+        )
+        if remote_line:
+            remote_sha = remote_line.split()[0].strip()
+        if not remote_sha:
+            remote_sha = await _run_git_quick(cwd, ["rev-parse", "origin/main"], timeout)
+        if remote_sha and remote_sha != local_sha:
+            result["update_available"] = True
+            result["latest_commit_short"] = remote_sha[:7]
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("웹 대시보드 업데이트 확인 실패(무시)", exc_info=True)
+    return result
+
+
 async def run_bot_update(bot: Any, on_state: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     """`?업데이트` 와 같은 순서: git fetch → HEAD 비교 → merge --ff-only → 재시작.
 
@@ -3138,6 +3286,14 @@ class DashboardServer:
         self._tasks: Set[asyncio.Task] = set()
         self._maintenance_busy = False
         self._last_update: Dict[str, Any] = self._load_persisted_last_update()
+        # Bot UI 13.4: 관리자 전용 새 업데이트 확인 — 5분 캐시(checked_at) · 백그라운드 비동기 태스크
+        self._update_check: Dict[str, Any] = {
+            "checked_at": 0.0,
+            "update_available": False,
+            "latest_commit_short": "",
+            "local_commit_short": "",
+        }
+        self._update_check_task: Optional[asyncio.Task] = None
         # Bot UI 12.4: 실시간 WebSocket(/ws/control) 클라이언트 → 구독·권한 정보
         self._ws_clients: Dict[Any, Dict[str, Any]] = {}
 
@@ -3197,6 +3353,72 @@ class DashboardServer:
         snapshot = dict(self._last_update)
         snapshot["commits"] = list(self._last_update.get("commits") or [])
         return snapshot
+
+    # ----- Bot UI 13.4: 관리자 전용 새 업데이트 확인 (5분 캐시 · 백그라운드) -----
+    def get_update_info(self) -> Dict[str, Any]:
+        """마지막으로 확인한 새 업데이트 정보 (관리자 인증된 응답에만 붙인다)."""
+        info = self._update_check
+        return {
+            "update_available": bool(info.get("update_available")),
+            "latest_commit_short": str(info.get("latest_commit_short") or ""),
+            "local_commit_short": str(info.get("local_commit_short") or ""),
+        }
+
+    def schedule_update_check(self, *, now: Optional[float] = None, force: bool = False) -> bool:
+        """5분(300초)마다 한 번, 백그라운드 태스크로 origin/main 새 커밋을 확인한다.
+
+        /api/status 는 여기서 캐시된 값만 읽으므로 절대 기다리지 않는다. 확인 중이거나
+        마지막 확인이 5분 안이면 아무것도 하지 않는다. 새 태스크를 띄웠으면 True.
+        """
+        running = self._update_check_task
+        if running is not None and not running.done():
+            return False
+        stamp = time.time() if now is None else float(now)
+        last = float(self._update_check.get("checked_at") or 0.0)
+        if not force and stamp - last < UPDATE_CHECK_INTERVAL_SECONDS:
+            return False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        # 확인을 시작할 때 시각을 미리 기록해 반복 요청이 같은 git 명령을 겹쳐 실행하지 않게 한다
+        self._update_check["checked_at"] = stamp
+        task = loop.create_task(self._run_update_check())
+        self._update_check_task = task
+        self._tasks.add(task)
+        task.add_done_callback(self._on_update_check_done)
+        return True
+
+    def _on_update_check_done(self, task: asyncio.Task) -> None:
+        if self._update_check_task is task:
+            self._update_check_task = None
+        self._tasks.discard(task)
+        try:
+            task.result()
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.debug("웹 대시보드 업데이트 확인 태스크 오류(무시)", exc_info=True)
+
+    async def _run_update_check(self) -> None:
+        repo_dir = resolve_update_repo_dir(self.bot)
+        result = await check_update_available(repo_dir)
+        self._update_check.update(
+            update_available=bool(result.get("update_available")),
+            latest_commit_short=str(result.get("latest_commit_short") or ""),
+            local_commit_short=str(result.get("local_commit_short") or ""),
+        )
+
+    def _attach_admin_update_info(self, payload: Dict[str, Any]) -> None:
+        """관리자 인증된 스냅샷에만 새 업데이트 정보를 붙인다 (공개 응답에는 절대 넣지 않는다)."""
+        try:
+            self.schedule_update_check()
+        except Exception:
+            logger.debug("업데이트 확인 예약 실패(무시)", exc_info=True)
+        info = self.get_update_info()
+        payload["update_available"] = info["update_available"]
+        payload["latest_commit_short"] = info["latest_commit_short"]
+
 
     def _set_last_update(
         self,
@@ -4021,6 +4243,8 @@ class DashboardServer:
         # 마지막 웹 업데이트 상태·결과는 관리자(/api/status 인증됨)에게만 내려준다
         if authenticated:
             payload["last_update"] = self.get_last_update()
+            # Bot UI 13.4: 새 업데이트 여부는 관리자 인증 응답에만 (5분 캐시 · 백그라운드 확인 — 응답을 막지 않는다)
+            self._attach_admin_update_info(payload)
         return json_response(payload)
 
     async def _serve_search(self, query: Any, *, live: bool = False) -> web.Response:
@@ -4167,6 +4391,7 @@ class DashboardServer:
                         status_payload["discord_oauth"] = self._discord_oauth_info()
                         if status_authenticated:
                             status_payload["last_update"] = self.get_last_update()
+                            self._attach_admin_update_info(status_payload)
                         result["status"] = status_payload
                     except Exception:
                         logger.exception("웹 대시보드 액션 후 상태를 만들지 못했어요")
@@ -4501,6 +4726,7 @@ class DashboardServer:
                     payload["discord_oauth"] = self._discord_oauth_info()
                     if authenticated:
                         payload["last_update"] = self.get_last_update()
+                        self._attach_admin_update_info(payload)
                 cache[key] = payload
             gid_text = str(gid) if gid is not None else None
             if await self._ws_send(
@@ -4824,8 +5050,9 @@ h2, h3, p { margin: 0; }
 
 /* 재생 곡 앨범 아트 앰비언트 블러 배경 (UI 뒤 z 0) */
 .ambient-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: var(--bg); }
-/* Bot UI 13.1: 풀스크린 CSS filter: blur() 를 쓰지 않는다 — 192×108 오프스크린 캔버스에서 한 번만 구운
+/* Bot UI 13.1: 풀스크린 CSS filter: blur() 를 쓰지 않는다 — 오프스크린 캔버스에서 한 번만 구운
    프리블러 비트맵(data: URL)을 늘려 그리는 정적 레이어. will-change: opacity 는 크로스페이드 중에만 붙는다. */
+/* Bot UI 13.4: 캔버스 해상도는 블러 강도에 맞춰 적응형 — 0% HD 원본 직행 · 960×540 · 640×360 · 240×135 */
 .ambient-layer {
   position: absolute; inset: -2%; background-size: cover; background-position: center; background-repeat: no-repeat;
   contain: strict; transform: translate3d(0,0,0);
@@ -5178,9 +5405,26 @@ h2, h3, p { margin: 0; }
 .now-pill.loading:not([hidden])::before { animation: pillPulse 1.1s ease-in-out infinite; }
 .now-pill:not(.loading)::before, .now-pill[hidden]::before { animation: none; }
 @keyframes pillPulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
-.pb-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+.pb-right { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; min-width: 0; }
+.pb-right-row { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
 .pb-right input[type="range"] { width: 88px; accent-color: var(--white); cursor: pointer; }
 .pb-vol { font-size: 0.72rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 32px; text-align: right; }
+/* Bot UI 13.4: 서버 배터리 15% 이하 · 충전 아님 경고 — Liquid Glass 알림 알약 (음량 조절 바로 위) */
+.battery-warning {
+  display: inline-flex; align-items: center; justify-content: center; max-width: 100%; padding: 2px 9px; border-radius: 999px;
+  font-size: 0.64rem; font-weight: 800; line-height: 1.5; letter-spacing: -0.01em; white-space: nowrap;
+  color: #ffd8d2; background: rgba(255,59,48,0.16); border: 1px solid rgba(255,59,48,0.42);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 4px 12px rgba(255,59,48,0.14);
+  overflow: hidden; text-overflow: ellipsis; pointer-events: none; user-select: none;
+  opacity: 0; transform: translateY(4px);
+  transition: opacity var(--motion-dur, 300ms) var(--ease-spring), transform var(--motion-dur, 300ms) var(--ease-spring);
+}
+.battery-warning:not([hidden]):not(.is-leaving) { opacity: 1; transform: translateY(0); animation: batteryWarnIn var(--motion-dur, 300ms) var(--ease-spring); }
+.battery-warning.is-leaving { opacity: 0; transform: translateY(4px); }
+.battery-warning[hidden] { display: none; }
+@keyframes batteryWarnIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+[data-theme="light"] .battery-warning { color: #b42318; background: rgba(255,59,48,0.09); border-color: rgba(255,59,48,0.32); box-shadow: inset 0 1px 0 rgba(255,255,255,0.7); }
+.sheet-battery-warning { align-self: center; margin: 2px 0 -2px; }
 
 /* Bot UI 12.3: 토스트를 더 납작하고 차분하게 — 하단 카드를 덜 가리도록 패딩·글자·그림자 축소 */
 .toast {
@@ -5349,7 +5593,7 @@ __ADMIN_STYLE__
 @media (max-width: 640px) {
   :root { --player-h: 0px; }
   .sidebar { display: none; }
-  .main-col { margin-left: 0; padding-bottom: calc(140px + env(safe-area-inset-bottom, 0px)); }
+  .main-col { margin-left: 0; padding-bottom: calc(156px + env(safe-area-inset-bottom, 0px)); }
 
   /* 헤더: 콤팩트 */
   .mobile-header {
@@ -5392,14 +5636,14 @@ __ADMIN_STYLE__
   .empty { font-size: 0.8rem; padding: 4px 2px; }
   .btn-text { min-height: 36px; padding: 6px 8px; font-size: 0.78rem; }
 
-  /* NOW PLAYING: 아트 112px 가로형 컴팩트 카드 */
-  .now-card { flex-direction: row; align-items: center; gap: 10px; padding: 10px; }
+  /* Bot UI 13.4: NOW PLAYING 모바일 — 아트 76px · 스피커 배지 24px · 여백 있는 12px 카드 */
+  .now-card { flex-direction: row; align-items: center; gap: 12px; padding: 12px; }
   .now-art {
-    width: 100px; height: 100px; flex: 0 0 100px; aspect-ratio: 1 / 1; max-height: none;
-    border-radius: 10px; font-size: 28px; align-self: auto;
+    width: 76px; height: 76px; flex: 0 0 76px; aspect-ratio: 1 / 1; max-height: none;
+    border-radius: 12px; font-size: 24px; align-self: auto;
   }
-  .speaker-badge { right: 6px; bottom: 6px; width: 26px; height: 26px; }
-  .speaker-badge svg { width: 13px; height: 13px; }
+  .speaker-badge { right: 4px; bottom: 4px; width: 24px; height: 24px; }
+  .speaker-badge svg { width: 11px; height: 11px; }
   .now-info { min-width: 0; flex: 1 1 auto; }
   .now-pill { font-size: 0.58rem; padding: 3px 8px; gap: 5px; }
   .now-pill::before { width: 5px; height: 5px; }
@@ -5415,7 +5659,15 @@ __ADMIN_STYLE__
   .thumb.sm { width: 36px; height: 36px; flex-basis: 36px; }
   .row-title { font-size: 0.78rem; }
   .row-sub { font-size: 0.66rem; margin-top: 1px; }
-  .btn-x { width: 38px; height: 38px; flex-basis: 38px; }
+  /* Bot UI 13.4: 대기열 빼기 버튼을 28×28 보더리스 톤 아이콘으로 — 곡 제목이 훨씬 넓게 보인다 */
+  .btn-x { width: 28px; height: 28px; flex-basis: 28px; }
+  .track-row .btn-x {
+    width: 28px; height: 28px; flex: 0 0 28px; padding: 0; font-size: 13px; line-height: 1; border-radius: 999px;
+    background-image: none; background-color: var(--surface-tint); border-color: transparent; box-shadow: none; color: var(--muted);
+  }
+  /* Bot UI 13.4: 대기열 헤더의 나가기·비우기 알약을 더 납작하고 작게 */
+  .card-head-right { gap: 5px; }
+  .card-head-right .btn-text { padding: 5px 11px; font-size: 12px; line-height: 1.3; min-height: 0; }
 
   /* 상태·관리 — Bot UI 13.3: 통계 4칸을 2×2 컴팩트 그리드로 */
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -5568,7 +5820,8 @@ __ADMIN_STYLE__
 .news-tag { font-size: 0.64rem; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: var(--surface-tint); color: var(--muted); white-space: nowrap; flex: 0 0 auto; }
 .news-row.unread .news-tag { color: var(--text); }
 .red-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--notice-red); flex: 0 0 7px; margin-left: 5px; vertical-align: middle; }
-.news-row .row-dot { margin-left: 0; }
+/* Bot UI 13.4: 소식 행의 안 읽은 점은 배지 바로 옆에 붙는 6px 인라인 점 (왼쪽 거터 없음) */
+.news-row .row-dot { width: 6px; height: 6px; flex: 0 0 6px; margin-left: 0; }
 .news-empty { padding: 28px 20px; text-align: center; color: var(--muted); font-size: 0.86rem; }
 .news-detail { display: flex; flex-direction: column; gap: 12px; background: var(--glass-sheen), var(--surface-card); border: 1px solid var(--glass-edge); border-radius: 18px; padding: 18px 20px 22px; box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.24); }
 .news-back { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; cursor: pointer; padding: 8px 18px; white-space: nowrap; align-self: flex-start; }
@@ -5580,6 +5833,13 @@ __ADMIN_STYLE__
 .news-detail-body { font-size: 0.9rem; line-height: 1.65; color: var(--text); white-space: pre-wrap; word-break: break-word; }
 .news-detail-list { margin: 2px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; line-height: 1.55; }
 .news-detail-list li { word-break: break-word; }
+/* Bot UI 13.4: 모바일 소식 행 — 왼쪽 점 거터 없이 배지 옆 6px 인라인 점 + 컴팩트 여백으로 전체 폭을 쓴다 */
+@media (max-width: 640px) {
+  .news-row { padding: 10px 12px; gap: 6px; }
+  .news-row-top { gap: 6px; }
+  .news-row-date { padding-left: 0; }
+  .news-row .row-dot { width: 6px; height: 6px; flex: 0 0 6px; margin-left: 0; }
+}
 
 /* ── Bot UI 12.0: 사이드바 계정 · ⚙️ 설정 버튼 ── */
 .side-account { display: flex; align-items: center; gap: 8px; padding: 4px 2px 8px; min-width: 0; }
@@ -5639,12 +5899,18 @@ __ADMIN_STYLE__
 .settings-foot { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 0.72rem; color: var(--muted-2); text-align: center; }
 
 /* 라이트 테마 세부 보정 (모바일 규칙 뒤에 둬서 기존 선택자가 먼저 잡히게 한다) */
-[data-theme="light"] .ambient-layer.active { opacity: var(--ambient-opacity, 0.32); }
+/* Bot UI 13.4: 라이트 모드 기본 앰비언트 진하기 0.32 → 0.20 + 부드러운 라이트 베일 */
+[data-theme="light"] .ambient-layer.active { opacity: var(--ambient-opacity, 0.20); }
+[data-theme="light"] .ambient-scrim { background: rgba(241,245,249,0.45); }
 [data-theme="light"] .toast.error { color: #ffffff; }
-[data-theme="light"] .st-bar.st-online, [data-theme="light"] .st-swatch.online { background: #141518; }
-[data-theme="light"] .st-bar.st-unknown { background: #141518; }
-[data-theme="light"] .st-bar.st-online:hover, [data-theme="light"] .st-bar.st-online.is-active,
-[data-theme="light"] .st-bar.st-unknown:hover, [data-theme="light"] .st-bar.st-unknown.is-active { background: #2a2b30; }
+/* Bot UI 13.4: 라이트 모드 72시간 막대 — 정상 가동은 애플 그린(#10b981), 재시작은 #cbd5e1, 기록 이전은 #e2e8f0 */
+[data-theme="light"] .st-bar.st-online, [data-theme="light"] .st-swatch.online { background: #10b981; }
+[data-theme="light"] .st-bar.st-unknown { background: #e2e8f0; }
+[data-theme="light"] .st-bar.st-partial, [data-theme="light"] .st-swatch.partial { background: #cbd5e1; }
+[data-theme="light"] .st-swatch.unknown { background: #e2e8f0; }
+[data-theme="light"] .st-bar.st-online:hover, [data-theme="light"] .st-bar.st-online.is-active { background: #059669; }
+[data-theme="light"] .st-bar.st-partial:hover, [data-theme="light"] .st-bar.st-partial.is-active { background: #94a3b8; }
+[data-theme="light"] .st-bar.st-unknown:hover, [data-theme="light"] .st-bar.st-unknown.is-active { background: #cbd5e1; }
 [data-theme="light"] .st-tooltip { background: #ffffff; color: #141518; border-color: rgba(17,18,20,0.16); box-shadow: 0 6px 18px rgba(17,18,20,0.22); }
 [data-theme="light"] .st-tooltip::after { border-top-color: #ffffff; }
 [data-theme="light"] .st-dot { box-shadow: 0 0 0 4px rgba(34,197,94,0.18); }
@@ -5652,6 +5918,17 @@ __ADMIN_STYLE__
 [data-theme="light"] .admin-badge { border-color: rgba(21,128,61,0.35); background: rgba(21,128,61,0.08); }
 [data-theme="light"] .now-pill.loading { color: #92400e; border-color: rgba(180,83,9,0.35); }
 [data-theme="light"] .settings-modal { box-shadow: var(--glass-highlight), 0 18px 50px rgba(17,18,20,0.22); }
+/* Bot UI 13.4: 라이트 모드 — 소식·관리 페이지 헤더를 프로스트 유리 바로, '모두 읽음'은 흰 알약으로 */
+[data-theme="light"] .news-head,
+[data-theme="light"] .panel-head[data-admin-authenticated] { background: rgba(255,255,255,0.82); border: 1px solid rgba(15,23,42,0.09); border-radius: 14px; padding: 8px 14px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 6px 18px rgba(15,23,42,0.06); }
+[data-theme="light"] .news-head .news-count { padding: 4px 11px; border-radius: 999px; background: rgba(255,255,255,0.90); border: 1px solid rgba(15,23,42,0.10); color: #0f172a; font-weight: 700; box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 2px 6px rgba(15,23,42,0.05); }
+[data-theme="light"] .news-head .news-count:empty { display: none; }
+/* Bot UI 13.4: 라이트 모드 통계 진행률 막대 색 — 배터리 그린 · 나머지 블루 */
+[data-theme="light"] #battery-bar { background: #10b981; }
+[data-theme="light"] #ram-bar, [data-theme="light"] #disk-bar { background: #2563eb; }
+[data-theme="light"] .stat-card.low #battery-bar { background: var(--danger); }
+/* Bot UI 13.4: 라이트 모드 포커스 링 — 검정 대신 부드러운 블루 */
+[data-theme="light"] .nav-btn:focus-visible { outline: 2px solid rgba(59,130,246,0.45); outline-offset: 1px; }
 
 /* ── Bot UI 12.5: Apple Liquid Glass · 실크 스프링 애니메이션 ── */
 /* 글자가 유리 표면 위에서 또렷하게 읽히도록 제목류에만 살짝 그림자를 준다 */
@@ -5818,6 +6095,22 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
 }
 [data-theme="light"] .theme-opt:focus-visible, [data-theme="light"] .motion-opt:focus-visible { outline-color: rgba(15,23,42,0.35); }
 
+/* ── Bot UI 13.4: 유휴 절전 모드 — 60초 무입력 시 html[data-idle="1"] ──
+   디스코드 오디오 재생은 그대로, 대시보드의 CSS 애니메이션만 얼리고 타임머·폴링은 JS 가 멈춘다 */
+html[data-idle="1"] *, html[data-idle="1"] *::before, html[data-idle="1"] *::after { animation-play-state: paused !important; }
+.idle-pill {
+  display: none; position: fixed; right: 14px; bottom: calc(var(--player-h, 72px) + 12px); z-index: 35;
+  align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px;
+  font-size: 0.72rem; font-weight: 800; color: var(--muted); white-space: nowrap;
+  background: var(--glass-sheen), var(--surface-card); border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-rim), 0 8px 20px rgba(0,0,0,0.18); pointer-events: none; user-select: none;
+}
+html[data-idle="1"] .idle-pill { display: inline-flex; }
+[data-theme="light"] .idle-pill { color: #0f172a; background: rgba(255,255,255,0.86); border-color: rgba(15,23,42,0.10); box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 8px 20px rgba(15,23,42,0.08); }
+@media (max-width: 640px) {
+  .idle-pill { bottom: calc(118px + env(safe-area-inset-bottom, 0px)); right: 10px; font-size: 0.68rem; padding: 4px 10px; }
+}
+
 </style>
 </head>
 <body>
@@ -5861,7 +6154,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       </button>
       <button type="button" class="nav-btn" data-tab="admin">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.1-7 10-4.1-1.9-7-5.6-7-10V6l7-3z"/></svg>
-        <span>관리 페이지</span>
+        <span class="nav-label">관리 페이지<span class="red-dot nav-dot" id="admin-update-dot" aria-label="새 업데이트" hidden></span></span>
       </button>
     </nav>
     <div class="side-foot">
@@ -6022,9 +6315,13 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     </div>
   </div>
   <div class="pb-right">
-    <button type="button" class="pb-icon" id="mute-btn" title="음소거" aria-label="음소거">🔊</button>
-    <input type="range" id="volume-slider" min="0" max="100" step="1" value="100" aria-label="볼륨">
-    <span class="pb-vol" id="volume-readout">100%</span>
+    <!-- Bot UI 13.4: 서버 배터리 15% 이하 · 충전 아님 경고 — 음량 조절 바로 위, 조건이 아니면 hidden -->
+    <span class="battery-warning" id="battery-warning" role="status" aria-live="polite" hidden>🪫 서버 배터리 잔량이 15% 이하입니다</span>
+    <div class="pb-right-row">
+      <button type="button" class="pb-icon" id="mute-btn" title="음소거" aria-label="음소거">🔊</button>
+      <input type="range" id="volume-slider" min="0" max="100" step="1" value="100" aria-label="볼륨">
+      <span class="pb-vol" id="volume-readout">100%</span>
+    </div>
   </div>
 </footer>
 
@@ -6044,7 +6341,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   </button>
   <button type="button" class="mtab" data-tab="admin">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.1-7 10-4.1-1.9-7-5.6-7-10V6l7-3z"/></svg>
-    <span>관리</span>
+    <span class="mtab-label">관리<span class="red-dot mtab-dot" id="mtab-admin-update-dot" aria-label="새 업데이트" hidden></span></span>
   </button>
 </nav>
 
@@ -6112,6 +6409,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       </button>
     </div>
   </div>
+  <span class="battery-warning sheet-battery-warning" id="sheet-battery-warning" role="status" aria-live="polite" hidden>🪫 서버 배터리 잔량이 15% 이하입니다</span>
   <div class="sheet-volume">
     <button type="button" class="pb-icon" id="sheet-mute-btn" title="음소거" aria-label="음소거">🔊</button>
     <input type="range" id="sheet-volume-slider" min="0" max="100" step="1" value="100" aria-label="볼륨">
@@ -6144,6 +6442,10 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     <div class="ambient-control">
       <div class="ambient-control-head"><label for="ambient-opacity-slider">배경 진하기</label><span class="ambient-value" id="ambient-opacity-value">60%</span></div>
       <input type="range" class="ambient-range" id="ambient-opacity-slider" min="0" max="100" step="1" value="60" aria-label="배경 진하기">
+    </div>
+    <div class="ambient-control">
+      <div class="ambient-control-head"><label for="glass-blur-slider">유리 블러</label><span class="ambient-value" id="glass-blur-value">10px</span></div>
+      <input type="range" class="ambient-range" id="glass-blur-slider" min="0" max="24" step="1" value="10" aria-label="유리 블러">
     </div>
     <button type="button" class="btn-ghost ambient-reset" id="ambient-reset-btn">기본값</button>
   </div>
@@ -6184,6 +6486,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
 </section>
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<!-- Bot UI 13.4: 유휴 절전 모드 — 60초 무입력 시 html[data-idle="1"] 과 함께 보인다 -->
+<span class="idle-pill" id="idle-pill" aria-live="polite">💤 절전 중 · 움직이면 깨어남</span>
 <script>
 (function () {
   "use strict";
@@ -6598,7 +6902,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     if (on) { document.documentElement.setAttribute("data-perf", "lite"); }
     else { document.documentElement.removeAttribute("data-perf"); }
     if (perfToggle) { perfToggle.checked = on; }
-    // Bot UI 13.1: 프리블러 캔버스도 저사양 모드(18% 제한)에 맞춰 다시 굽는다
+    // Bot UI 13.4: 저사양 모드로 켜면 남아 있던 앰비언트 blob: URL·캐시를 즉시 회수하고 다시 적용한다
+    if (on && typeof revokeAllAmbientBlobs === "function") { revokeAllAmbientBlobs(); }
     if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(0); }
   }
   if (perfToggle) {
@@ -6611,12 +6916,36 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   var AMBIENT_OPACITY_KEY = "botui_ambient_opacity";
   var AMBIENT_DEFAULT_BLUR = 42;          // % — CSS 에서는 42px 로 매핑된다
   var AMBIENT_DEFAULT_OPACITY_DARK = 60;  // %
-  var AMBIENT_DEFAULT_OPACITY_LIGHT = 32; // %
+  var AMBIENT_DEFAULT_OPACITY_LIGHT = 20; // % — Bot UI 13.4: 32 → 20 (라이트 모드 차분한 배경)
   var ambientBlurSlider = $("ambient-blur-slider");
   var ambientOpacitySlider = $("ambient-opacity-slider");
   var ambientBlurValue = $("ambient-blur-value");
   var ambientOpacityValue = $("ambient-opacity-value");
   var ambientResetBtn = $("ambient-reset-btn");
+  // Bot UI 13.4: 리퀴드 글래스 블러(유리 블러) 슬라이더 — 0~24px · 기본 10px · 0px 은 none(블러 비용 0)
+  var GLASS_BLUR_KEY = "botui_glass_blur";
+  var GLASS_BLUR_DEFAULT = 10;
+  var GLASS_BLUR_MAX = 24;
+  var glassBlurSlider = $("glass-blur-slider");
+  var glassBlurValue = $("glass-blur-value");
+  function clampGlassBlur(raw, fallback) {
+    var n = Number(raw);
+    if (!isFinite(n)) { return fallback; }
+    return Math.max(0, Math.min(GLASS_BLUR_MAX, Math.round(n)));
+  }
+  function applyGlassBlur(px, persist, restoreDefault) {
+    var value = clampGlassBlur(px, GLASS_BLUR_DEFAULT);
+    if (restoreDefault) {
+      document.documentElement.style.removeProperty("--glass-blur");   // CSS 기본값(blur(10px) saturate(150%))으로 복귀
+    } else if (value <= 0) {
+      document.documentElement.style.setProperty("--glass-blur", "none");   // 0px: GPU 블러 비용 0
+    } else {
+      document.documentElement.style.setProperty("--glass-blur", "blur(" + value + "px) saturate(150%)");
+    }
+    if (glassBlurSlider) { glassBlurSlider.value = String(value); }
+    if (glassBlurValue) { glassBlurValue.textContent = value + "px"; }
+    if (persist) { storeValue(GLASS_BLUR_KEY, String(value)); }
+  }
   function clampAmbientPercent(raw, fallback) {
     var n = Number(raw);
     if (!isFinite(n)) { return fallback; }
@@ -6636,8 +6965,9 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     if (ambientBlurSlider) { ambientBlurSlider.value = String(value); }
     updateAmbientLabels();
     if (persist) { storeValue(AMBIENT_BLUR_KEY, String(value)); }
-    // Bot UI 13.1: 블러 강도가 바뀌면 프리블러 비트맵을 다시 굽는다 (120ms 디바운스)
-    if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(120); }
+    // Bot UI 13.4: 블러 강도가 바뀌면 120ms 디바운스로 적응형 티어 비트맵을 다시 굽는다
+    // (드래그 중 미리보기는 cacheable=false — 멈춰서 조용해지면 settleAmbientPreview 가 정식 캐시로 승격)
+    if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(120, false); }
   }
   function applyAmbientOpacity(percent, persist) {
     var value = clampAmbientPercent(percent, defaultAmbientOpacity());
@@ -6667,6 +6997,12 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     } else if (ambientOpacitySlider) {
       ambientOpacitySlider.value = String(defaultAmbientOpacity());
     }
+    var savedGlass = readStored(GLASS_BLUR_KEY);
+    if (savedGlass !== "") {
+      applyGlassBlur(savedGlass, false, false);
+    } else if (glassBlurSlider) {
+      glassBlurSlider.value = String(GLASS_BLUR_DEFAULT);
+    }
     updateAmbientLabels();
   }
   if (ambientBlurSlider) {
@@ -6675,14 +7011,19 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   if (ambientOpacitySlider) {
     ambientOpacitySlider.addEventListener("input", function () { applyAmbientOpacity(ambientOpacitySlider.value, true); });
   }
+  if (glassBlurSlider) {
+    glassBlurSlider.addEventListener("input", function () { applyGlassBlur(glassBlurSlider.value, true, false); });
+  }
   if (ambientResetBtn) {
     ambientResetBtn.addEventListener("click", function () {
       removeStored(AMBIENT_BLUR_KEY);
       removeStored(AMBIENT_OPACITY_KEY);
+      removeStored(GLASS_BLUR_KEY);
       document.documentElement.style.removeProperty("--ambient-blur");
       document.documentElement.style.removeProperty("--ambient-opacity");
       if (ambientBlurSlider) { ambientBlurSlider.value = String(AMBIENT_DEFAULT_BLUR); }
       if (ambientOpacitySlider) { ambientOpacitySlider.value = String(defaultAmbientOpacity()); }
+      applyGlassBlur(GLASS_BLUR_DEFAULT, false, true);
       updateAmbientLabels();
       if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(0); }
     });
@@ -6898,16 +7239,17 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       row.setAttribute("data-news-id", String(entry.id));
       var top = document.createElement("span");
       top.className = "news-row-top";
+      var tag = document.createElement("span");
+      tag.className = "news-tag";
+      tag.textContent = entry.tag || (entry.custom ? "공지" : "업데이트");
+      top.appendChild(tag);
+      // Bot UI 13.4: 안 읽은 점은 왼쪽 거터 대신 배지 바로 옆의 6px 인라인 점으로 — 모든 행이 왼쪽 기준선에 맞는다
       if (!isSeen) {
         var dot = document.createElement("span");
         dot.className = "red-dot row-dot";
         dot.setAttribute("aria-label", "새 소식");
         top.appendChild(dot);
       }
-      var tag = document.createElement("span");
-      tag.className = "news-tag";
-      tag.textContent = entry.tag || (entry.custom ? "공지" : "업데이트");
-      top.appendChild(tag);
       var title = document.createElement("span");
       title.className = "news-row-title";
       title.textContent = entry.title || "";
@@ -7690,7 +8032,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     clock += s + "초";
     setText("uptime-clock", clock);
   }
-  setInterval(renderUptime, 1000);
+  var uptimeTimer = setInterval(renderUptime, 1000);
 
   // ----- 72시간 가동 막대 타임라인 (마우스 호버 툴팁 · 터치/키보드 포커스) -----
   var UPTIME_STATES = ["online", "partial", "offline", "unknown"];
@@ -8599,30 +8941,64 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   }
   window.addEventListener("scroll", handleWindowScroll, { passive: true });
 
-  // ----- 재생 곡 앨범 아트 앰비언트 블러 배경 (Bot UI 13.1: 오프스크린 캔버스 프리블러) -----
+  // ----- 재생 곡 앨범 아트 앰비언트 블러 배경 (Bot UI 13.4: 블러 강도 적응형 캔버스 + Blob object URL) -----
   var ambientActive = null;
   var ambientUrl = "";
   var ambientResolvedUrl = "";
   var ambientSeq = 0;
   var ambientReleaseTimer = null;
   var ambientRepaintTimer = null;
-  var AMBIENT_CACHE_LIMIT = 12;
-  var AMBIENT_CANVAS_W = 192;
-  var AMBIENT_CANVAS_H = 108;
-  var AMBIENT_BLUR_SCALE = 0.14;   // 슬라이더 % → 192px 캔버스 블러 반지름(px). 42% → 5.88px (1920 기준 약 59px)
-  var AMBIENT_MAX_BLUR_PX = 14;
+  var ambientRepaintCacheable = true;
+  var ambientLayerUrls = { a: "", b: "" };
+  var ambientPendingPreview = null;
+  var ambientSettleTimer = null;
+  var AMBIENT_CACHE_LIMIT = 3;    // Bot UI 13.4: 12 → 3 (blob: URL·디코드 비트맵 메모리 상한을 작게)
+  var AMBIENT_SETTLE_MS = 420;    // 슬라이더 드래그가 멈추고 이만큼 조용하면 미리보기 blob 을 정식 캐시로 승격
+  // Bot UI 13.4: 블러 강도(%)에 따라 프리블러 캔버스 해상도를 적응형으로 고른다.
+  // 0% → 캔버스를 건너뛰고 HD 원본(maxresdefault 등) 직행, 1~14% → 960×540(또렷한 아트워크·가사),
+  // 15~24% → 640×360, 25%+ → 240×135(실키 보케 · 비디오 메모리 거의 0).
+  // 각 티어의 블러 반지름은 960 캔버스 기준 blurPct * 0.55 를 캔버스 폭 비율로 환산한 값이다.
+  var AMBIENT_TIER_CRISP = { key: "hd", w: 960, h: 540, blurScale: 0.55, quality: 0.88 };
+  var AMBIENT_TIER_MID = { key: "md", w: 640, h: 360, blurScale: 0.55 * (640 / 960), quality: 0.88 };
+  var AMBIENT_TIER_BOKEH = { key: "sm", w: 240, h: 135, blurScale: 0.55 * (240 / 960), quality: 0.75 };
+  var AMBIENT_MAX_BLUR_PX = 24;
   var AMBIENT_FADE_MS = 950;
   var ytHdCache = {};
   var ytHdOrder = [];
   var ambientBlurCache = {};
   var ambientBlurOrder = [];
-  // Bot UI 13.1: 캐시는 최대 12개로 제한(LRU) — 오래 재생해도 메모리가 무한히 늘지 않는다
+  // Bot UI 13.4: blob: URL 회수 — 캐시·화면 레이어·대기 중인 미리보기가 더는 안 쓰면 즉시 revokeObjectURL
+  function safeRevokeObjectURL(url) {
+    if (typeof url !== "string" || url.indexOf("blob:") !== 0) { return; }
+    try { URL.revokeObjectURL(url); } catch (err) {}
+  }
+  function isAmbientUrlInUse(url) {
+    if (!url) { return false; }
+    if (ambientLayerUrls.a === url || ambientLayerUrls.b === url) { return true; }
+    if (ambientPendingPreview && ambientPendingPreview.url === url) { return true; }
+    for (var key in ambientBlurCache) {
+      if (Object.prototype.hasOwnProperty.call(ambientBlurCache, key) && ambientBlurCache[key] === url) { return true; }
+    }
+    return false;
+  }
+  function tryRevokeAmbientUrl(url) {
+    if (typeof url !== "string" || url.indexOf("blob:") !== 0) { return; }
+    if (isAmbientUrlInUse(url)) { return; }
+    safeRevokeObjectURL(url);
+  }
+  // Bot UI 13.1: 캐시는 최대 3개로 제한(LRU) — 밀려난 항목이 blob: URL 이면 즉시 회수한다
   function cachePut(store, order, key, value) {
     if (!Object.prototype.hasOwnProperty.call(store, key)) { order.push(key); }
+    var prevValue = store[key];
     store[key] = value;
+    if (prevValue !== undefined && prevValue !== value) { tryRevokeAmbientUrl(prevValue); }
     while (order.length > AMBIENT_CACHE_LIMIT) {
       var old = order.shift();
-      if (old !== key) { delete store[old]; }
+      if (old !== key) {
+        var oldValue = store[old];
+        delete store[old];
+        tryRevokeAmbientUrl(oldValue);
+      }
     }
   }
   function cacheGet(store, order, key) {
@@ -8671,24 +9047,57 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       });
     });
   }
-  // Bot UI 13.1: 슬라이더 % 를 192px 캔버스의 블러 반지름으로 환산
   function isAmbientLite() {
     return document.documentElement.getAttribute("data-perf") === "lite";
   }
-  function ambientBlurPx() {
+  // Bot UI 13.4: 현재 블러 강도(%) — --ambient-blur 는 같은 숫자의 px 로 저장돼 있다 (42% → 42px)
+  function ambientBlurPercent() {
     var raw = document.documentElement.style.getPropertyValue("--ambient-blur");
     var pct = parseFloat(raw);
     if (!isFinite(pct)) { pct = AMBIENT_DEFAULT_BLUR; }
-    return Math.max(0, Math.min(AMBIENT_MAX_BLUR_PX, pct * AMBIENT_BLUR_SCALE));
+    return Math.max(0, Math.min(100, pct));
+  }
+  // Bot UI 13.4: 블러 강도에 맞는 프리블러 캔버스 티어 (0%는 null → 캔버스 생략, HD 원본 직행)
+  function ambientTierFor(pct) {
+    if (pct <= 0) { return null; }
+    if (pct < 15) { return AMBIENT_TIER_CRISP; }
+    if (pct < 25) { return AMBIENT_TIER_MID; }
+    return AMBIENT_TIER_BOKEH;
+  }
+  // Bot UI 13.4: 슬라이더 % → 해당 티어 캔버스의 블러 반지름(px)
+  function ambientBlurPx(pct, tier) {
+    return Math.max(0, Math.min(AMBIENT_MAX_BLUR_PX, pct * tier.blurScale));
   }
   // Bot UI 13.1: 저사양 그래픽 모드 — 캔버스 블러도 건너뛰고 아주 싼 정적 그라데이션만 깐다 (GPU ~0%)
   var AMBIENT_LITE_BG_DARK = "linear-gradient(135deg, #1c1f26 0%, #0e1014 55%, #181a20 100%)";
   var AMBIENT_LITE_BG_LIGHT = "linear-gradient(135deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%)";
+  // Bot UI 13.4: 앰비언트 blob: URL·캐시·미리보기·레이어 배경을 전부 비우고 회수 (저사양 모드 전환 · beforeunload)
+  function revokeAllAmbientBlobs() {
+    if (ambientSettleTimer) { clearTimeout(ambientSettleTimer); ambientSettleTimer = null; }
+    if (ambientPendingPreview) { safeRevokeObjectURL(ambientPendingPreview.url); ambientPendingPreview = null; }
+    for (var key in ambientBlurCache) {
+      if (Object.prototype.hasOwnProperty.call(ambientBlurCache, key)) {
+        safeRevokeObjectURL(ambientBlurCache[key]);
+        delete ambientBlurCache[key];
+      }
+    }
+    ambientBlurOrder.length = 0;
+    safeRevokeObjectURL(ambientLayerUrls.a);
+    safeRevokeObjectURL(ambientLayerUrls.b);
+    ambientLayerUrls.a = "";
+    ambientLayerUrls.b = "";
+    var layerA = $("ambient-a");
+    var layerB = $("ambient-b");
+    if (layerA) { layerA.style.backgroundImage = ""; }
+    if (layerB) { layerB.style.backgroundImage = ""; }
+  }
   function applyAmbientLiteBackdrop() {
     var layerA = $("ambient-a");
     var layerB = $("ambient-b");
     if (!layerA || !layerB) { return; }
     if (ambientReleaseTimer) { clearTimeout(ambientReleaseTimer); ambientReleaseTimer = null; }
+    // Bot UI 13.4: 저사양 모드에서는 남아 있던 blob: URL·캐시 비트맵을 전부 회수한다 (캔버스·필터 0)
+    revokeAllAmbientBlobs();
     var bg = document.documentElement.getAttribute("data-theme") === "light" ? AMBIENT_LITE_BG_LIGHT : AMBIENT_LITE_BG_DARK;
     layerA.style.backgroundImage = bg;
     layerA.classList.remove("is-fading", "is-fallback");
@@ -8697,40 +9106,74 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     layerB.classList.remove("active", "is-fading", "is-fallback");
     ambientActive = "a";
   }
-  // Bot UI 13.1: 앨범 아트를 192×108 오프스크린 캔버스에 한 번만 그리고 data: URL 로 굽는다.
-  // 화면은 작은 정적 비트맵을 늘려 그리기만 하므로 풀스크린 filter: blur() 의 매 프레임 GPU·비디오 메모리 비용이 사라진다.
-  function renderAmbientBitmap(url, blurPx, cb) {
+  // Bot UI 13.4: 앨범 아트를 블러 강도에 맞는 티어 캔버스(960×540 · 640×360 · 240×135)에 한 번만 그리고
+  // base64 data: URL 대신 Blob(object URL) 으로 굽는다 — JS 힙·Blink 문자열 풀에 거대한 문자열이 중복되지 않고
+  // 화면에서 내려가면 URL.revokeObjectURL 로 즉시 메모리를 돌려준다. 구형 브라우저만 toDataURL 로 폴백.
+  function renderAmbientBitmap(url, tier, blurPx, cb) {
+    var cw = tier.w;
+    var ch = tier.h;
     var canvas = document.createElement("canvas");
-    canvas.width = AMBIENT_CANVAS_W;
-    canvas.height = AMBIENT_CANVAS_H;
+    canvas.width = cw;
+    canvas.height = ch;
     var ctx = null;
     try { ctx = canvas.getContext("2d"); } catch (err) { ctx = null; }
     if (!ctx || typeof ctx.filter !== "string") { cb(null); return; }
     var img = new Image();
-    img.crossOrigin = "anonymous";   // i.ytimg.com 은 ACAO:* — 캔버스가 오염되지 않아 toDataURL 가능
+    img.crossOrigin = "anonymous";   // i.ytimg.com 은 ACAO:* — 캔버스가 오염되지 않아 toBlob·toDataURL 가능
     var done = false;
     var timer = setTimeout(function () { if (done) { return; } done = true; cb(null); }, 5000);
+    // Chromium 이 캔버스 백킹 버퍼를 즉시 회수하도록 굽고 나면 크기를 0 으로 비운다
+    function releaseCanvas() {
+      try { canvas.width = 0; canvas.height = 0; } catch (err) {}
+    }
     img.onload = function () {
       if (done) { return; }
       done = true;
       clearTimeout(timer);
       try {
-        var sw = img.naturalWidth || img.width || AMBIENT_CANVAS_W;
-        var sh = img.naturalHeight || img.height || AMBIENT_CANVAS_H;
+        var sw = img.naturalWidth || img.width || cw;
+        var sh = img.naturalHeight || img.height || ch;
         var pad = Math.ceil(blurPx * 2) + 2;
-        var scale = Math.max((AMBIENT_CANVAS_W + pad * 2) / sw, (AMBIENT_CANVAS_H + pad * 2) / sh);
+        var scale = Math.max((cw + pad * 2) / sw, (ch + pad * 2) / sh);
         var dw = sw * scale;
         var dh = sh * scale;
         ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.65)";
-        ctx.drawImage(img, (AMBIENT_CANVAS_W - dw) / 2, (AMBIENT_CANVAS_H - dh) / 2, dw, dh);
+        ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
         ctx.filter = "none";
-        var dataUrl = canvas.toDataURL("image/jpeg", 0.72);  // 오염(tainted) 캔버스면 여기서 SecurityError
+      } catch (err) {
+        releaseCanvas();
+        cb(null);
+        return;
+      }
+      if (typeof canvas.toBlob === "function") {
+        try {
+          canvas.toBlob(function (blob) {
+            var result = null;
+            try {
+              if (blob && typeof URL.createObjectURL === "function") { result = URL.createObjectURL(blob); }
+              if (!result) { result = canvas.toDataURL("image/jpeg", tier.quality); }   // toBlob 실패 시에만 data: URL 폴백
+            } catch (err) { result = null; }   // 오염(tainted) 캔버스면 여기서 SecurityError
+            releaseCanvas();
+            cb(result || null);
+          }, "image/jpeg", tier.quality);
+          return;
+        } catch (err) {
+          releaseCanvas();
+          cb(null);
+          return;
+        }
+      }
+      // 구형 브라우저 폴백: canvas.toBlob 이 없을 때만 data: URL 로 굽는다
+      try {
+        var dataUrl = canvas.toDataURL("image/jpeg", tier.quality);  // 오염(tainted) 캔버스면 여기서 SecurityError
+        releaseCanvas();
         cb(dataUrl || null);
       } catch (err) {
+        releaseCanvas();
         cb(null);
       }
     };
-    img.onerror = function () { if (done) { return; } done = true; clearTimeout(timer); cb(null); };
+    img.onerror = function () { if (done) { return; } done = true; clearTimeout(timer); releaseCanvas(); cb(null); };
     img.src = url;
   }
   function applyAmbientLayer(url, fallback) {
@@ -8743,62 +9186,124 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       layerB.classList.remove("active", "is-fading", "is-fallback");
       layerA.style.backgroundImage = "";
       layerB.style.backgroundImage = "";
+      tryRevokeAmbientUrl(ambientLayerUrls.a);
+      tryRevokeAmbientUrl(ambientLayerUrls.b);
+      ambientLayerUrls.a = "";
+      ambientLayerUrls.b = "";
       ambientActive = null;
       return;
     }
     var next = ambientActive === "a" ? "b" : "a";
+    var prevKey = next === "a" ? "b" : "a";
     var nextLayer = next === "a" ? layerA : layerB;
     var prevLayer = next === "a" ? layerB : layerA;
     if (fallback) { nextLayer.classList.add("is-fallback"); } else { nextLayer.classList.remove("is-fallback"); }
+    var oldNextUrl = ambientLayerUrls[next];
     nextLayer.style.backgroundImage = "url('" + url.replace(/['\"]/g, "") + "')";
+    ambientLayerUrls[next] = url;
+    if (oldNextUrl && oldNextUrl !== url) { tryRevokeAmbientUrl(oldNextUrl); }
     nextLayer.classList.add("is-fading");   // 크로스페이드 중에만 will-change: opacity
     nextLayer.classList.add("active");
     prevLayer.classList.remove("active");
     ambientActive = next;
-    // 0.9초 크로스페이드가 끝나면 이전 레이어의 비트맵을 놓아준다 (비디오 메모리 회수)
+    // 0.9초 크로스페이드가 끝나면 이전 레이어의 비트맵을 놓아준다 (비디오 메모리·blob URL 회수)
     ambientReleaseTimer = setTimeout(function () {
       ambientReleaseTimer = null;
       var nowActive = ambientActive === "a" ? layerA : (ambientActive === "b" ? layerB : null);
       if (prevLayer === nowActive) { return; }
+      var prevUrl = ambientLayerUrls[prevKey];
       prevLayer.style.backgroundImage = "";
+      ambientLayerUrls[prevKey] = "";
       prevLayer.classList.remove("is-fading", "is-fallback");
       nextLayer.classList.remove("is-fading");
+      tryRevokeAmbientUrl(prevUrl);   // Bot UI 13.4: 캐시에 없고 화면에서도 내려간 blob: URL 은 즉시 회수
     }, AMBIENT_FADE_MS);
   }
-  function ambientCacheKey(url, blurPx) {
+  // Bot UI 13.4: (url, 티어, 블러 반지름) 단위 키 — 같은 곡이라도 해상도 티어·강도별로 따로 캐시된다
+  function ambientCacheKey(url, tier, blurPx) {
     var perf = document.documentElement.getAttribute("data-perf") === "lite" ? "lite" : "full";
-    return String(url) + "|" + blurPx.toFixed(2) + "|" + perf;
+    return String(url) + "|" + (tier ? tier.key : "off") + "|" + blurPx.toFixed(2) + "|" + perf;
   }
-  function paintAmbient(resolvedUrl) {
+  // Bot UI 13.4: 슬라이더 드래그 중 미리보기 blob 은 캐시에 남기지 않고, 드래그가 멈춰 조용해지면
+  // (AMBIENT_SETTLE_MS) 현재 곡+티어 키로 정식 캐시에 승격한다. 다음 미리보기로 바뀌면 이전 blob 은 회수.
+  function dropPendingAmbientPreview() {
+    if (ambientSettleTimer) { clearTimeout(ambientSettleTimer); ambientSettleTimer = null; }
+    if (ambientPendingPreview) {
+      tryRevokeAmbientUrl(ambientPendingPreview.url);
+      ambientPendingPreview = null;
+    }
+  }
+  function settleAmbientPreview() {
+    ambientSettleTimer = null;
+    var pending = ambientPendingPreview;
+    ambientPendingPreview = null;
+    if (!pending) { return; }
+    if (!ambientResolvedUrl || isAmbientLite()) { tryRevokeAmbientUrl(pending.url); return; }
+    var pct = ambientBlurPercent();
+    var tier = ambientTierFor(pct);
+    if (!tier) { tryRevokeAmbientUrl(pending.url); return; }
+    var blurPx = ambientBlurPx(pct, tier);
+    if (ambientCacheKey(ambientResolvedUrl, tier, blurPx) !== pending.key) { tryRevokeAmbientUrl(pending.url); return; }
+    cachePut(ambientBlurCache, ambientBlurOrder, pending.key, pending.url);
+  }
+  function setPendingAmbientPreview(key, url) {
+    if (ambientPendingPreview && ambientPendingPreview.url !== url) {
+      tryRevokeAmbientUrl(ambientPendingPreview.url);   // 슬라이더 드래그가 이전 미리보기 blob 을 대체
+    }
+    ambientPendingPreview = { key: key, url: url };
+    if (ambientSettleTimer) { clearTimeout(ambientSettleTimer); }
+    ambientSettleTimer = setTimeout(settleAmbientPreview, AMBIENT_SETTLE_MS);
+  }
+  // cacheable === false: 슬라이더 드래그 중 미리보기 — 캐시에 영구 저장하지 않는다
+  function paintAmbient(resolvedUrl, cacheable) {
     if (!resolvedUrl) { return; }
     if (isAmbientLite()) { applyAmbientLiteBackdrop(); return; }
+    var allowCache = cacheable !== false;
     var seq = ambientSeq;
-    var blurPx = ambientBlurPx();
-    var key = ambientCacheKey(resolvedUrl, blurPx);
-    var cached = cacheGet(ambientBlurCache, ambientBlurOrder, key);
-    if (cached) {
-      if (cached === "css") { applyAmbientLayer(resolvedUrl, true); }
-      else { applyAmbientLayer(cached, false); }
+    var pct = ambientBlurPercent();
+    var tier = ambientTierFor(pct);
+    if (!tier) {
+      // Bot UI 13.4: 0% — 캔버스·블러를 건너뛰고 HD 원본(maxresdefault.jpg / sddefault.jpg / 원본)을 그대로 깐다 (가장 선명)
+      dropPendingAmbientPreview();
+      applyAmbientLayer(resolvedUrl, false);
       return;
     }
-    renderAmbientBitmap(resolvedUrl, blurPx, function (dataUrl) {
-      if (seq !== ambientSeq || resolvedUrl !== ambientResolvedUrl) { return; }
-      if (dataUrl) {
-        cachePut(ambientBlurCache, ambientBlurOrder, key, dataUrl);
-        applyAmbientLayer(dataUrl, false);
-      } else {
+    var blurPx = ambientBlurPx(pct, tier);
+    var key = ambientCacheKey(resolvedUrl, tier, blurPx);
+    if (allowCache) {
+      var cached = cacheGet(ambientBlurCache, ambientBlurOrder, key);
+      if (cached) {
+        if (cached === "css") { applyAmbientLayer(resolvedUrl, true); }
+        else { applyAmbientLayer(cached, false); }
+        return;
+      }
+    }
+    renderAmbientBitmap(resolvedUrl, tier, blurPx, function (objectUrl) {
+      if (seq !== ambientSeq || resolvedUrl !== ambientResolvedUrl) { tryRevokeAmbientUrl(objectUrl); return; }
+      if (pct !== ambientBlurPercent()) { tryRevokeAmbientUrl(objectUrl); return; }   // 슬라이더를 움직인 사이 도착한 옛 티어 결과는 버린다
+      if (!objectUrl) {
         cachePut(ambientBlurCache, ambientBlurOrder, key, "css");
         applyAmbientLayer(resolvedUrl, true);   // CSS 폴백 (블러 18px 제한)
+        return;
+      }
+      if (allowCache) {
+        dropPendingAmbientPreview();
+        cachePut(ambientBlurCache, ambientBlurOrder, key, objectUrl);
+        applyAmbientLayer(objectUrl, false);
+      } else {
+        setPendingAmbientPreview(key, objectUrl);
+        applyAmbientLayer(objectUrl, false);
       }
     });
   }
-  function scheduleAmbientRepaint(delay) {
+  function scheduleAmbientRepaint(delay, cacheable) {
     if (!ambientResolvedUrl) { return; }
+    ambientRepaintCacheable = cacheable !== false;
     if (ambientRepaintTimer) { clearTimeout(ambientRepaintTimer); }
     ambientRepaintTimer = setTimeout(function () {
       ambientRepaintTimer = null;
       if (!ambientResolvedUrl) { return; }
-      paintAmbient(ambientResolvedUrl);
+      paintAmbient(ambientResolvedUrl, ambientRepaintCacheable);
     }, typeof delay === "number" ? delay : 90);
   }
   function updateAmbient(thumbnail) {
@@ -8826,6 +9331,11 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       paintAmbient(resolvedUrl);
     });
   }
+
+  // Bot UI 13.4: 페이지를 떠날 때 남아 있던 blob: URL 을 전부 회수한다
+  window.addEventListener("beforeunload", function () {
+    if (typeof revokeAllAmbientBlobs === "function") { revokeAllAmbientBlobs(); }
+  });
 
   if (sheetBackdrop) { sheetBackdrop.addEventListener("click", closeSheet); }
   var sheetCloseBtn = $("sheet-close-btn");
@@ -8872,6 +9382,62 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     return actionOk;
   }
 
+  // ----- Bot UI 13.4: 관리자 전용 새 업데이트 빨간 점 (관리 페이지 · 모바일 관리) -----
+  function applyAdminUpdateDot(data) {
+    // data.authenticated === true && data.update_available === true 일 때만 보인다 (공개 응답엔 필드 자체가 없다)
+    var show = !!data && data.authenticated === true && data.update_available === true;
+    ["admin-update-dot", "mtab-admin-update-dot"].forEach(function (id) {
+      var dot = $(id);
+      if (dot && dot.hidden !== !show) { dot.hidden = !show; }
+    });
+  }
+
+  // ----- Bot UI 13.4: 서버 배터리 15% 이하 · 충전 아님 경고 알약 (음량 조절 위) -----
+  var batteryWarnHideTimer = null;
+  function batteryWarningMotionMs() {
+    try {
+      var raw = getComputedStyle(document.documentElement).getPropertyValue("--motion-dur");
+      var ms = parseFloat(raw);
+      if (isFinite(ms)) { return Math.max(0, ms); }
+    } catch (err) {}
+    return 300;
+  }
+  function applyBatteryWarning(data) {
+    var low = !!data && data.low_battery_warning === true;
+    var pct = null;
+    if (low && data.authenticated === true && data.low_battery_pct !== null && data.low_battery_pct !== undefined && isFinite(Number(data.low_battery_pct))) {
+      pct = Math.round(Number(data.low_battery_pct));
+    }
+    var text = "🪫 서버 배터리 잔량이 15% 이하입니다" + (pct !== null ? " (" + pct + "%)" : "");
+    var els = [$("battery-warning"), $("sheet-battery-warning")];
+    var leaving = false;
+    els.forEach(function (el) {
+      if (!el) { return; }
+      if (el.textContent !== text) { el.textContent = text; }
+      if (low) {
+        el.classList.remove("is-leaving");
+        if (el.hidden) { el.hidden = false; }
+      } else if (!el.hidden) {
+        el.classList.add("is-leaving");
+        leaving = true;
+      }
+    });
+    if (low) {
+      if (batteryWarnHideTimer) { clearTimeout(batteryWarnHideTimer); batteryWarnHideTimer = null; }
+      return;
+    }
+    if (leaving && !batteryWarnHideTimer) {
+      batteryWarnHideTimer = setTimeout(function () {
+        batteryWarnHideTimer = null;
+        els.forEach(function (el) {
+          if (!el) { return; }
+          el.hidden = true;
+          el.classList.remove("is-leaving");
+        });
+      }, batteryWarningMotionMs());
+    }
+  }
+
   // ----- 상태 적용 -----
   function applyStatus(data) {
     state.status = data;
@@ -8910,6 +9476,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     }
     renderAccount(data);
     applyPublicStatus(data);
+    applyAdminUpdateDot(data);
+    applyBatteryWarning(data);
     renderGuildSelect(data);
     renderVoiceSelect(data);
     if (wsIsOpen()) { subscribeControlWs(currentGuildId()); }
@@ -9023,6 +9591,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   initGates();
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden) {
+      // Bot UI 13.4: 절전·숨김에서 돌아오면 즉시 깨운다 (data-idle 해제 · 타이머 재개)
+      if (typeof wakeFromIdleSleep === "function") { wakeFromIdleSleep(); }
       refreshStatus(true);
       startPolling();
       // Bot UI 13.1: 숨김 동안 건너뛴 진행률·가동시간 시계를 복귀 즉시 한 번 맞춘다
@@ -9032,6 +9602,56 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       stopPolling();
     }
   });
+
+  // ----- Bot UI 13.4: 유휴 절전 모드 — 60초 동안 입력이 없으면 data-idle="1" -----
+  // 디스코드 오디오 재생은 그대로 두고, 대시보드의 폴링·진행률·가동시간 시계와 CSS 애니메이션만 멈춘다
+  var IDLE_SLEEP_MS = 60000;
+  var idleTimer = null;
+  var idleActivityResetAt = 0;
+  function isIdleSleeping() {
+    return document.documentElement.getAttribute("data-idle") === "1";
+  }
+  function pauseIdleTimers() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
+    if (uptimeTimer) { clearInterval(uptimeTimer); uptimeTimer = null; }
+  }
+  function resumeIdleTimers() {
+    if (!progressTimer) { progressTimer = setInterval(progressTick, PROGRESS_TICK_MS); }
+    if (!uptimeTimer) { uptimeTimer = setInterval(renderUptime, 1000); }
+    startPolling();
+  }
+  function enterIdleSleep() {
+    idleTimer = null;
+    if (document.hidden || isIdleSleeping()) { return; }
+    document.documentElement.setAttribute("data-idle", "1");
+    // 디스코드 오디오 재생은 그대로 — 대시보드의 폴링·진행률·가동시간 시계만 멈춘다 (CPU·GPU ~0%)
+    pauseIdleTimers();
+  }
+  function wakeFromIdleSleep() {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    var wasSleeping = isIdleSleeping();
+    if (wasSleeping) {
+      document.documentElement.removeAttribute("data-idle");
+      resumeIdleTimers();
+      refreshStatus(true);
+      renderProgress();
+      renderUptime();
+    }
+    idleTimer = setTimeout(enterIdleSleep, IDLE_SLEEP_MS);
+    return wasSleeping;
+  }
+  function handleIdleActivity() {
+    var now = Date.now();
+    // 1초에 한 번만 타이머를 다시 잡는다 (pointermove·scroll 이벤트 도배 방지 · passive)
+    if (now - idleActivityResetAt < 1000 && !isIdleSleeping()) { return; }
+    idleActivityResetAt = now;
+    wakeFromIdleSleep();
+  }
+  ["pointermove", "keydown", "touchstart", "wheel", "scroll"].forEach(function (evt) {
+    window.addEventListener(evt, handleIdleActivity, { passive: true });
+  });
+  idleTimer = setTimeout(enterIdleSleep, IDLE_SLEEP_MS);
 
   refreshStatus(true);
   startPolling();
@@ -9185,6 +9805,7 @@ ADMIN_PANEL_AUTH_HTML = """<div class="panel-head" data-admin-authenticated="1">
   <div class="row" id="main-controls">
     <button type="button" class="btn-white" id="restart-btn">🔄 봇 재시작</button>
     <button type="button" class="btn-ghost" id="update-btn">⬇️ 업데이트</button>
+    <span class="update-hint" id="update-hint" hidden>새 업데이트 있음</span>
   </div>
   <div class="confirm-box" id="confirm-box" hidden>
     <p id="confirm-text"></p>
@@ -9214,6 +9835,11 @@ ADMIN_STYLE_CSS = """#shutdown-card .big { font-size: clamp(14px, 1.8vw, 18px); 
 .update-commits { margin: 6px 0 0; padding-left: 18px; font-size: 0.82rem; color: var(--muted); }
 .update-commits li { margin: 2px 0; word-break: break-word; }
 .update-status-time { margin-top: 4px; font-size: 0.75rem; color: var(--muted); }
+/* Bot UI 13.4: 관리자 전용 새 업데이트 있음 — 업데이트 버튼 옆 작은 알약 */
+.update-hint { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: 0.72rem; font-weight: 800; white-space: nowrap; color: #ff6b62; background: rgba(255,59,48,0.14); border: 1px solid rgba(255,59,48,0.36); }
+.update-hint::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #ff3b30; flex: 0 0 6px; }
+.update-hint[hidden] { display: none; }
+[data-theme="light"] .update-hint { color: #d92d20; background: rgba(255,59,48,0.09); border-color: rgba(255,59,48,0.30); }
 .notice-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .notice-row { display: flex; gap: 8px; align-items: center; }
 .notice-row .select { width: auto; min-width: 104px; }
@@ -9295,6 +9921,7 @@ ADMIN_SCRIPT_JS = """
     // Bot UI 13.2: 관리 카드 값이 그대로면 DOM(허용 사용자 칩·바·업데이트 목록)을 다시 그리지 않는다
     var adminPartsKey = [
       JSON.stringify(data.last_update || null),
+      data.update_available ? "1" : "0", data.latest_commit_short || "",
       data.last_shutdown_text || "",
       bat.available ? "1" : "0", bat.low ? "1" : "0", String(bat.capacity), bat.status_label || "", String(bat.temp_c), bat.text || "",
       ram.available ? "1" : "0", String(ram.percent), ram.text || "",
@@ -9304,6 +9931,13 @@ ADMIN_SCRIPT_JS = """
     if (adminPartsKey === adminPartsRenderKey) { return; }
     adminPartsRenderKey = adminPartsKey;
     renderLastUpdate(data.last_update);
+    var updateHint = $("update-hint");
+    if (updateHint) {
+      var hasUpdate = data.update_available === true;
+      var hintText = "새 업데이트 있음" + ((hasUpdate && data.latest_commit_short) ? (" · " + data.latest_commit_short) : "");
+      if (updateHint.textContent !== hintText) { updateHint.textContent = hintText; }
+      if (updateHint.hidden !== !hasUpdate) { updateHint.hidden = !hasUpdate; }
+    }
     setText("shutdown-text", data.last_shutdown_text);
 
     var batteryCard = $("battery-card");
