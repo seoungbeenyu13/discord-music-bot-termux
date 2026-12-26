@@ -526,6 +526,8 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
     server = make_server(bot, tmp_path)
 
     async def scenario(client):
+        # Bot UI 14.1: HTTP 경로는 캐시된 하드웨어만 읽는다 — 테스트 리더(즉시 응답)로 배터리 캐시만 데운다
+        web_dashboard.refresh_hardware_cache_now(bot_module, keys=("battery",))
         # GET / → 로그인으로 튕기지 않고 공개 대시보드를 바로 보여 준다
         resp = await client.get("/", allow_redirects=False)
         assert resp.status == 200
@@ -533,7 +535,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v14.0" in page
+        assert "v14.1" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -620,7 +622,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 14.0"
+        assert payload["version"] == "Bot UI 14.1"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -747,6 +749,8 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
     server = make_server(bot, tmp_path)
 
     async def scenario(client):
+        # Bot UI 14.1: HTTP 경로는 캐시된 하드웨어만 읽는다 — 테스트 리더로 캐시를 먼저 채운다
+        web_dashboard.refresh_hardware_cache_now(bot_module)
         login = await do_login(client)
         assert login.status == 303
         assert login.headers["Location"] == "/"
@@ -771,7 +775,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 14.0"
+        assert payload["version"] == "Bot UI 14.1"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -835,7 +839,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v14.0" in page
+        assert "Bot UI" in page and "v14.1" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1030,7 +1034,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
     assert payload["low_battery_warning"] is False
     assert "low_battery_pct" not in payload
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 14.0"
+    assert payload["version"] == "Bot UI 14.1"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2220,7 +2224,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 14.0",
+        "Bot UI 14.1",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2239,7 +2243,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 14.0",
+        "Bot UI 14.1",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2460,7 +2464,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 14.0"
+        assert body["status"]["version"] == "Bot UI 14.1"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -3157,7 +3161,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "14.0"
+    assert stages[-1]["version"] == "14.1"
     assert bot.restart_calls == 1
 
 
@@ -3208,7 +3212,7 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
 # ---------------------------------------------------------------------------
 # Bot UI 12.1 — 소식(CHANGELOG · 관리자 공지) · 테마/설정 · Discord OAuth2
 # ---------------------------------------------------------------------------
-def test_changelog_api_returns_ordered_entries_starting_with_14_0(tmp_path):
+def test_changelog_api_returns_ordered_entries_starting_with_14_1(tmp_path):
     bot = DummyBot(tmp_path)
     server = make_server(bot, tmp_path)
 
@@ -3218,145 +3222,159 @@ def test_changelog_api_returns_ordered_entries_starting_with_14_0(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        # 최신 14.0 항목이 맨 위에 온다 — gzip · 30일 세션 · 유리 투명도 · 허용 사용자 웹 관리
-        assert entries[0]["version"] == "14.0"
-        assert entries[0]["id"] == "v14.0"
-        assert entries[0]["title"].startswith("[Bot UI 14.0]")
-        assert "gzip" in entries[0]["title"] and "유리 투명도" in entries[0]["title"]
-        assert any("_maybe_gzip_response" in change for change in entries[0]["changes"])
-        assert any("Content-Encoding: gzip" in change for change in entries[0]["changes"])
-        assert any("DISCORD_SESSION_TTL_SECONDS" in change for change in entries[0]["changes"])
-        assert any("botui_glass_opacity" in change for change in entries[0]["changes"])
-        assert any("/api/allowed-users" in change for change in entries[0]["changes"])
-        assert entries[0]["date"] == "2026-12-26"
+        # 최신 14.1 항목이 맨 위에 온다 — Intel Arc 99% GPU 스파이크 완전 제거 · 저사양 모드 부팅 멈춤 핫픽스 · 유리 블러 16px 상한
+        assert entries[0]["version"] == "14.1"
+        assert entries[0]["id"] == "v14.1"
+        assert entries[0]["title"].startswith("[Bot UI 14.1]")
+        assert "Intel Arc" in entries[0]["title"] and "99%" in entries[0]["title"]
+        assert any("is-fallback" in change and "filter: blur" in change for change in entries[0]["changes"])
+        assert any("10~24%" in change and "640×360" in change for change in entries[0]["changes"])
+        assert any("will-change" in change for change in entries[0]["changes"])
+        assert any("GLASS_BLUR_MAX = 16" in change for change in entries[0]["changes"])
+        assert any("ambientBlurOrder" in change for change in entries[0]["changes"])
+        assert any("GLASS_SURFACES" in change for change in entries[0]["changes"])
+        assert entries[0]["date"] == "2026-12-27"
         assert entries[0]["tag"] == "업데이트" and entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 8
-        # 13.5 항목은 두 번째에 남아 있다 — 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이
-        assert entries[1]["version"] == "13.5"
-        assert entries[1]["id"] == "v13.5"
-        assert entries[1]["title"].startswith("[Bot UI 13.5]")
-        assert "모바일 검색" in entries[1]["title"] and "오버레이" in entries[1]["title"]
-        assert any("mobile-search-fab" in change for change in entries[1]["changes"])
-        assert any("mobile-search-overlay" in change for change in entries[1]["changes"])
-        assert any("MAX_RECENT_SEARCHES = 8" in change for change in entries[1]["changes"])
-        assert any("visualViewport" in change for change in entries[1]["changes"])
-        assert any("live=1" in change for change in entries[1]["changes"])
+        # 14.0 항목은 두 번째에 남아 있다 — gzip · 30일 세션 · 유리 투명도 · 허용 사용자 웹 관리
+        assert entries[1]["version"] == "14.0"
+        assert entries[1]["id"] == "v14.0"
+        assert entries[1]["title"].startswith("[Bot UI 14.0]")
+        assert "gzip" in entries[1]["title"] and "유리 투명도" in entries[1]["title"]
+        assert any("_maybe_gzip_response" in change for change in entries[1]["changes"])
+        assert any("Content-Encoding: gzip" in change for change in entries[1]["changes"])
+        assert any("DISCORD_SESSION_TTL_SECONDS" in change for change in entries[1]["changes"])
+        assert any("botui_glass_opacity" in change for change in entries[1]["changes"])
+        assert any("/api/allowed-users" in change for change in entries[1]["changes"])
         assert entries[1]["date"] == "2026-12-26"
         assert entries[1]["tag"] == "업데이트" and entries[1]["custom"] is False
         assert len(entries[1]["changes"]) >= 8
-        # 13.4 항목은 그대로 세 번째에 남아 있다 — 적응형 앰비언트 캔버스 + Blob object URL RAM 수정
-        assert entries[2]["version"] == "13.4"
-        assert entries[2]["id"] == "v13.4"
-        assert entries[2]["title"].startswith("[Bot UI 13.4]")
-        assert "적응형" in entries[2]["title"] and "960×540" in entries[2]["title"]
-        assert any("AMBIENT_TIER_CRISP" in change and "960×540" in change for change in entries[2]["changes"])
-        assert any("640×360" in change for change in entries[2]["changes"])
-        assert any("240×135" in change for change in entries[2]["changes"])
-        assert any("0.55" in change for change in entries[2]["changes"])
-        assert any("0.88" in change for change in entries[2]["changes"])
-        assert any("0.75" in change for change in entries[2]["changes"])
-        assert any("maxresdefault" in change for change in entries[2]["changes"])
-        assert any("toBlob" in change and "createObjectURL" in change for change in entries[2]["changes"])
-        assert any("revokeObjectURL" in change for change in entries[2]["changes"])
-        assert any("AMBIENT_CACHE_LIMIT = 3" in change for change in entries[2]["changes"])
-        assert any("canvas.width = 0" in change for change in entries[2]["changes"])
+        # 13.5 항목은 두 번째에 남아 있다 — 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이
+        assert entries[2]["version"] == "13.5"
+        assert entries[2]["id"] == "v13.5"
+        assert entries[2]["title"].startswith("[Bot UI 13.5]")
+        assert "모바일 검색" in entries[2]["title"] and "오버레이" in entries[2]["title"]
+        assert any("mobile-search-fab" in change for change in entries[2]["changes"])
+        assert any("mobile-search-overlay" in change for change in entries[2]["changes"])
+        assert any("MAX_RECENT_SEARCHES = 8" in change for change in entries[2]["changes"])
+        assert any("visualViewport" in change for change in entries[2]["changes"])
+        assert any("live=1" in change for change in entries[2]["changes"])
         assert entries[2]["date"] == "2026-12-26"
         assert entries[2]["tag"] == "업데이트" and entries[2]["custom"] is False
         assert len(entries[2]["changes"]) >= 8
-        # 13.3 항목은 그대로 네 번째에 남아 있다
-        assert entries[3]["version"] == "13.3"
-        assert entries[3]["id"] == "v13.3"
-        assert entries[3]["title"].startswith("[Bot UI 13.3]")
-        assert "컴팩트" in entries[3]["title"] and "그리드" in entries[3]["title"]
-        assert any("repeat(2, minmax(0, 1fr))" in change for change in entries[3]["changes"])
-        assert any("repeat(4, minmax(0, 1fr))" in change for change in entries[3]["changes"])
-        assert any("contain: layout paint" in change for change in entries[3]["changes"])
-        assert any("window.innerWidth > 640" in change for change in entries[3]["changes"])
-        assert any("Malgun Gothic" in change for change in entries[3]["changes"])
+        # 13.4 항목은 그대로 세 번째에 남아 있다 — 적응형 앰비언트 캔버스 + Blob object URL RAM 수정
+        assert entries[3]["version"] == "13.4"
+        assert entries[3]["id"] == "v13.4"
+        assert entries[3]["title"].startswith("[Bot UI 13.4]")
+        assert "적응형" in entries[3]["title"] and "960×540" in entries[3]["title"]
+        assert any("AMBIENT_TIER_CRISP" in change and "960×540" in change for change in entries[3]["changes"])
+        assert any("640×360" in change for change in entries[3]["changes"])
+        assert any("240×135" in change for change in entries[3]["changes"])
+        assert any("0.55" in change for change in entries[3]["changes"])
+        assert any("0.88" in change for change in entries[3]["changes"])
+        assert any("0.75" in change for change in entries[3]["changes"])
+        assert any("maxresdefault" in change for change in entries[3]["changes"])
+        assert any("toBlob" in change and "createObjectURL" in change for change in entries[3]["changes"])
+        assert any("revokeObjectURL" in change for change in entries[3]["changes"])
+        assert any("AMBIENT_CACHE_LIMIT = 3" in change for change in entries[3]["changes"])
+        assert any("canvas.width = 0" in change for change in entries[3]["changes"])
         assert entries[3]["date"] == "2026-12-26"
         assert entries[3]["tag"] == "업데이트" and entries[3]["custom"] is False
         assert len(entries[3]["changes"]) >= 8
-        # 13.2 · 13.1 · 13.0 · 12.5 · 12.4 · 12.3 · 12.2 · 12.1 · 12.0 항목은 그대로 남아 있다
-        assert entries[4]["version"] == "13.2"
-        assert entries[4]["id"] == "v13.2"
-        assert entries[4]["title"].startswith("[Bot UI 13.2]")
-        assert "슬라이딩" in entries[4]["title"] and "세그먼트" in entries[4]["title"]
-        assert any("#motion-preview" in change for change in entries[4]["changes"])
-        assert any("seg-glass-pill" in change for change in entries[4]["changes"])
-        assert any("translate3d" in change for change in entries[4]["changes"])
-        assert any("data-src" in change for change in entries[4]["changes"])
-        assert any("renderPlayer" in change for change in entries[4]["changes"])
-        assert any("syncSearchAddButtons" in change for change in entries[4]["changes"])
+        # 13.3 항목은 그대로 네 번째에 남아 있다
+        assert entries[4]["version"] == "13.3"
+        assert entries[4]["id"] == "v13.3"
+        assert entries[4]["title"].startswith("[Bot UI 13.3]")
+        assert "컴팩트" in entries[4]["title"] and "그리드" in entries[4]["title"]
+        assert any("repeat(2, minmax(0, 1fr))" in change for change in entries[4]["changes"])
+        assert any("repeat(4, minmax(0, 1fr))" in change for change in entries[4]["changes"])
+        assert any("contain: layout paint" in change for change in entries[4]["changes"])
+        assert any("window.innerWidth > 640" in change for change in entries[4]["changes"])
+        assert any("Malgun Gothic" in change for change in entries[4]["changes"])
         assert entries[4]["date"] == "2026-12-26"
-        assert entries[4]["date_text"] == "12. 26."
-        assert entries[4]["date_full"] == "2026년 12월 26일"
         assert entries[4]["tag"] == "업데이트" and entries[4]["custom"] is False
         assert len(entries[4]["changes"]) >= 8
-        assert entries[5]["version"] == "13.1"
-        assert entries[5]["id"] == "v13.1"
-        assert entries[5]["title"].startswith("[Bot UI 13.1]")
-        assert "초경량" in entries[5]["title"] and "라이트" in entries[5]["title"]
-        assert any('createElement("canvas")' in change for change in entries[5]["changes"])
-        assert any("192×108" in change for change in entries[5]["changes"])
-        assert any("crossOrigin" in change for change in entries[5]["changes"])
-        assert any("PROGRESS_TICK_MS" in change for change in entries[5]["changes"])
-        assert any("renderUptime" in change for change in entries[5]["changes"])
-        assert any("AMBIENT_CACHE_LIMIT" in change for change in entries[5]["changes"])
-        assert any("#e7edf6" in change for change in entries[5]["changes"])
-        assert any("#27272a" in change for change in entries[5]["changes"])
-        assert any("nav-glass-pill" in change for change in entries[5]["changes"])
-        assert any("mtab-glass-pill" in change for change in entries[5]["changes"])
+        # 13.2 · 13.1 · 13.0 · 12.5 · 12.4 · 12.3 · 12.2 · 12.1 · 12.0 항목은 그대로 남아 있다
+        assert entries[5]["version"] == "13.2"
+        assert entries[5]["id"] == "v13.2"
+        assert entries[5]["title"].startswith("[Bot UI 13.2]")
+        assert "슬라이딩" in entries[5]["title"] and "세그먼트" in entries[5]["title"]
+        assert any("#motion-preview" in change for change in entries[5]["changes"])
+        assert any("seg-glass-pill" in change for change in entries[5]["changes"])
+        assert any("translate3d" in change for change in entries[5]["changes"])
+        assert any("data-src" in change for change in entries[5]["changes"])
+        assert any("renderPlayer" in change for change in entries[5]["changes"])
+        assert any("syncSearchAddButtons" in change for change in entries[5]["changes"])
         assert entries[5]["date"] == "2026-12-26"
         assert entries[5]["date_text"] == "12. 26."
         assert entries[5]["date_full"] == "2026년 12월 26일"
+        assert entries[5]["tag"] == "업데이트" and entries[5]["custom"] is False
         assert len(entries[5]["changes"]) >= 8
-        assert entries[6]["version"] == "13.0"
-        assert entries[6]["id"] == "v13.0"
-        assert entries[6]["title"].startswith("[Bot UI 13.0]")
-        assert "리퀴드 글래스" in entries[6]["title"]
+        assert entries[6]["version"] == "13.1"
+        assert entries[6]["id"] == "v13.1"
+        assert entries[6]["title"].startswith("[Bot UI 13.1]")
+        assert "초경량" in entries[6]["title"] and "라이트" in entries[6]["title"]
+        assert any('createElement("canvas")' in change for change in entries[6]["changes"])
+        assert any("192×108" in change for change in entries[6]["changes"])
+        assert any("crossOrigin" in change for change in entries[6]["changes"])
+        assert any("PROGRESS_TICK_MS" in change for change in entries[6]["changes"])
+        assert any("renderUptime" in change for change in entries[6]["changes"])
+        assert any("AMBIENT_CACHE_LIMIT" in change for change in entries[6]["changes"])
+        assert any("#e7edf6" in change for change in entries[6]["changes"])
+        assert any("#27272a" in change for change in entries[6]["changes"])
         assert any("nav-glass-pill" in change for change in entries[6]["changes"])
-        assert any("저사양 그래픽 모드" in change for change in entries[6]["changes"])
-        assert any("maxresdefault" in change for change in entries[6]["changes"])
-        assert any("is-closing" in change for change in entries[6]["changes"])
-        assert entries[7]["version"] == "12.5"
-        assert entries[7]["id"] == "v12.5"
-        assert entries[7]["title"].startswith("[Bot UI 12.5]")
-        assert "리퀴드 글래스" in entries[7]["title"] and "검색창" in entries[7]["title"]
-        assert any("520px" in change for change in entries[7]["changes"])
-        assert any("backdrop-filter" in change for change in entries[7]["changes"])
-        assert any(".dashboard_sessions.json" in change for change in entries[7]["changes"])
-        assert any("Escape" in change for change in entries[7]["changes"])
-        assert entries[8]["version"] == "12.4"
-        assert entries[8]["id"] == "v12.4"
-        assert entries[8]["title"].startswith("[Bot UI 12.4]")
-        assert "WebSocket" in entries[8]["title"] and "검색" in entries[8]["title"]
-        assert any("WebSocket" in change and "/ws/control" in change for change in entries[8]["changes"])
-        assert any("250ms" in change for change in entries[8]["changes"])
-        assert any("지연 Track" in change for change in entries[8]["changes"])
-        assert entries[9]["version"] == "12.3"
-        assert entries[9]["id"] == "v12.3"
-        assert entries[9]["title"].startswith("[Bot UI 12.3]")
-        assert "검색" in entries[9]["title"] and "재생" in entries[9]["title"]
-        assert any("음성 채널" in change for change in entries[9]["changes"])
-        assert entries[10]["version"] == "12.2"
-        assert entries[10]["id"] == "v12.2"
-        assert "72시간" in entries[10]["title"]
-        assert "가동률" in entries[10]["title"]
-        assert entries[11]["version"] == "12.1"
-        assert entries[11]["id"] == "v12.1"
-        assert "설정" in entries[11]["title"]
-        assert entries[12]["version"] == "12.0"
-        assert entries[12]["id"] == "v12.0"
-        assert "배속" in entries[12]["title"]
+        assert any("mtab-glass-pill" in change for change in entries[6]["changes"])
+        assert entries[6]["date"] == "2026-12-26"
+        assert entries[6]["date_text"] == "12. 26."
+        assert entries[6]["date_full"] == "2026년 12월 26일"
+        assert len(entries[6]["changes"]) >= 8
+        assert entries[7]["version"] == "13.0"
+        assert entries[7]["id"] == "v13.0"
+        assert entries[7]["title"].startswith("[Bot UI 13.0]")
+        assert "리퀴드 글래스" in entries[7]["title"]
+        assert any("nav-glass-pill" in change for change in entries[7]["changes"])
+        assert any("저사양 그래픽 모드" in change for change in entries[7]["changes"])
+        assert any("maxresdefault" in change for change in entries[7]["changes"])
+        assert any("is-closing" in change for change in entries[7]["changes"])
+        assert entries[8]["version"] == "12.5"
+        assert entries[8]["id"] == "v12.5"
+        assert entries[8]["title"].startswith("[Bot UI 12.5]")
+        assert "리퀴드 글래스" in entries[8]["title"] and "검색창" in entries[8]["title"]
+        assert any("520px" in change for change in entries[8]["changes"])
+        assert any("backdrop-filter" in change for change in entries[8]["changes"])
+        assert any(".dashboard_sessions.json" in change for change in entries[8]["changes"])
+        assert any("Escape" in change for change in entries[8]["changes"])
+        assert entries[9]["version"] == "12.4"
+        assert entries[9]["id"] == "v12.4"
+        assert entries[9]["title"].startswith("[Bot UI 12.4]")
+        assert "WebSocket" in entries[9]["title"] and "검색" in entries[9]["title"]
+        assert any("WebSocket" in change and "/ws/control" in change for change in entries[9]["changes"])
+        assert any("250ms" in change for change in entries[9]["changes"])
+        assert any("지연 Track" in change for change in entries[9]["changes"])
+        assert entries[10]["version"] == "12.3"
+        assert entries[10]["id"] == "v12.3"
+        assert entries[10]["title"].startswith("[Bot UI 12.3]")
+        assert "검색" in entries[10]["title"] and "재생" in entries[10]["title"]
+        assert any("음성 채널" in change for change in entries[10]["changes"])
+        assert entries[11]["version"] == "12.2"
+        assert entries[11]["id"] == "v12.2"
+        assert "72시간" in entries[11]["title"]
+        assert "가동률" in entries[11]["title"]
+        assert entries[12]["version"] == "12.1"
+        assert entries[12]["id"] == "v12.1"
+        assert "설정" in entries[12]["title"]
+        assert entries[13]["version"] == "12.0"
+        assert entries[13]["id"] == "v12.0"
+        assert "배속" in entries[13]["title"]
         versions = [entry["version"] for entry in entries if entry["version"]]
-        assert versions[:12] == ["14.0", "13.5", "13.4", "13.3", "13.2", "13.1", "13.0", "12.5", "12.4", "12.3", "12.2", "12.1"]
+        assert versions[:13] == ["14.1", "14.0", "13.5", "13.4", "13.3", "13.2", "13.1", "13.0", "12.5", "12.4", "12.3", "12.2", "12.1"]
         assert "12.0" in versions
         for expected in ("11.0", "10.5", "10.4", "10.3", "10.2", "10.1"):
             assert expected in versions
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "14.0"
+        assert body["latest_version"] == "14.1"
 
     run_with_client(server, scenario)
 
@@ -3785,7 +3803,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
         assert 'href="/api/auth/login"' in gate
         assert "Discord로 로그인" in gate
         assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
-        assert "리마인" in gate and "v14.0" in gate
+        assert "리마인" in gate and "v14.1" in gate
         assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
         assert 'id="login-theme-toggle"' in gate
         assert "다크" in gate and "라이트" in gate
@@ -4880,7 +4898,8 @@ def test_dashboard_12_5_centered_slim_search_liquid_glass_typography_and_ambient
 
         # 3) 앰비언트 배경: 기본 레이어에는 CSS 블러 없음(13.1 프리블러 캔버스), 배경 진하기는 다크 0.60 · 라이트 0.20 (13.4)
         assert "filter: blur(var(--ambient-blur, 42px)) saturate(1.7);" not in page
-        assert ".ambient-layer.is-fallback { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.65); }" in page
+        assert ".ambient-layer.is-fallback.active { opacity: calc(var(--ambient-opacity, 0.60) * 0.78); }" in page
+        assert "filter: blur(" not in page
         assert ".ambient-layer.active { opacity: var(--ambient-opacity, 0.60); }" in page
         assert '[data-theme="light"] .ambient-layer.active { opacity: var(--ambient-opacity, 0.20); }' in page
         assert '[data-theme="light"] .ambient-scrim { background: rgba(241,245,249,0.45); }' in page
@@ -5508,11 +5527,13 @@ def test_dashboard_13_1_offscreen_canvas_preblur_ambient_and_no_idle_blur():
         assert "scheduleAmbientRepaint(120, false);" in page
         assert "scheduleAmbientRepaint(0);" in page
 
-        # 2) 폴백 경로: CORS·캔버스 오염·미지원 → CSS background + 18px 제한 블러
+        # 2) 폴백 경로: CORS·캔버스 오염·미지원 → 블러 없는 원본 + 스크림 베일 (Bot UI 14.1: CSS blur 필터 0)
         assert 'cachePut(ambientBlurCache, ambientBlurOrder, key, "css");' in page
-        assert "applyAmbientLayer(resolvedUrl, true);   // CSS 폴백 (블러 18px 제한)" in page
+        assert "applyAmbientLayer(resolvedUrl, true);   // CSS 폴백 (CSS 블러 없음 — 원본+스크림 베일 · GPU 0%)" in page
         assert 'if (fallback) { nextLayer.classList.add("is-fallback"); } else { nextLayer.classList.remove("is-fallback"); }' in page
-        assert ".ambient-layer.is-fallback { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.65); }" in page
+        assert ".ambient-layer.is-fallback.active { opacity: calc(var(--ambient-opacity, 0.60) * 0.78); }" in page
+        assert ".ambient-layer.is-fallback { filter: blur(" not in page
+        assert "filter: blur" not in page
 
         # 3) 풀스크린 상시 블러 · will-change 없음
         ambient = _css_rule(page, ".ambient-layer")
@@ -6015,10 +6036,10 @@ def test_dashboard_13_4_adaptive_ambient_canvas_tiers_and_blob_url_ram_fix():
         assert "var AMBIENT_CANVAS_W" not in page and "var AMBIENT_CANVAS_H" not in page
         assert "var AMBIENT_BLUR_SCALE = 0.14;" not in page
 
-        # 2) 블러 강도 → 티어: 0% null(HD 원본 직행), 1~14% 960×540, 15~24% 640×360, 25%+ 240×135
+        # 2) 블러 강도 → 티어: 0% null(HD 원본 직행), 1~9% 960×540, 10~24% 640×360, 25%+ 240×135 (Bot UI 14.1: 10% 이상 640×360 상한)
         tier_fn = page.split("function ambientTierFor(pct) {", 1)[1].split("\n  }", 1)[0]
         assert "if (pct <= 0) { return null; }" in tier_fn
-        assert "if (pct < 15) { return AMBIENT_TIER_CRISP; }" in tier_fn
+        assert "if (pct < 10) { return AMBIENT_TIER_CRISP; }" in tier_fn
         assert "if (pct < 25) { return AMBIENT_TIER_MID; }" in tier_fn
         assert "return AMBIENT_TIER_BOKEH;" in tier_fn
         assert "return Math.max(0, Math.min(AMBIENT_MAX_BLUR_PX, pct * tier.blurScale));" in page
@@ -6072,7 +6093,7 @@ def test_dashboard_13_4_adaptive_ambient_canvas_tiers_and_blob_url_ram_fix():
 
         # 7) CORS 폴백 · lite 모드 그대로
         assert 'cachePut(ambientBlurCache, ambientBlurOrder, key, "css");' in page
-        assert "applyAmbientLayer(resolvedUrl, true);   // CSS 폴백 (블러 18px 제한)" in page
+        assert "applyAmbientLayer(resolvedUrl, true);   // CSS 폴백 (CSS 블러 없음 — 원본+스크림 베일 · GPU 0%)" in page
         assert "if (isAmbientLite()) { applyAmbientLiteBackdrop(); return; }" in page
 
         scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
@@ -6383,13 +6404,13 @@ def test_dashboard_13_4_glass_blur_slider_and_reset():
         page = web_dashboard.render_dashboard_html(
             "Bot UI 13.4", authenticated=auth, bot_name="리마인"
         )
-        # 설정 › 배경 효과의 유리 블러 슬라이더 (0~24px · 기본 10px)
+        # 설정 › 배경 효과의 유리 블러 슬라이더 (Bot UI 14.1: 0~16px · 기본 10px)
         assert '<label for="glass-blur-slider">유리 블러</label><span class="ambient-value" id="glass-blur-value">10px</span>' in page
-        assert 'id="glass-blur-slider" min="0" max="24" step="1" value="10" aria-label="유리 블러"' in page
+        assert 'id="glass-blur-slider" min="0" max="16" step="1" value="10" aria-label="유리 블러"' in page
         assert page.index('id="glass-blur-slider"') < page.index('id="ambient-reset-btn"')
         assert 'var GLASS_BLUR_KEY = "botui_glass_blur";' in page
         assert "var GLASS_BLUR_DEFAULT = 10;" in page
-        assert "var GLASS_BLUR_MAX = 24;" in page
+        assert "var GLASS_BLUR_MAX = 16;" in page
         # 0px → --glass-blur: none (GPU 블러 비용 0), 그 외 → blur(Npx) saturate(150%)
         assert 'document.documentElement.style.setProperty("--glass-blur", "none");' in page
         assert 'document.documentElement.style.setProperty("--glass-blur", "blur(" + value + "px) saturate(150%)");' in page
@@ -6617,7 +6638,7 @@ def test_dashboard_14_0_glass_opacity_slider_and_perf_copy():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 14.0", authenticated=auth, bot_name="리마인"
+            "Bot UI 14.1", authenticated=auth, bot_name="리마인"
         )
         # ⚙️ 설정 › 배경 효과 안에 유리 투명도 (0~100%) 슬라이더
         assert '<label for="glass-opacity-slider">유리 투명도</label><span class="ambient-value" id="glass-opacity-value">72%</span>' in page
@@ -6825,7 +6846,7 @@ def test_dashboard_14_0_ws_status_push_keeps_discord_user(tmp_path):
 
     # 클라이언트 renderAccount: user 키가 빠진 페이로드에서도 마지막 Discord 사용자를 유지
     page = web_dashboard.render_dashboard_html(
-        "Bot UI 14.0", authenticated=True, bot_name="리마인"
+        "Bot UI 14.1", authenticated=True, bot_name="리마인"
     )
     assert "var accountUser = null;" in page
     assert 'if (data && Object.prototype.hasOwnProperty.call(data, "user")) {' in page
@@ -6835,3 +6856,716 @@ def test_dashboard_14_0_ws_status_push_keeps_discord_user(tmp_path):
     assert scripts
     for script in scripts:
         esprima.parseScript(script)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 14.1 — Intel Arc 99% GPU 스파이크 완전 제거 · 저사양 모드 부팅 멈춤 핫픽스 · 유리 블러 16px 상한
+# ---------------------------------------------------------------------------
+_JS_DOM_STUB = r"""
+(function (root) {
+  var listenersAll = [];
+  function Style() { this._props = {}; }
+  Style.prototype.setProperty = function (k, v) { this._props[k] = String(v); };
+  Style.prototype.getPropertyValue = function (k) { return this._props[k] || ""; };
+  Style.prototype.removeProperty = function (k) { delete this._props[k]; };
+  Style.prototype.cssText = "";
+
+  function ClassList(el) { this.el = el; this._set = {}; }
+  ClassList.prototype.add = function () { for (var i = 0; i < arguments.length; i++) this._set[arguments[i]] = 1; this._sync(); };
+  ClassList.prototype.remove = function () { for (var i = 0; i < arguments.length; i++) delete this._set[arguments[i]]; this._sync(); };
+  ClassList.prototype.toggle = function (name, force) {
+    var on = (force === undefined) ? !this._set[name] : !!force;
+    if (on) this._set[name] = 1; else delete this._set[name];
+    this._sync();
+    return on;
+  };
+  ClassList.prototype.contains = function (name) { return !!this._set[name]; };
+  ClassList.prototype._sync = function () { this.el._className = Object.keys(this._set).join(" "); };
+  ClassList.prototype._load = function (str) {
+    this._set = {};
+    String(str || "").split(/\s+/).forEach(function (c) { if (c) this._set[c] = 1; }, this);
+  };
+
+  function El(tag, attrs) {
+    attrs = attrs || {};
+    this.tagName = String(tag || "div").toUpperCase();
+    this.nodeName = this.tagName;
+    this.nodeType = 1;
+    this.attrs = {};
+    this.id = attrs.id || "";
+    this._className = attrs["class"] || "";
+    this.classList = new ClassList(this);
+    this.classList._load(this._className);
+    this.style = new Style();
+    this.dataset = {};
+    this.children = [];
+    this.childNodes = this.children;
+    this.parentNode = null;
+    this.textContent = "";
+    this._innerHTML = "";
+    this.value = attrs.value || "";
+    this.checked = !!attrs.checked;
+    this.disabled = !!attrs.disabled;
+    this.hidden = !!attrs.hidden;
+    this.href = attrs.href || "";
+    this.src = attrs.src || "";
+    this.title = attrs.title || "";
+    this.offsetWidth = 120; this.offsetHeight = 36; this.offsetLeft = 0; this.offsetTop = 0;
+    this.clientWidth = 2560; this.clientHeight = 1600;
+    this.scrollWidth = 2560; this.scrollHeight = 1600;
+    this.scrollTop = 0; this.scrollLeft = 0;
+    this.naturalWidth = 1280; this.naturalHeight = 720;
+    this.width = 1280; this.height = 720;
+    this._listeners = {};
+    for (var k in attrs) {
+      if (Object.prototype.hasOwnProperty.call(attrs, k)) {
+        this.attrs[k] = attrs[k];
+        if (k.indexOf("data-") === 0) {
+          var camel = k.slice(5).replace(/-([a-z])/g, function (_, ch) { return ch.toUpperCase(); });
+          this.dataset[camel] = attrs[k];
+        }
+      }
+    }
+  }
+  El.prototype.getAttribute = function (k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; };
+  El.prototype.setAttribute = function (k, v) { this.attrs[k] = String(v); if (k === "class") { this._className = String(v); this.classList._load(v); } };
+  El.prototype.removeAttribute = function (k) { delete this.attrs[k]; };
+  El.prototype.hasAttribute = function (k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); };
+  El.prototype.addEventListener = function (type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); };
+  El.prototype.removeEventListener = function (type, fn) {
+    var arr = this._listeners[type] || [];
+    var idx = arr.indexOf(fn);
+    if (idx >= 0) arr.splice(idx, 1);
+  };
+  El.prototype.dispatchEvent = function (ev) {
+    var arr = this._listeners[ev.type] || [];
+    for (var i = 0; i < arr.length; i++) arr[i].call(this, ev);
+    return true;
+  };
+  El.prototype.appendChild = function (child) { child.parentNode = this; this.children.push(child); return child; };
+  El.prototype.removeChild = function (child) {
+    var idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentNode = null;
+    return child;
+  };
+  El.prototype.insertBefore = function (child, ref) {
+    var idx = this.children.indexOf(ref);
+    if (idx < 0) { this.children.push(child); } else { this.children.splice(idx, 0, child); }
+    child.parentNode = this;
+    return child;
+  };
+  El.prototype.replaceChild = function (nw, old) { var idx = this.children.indexOf(old); if (idx >= 0) this.children[idx] = nw; return old; };
+  El.prototype.contains = function (other) {
+    var n = other;
+    while (n) { if (n === this) return true; n = n.parentNode; }
+    return false;
+  };
+  El.prototype.closest = function (sel) {
+    var n = this;
+    while (n && n.nodeType === 1) { if (matchesSelector(n, sel)) return n; n = n.parentNode; }
+    return null;
+  };
+  El.prototype.querySelector = function (sel) { return document.querySelector(sel); };
+  El.prototype.querySelectorAll = function (sel) { return document.querySelectorAll(sel); };
+  El.prototype.matches = function (sel) { return matchesSelector(this, sel); };
+  El.prototype.focus = function () {};
+  El.prototype.blur = function () {};
+  El.prototype.click = function () { this.dispatchEvent({ type: "click", target: this, preventDefault: function () {}, stopPropagation: function () {} }); };
+  El.prototype.getBoundingClientRect = function () { return { left: 0, top: 0, right: 120, bottom: 36, width: 120, height: 36, x: 0, y: 0 }; };
+  El.prototype.scrollIntoView = function () {};
+  El.prototype.getContext = function () {
+    return { filter: "none", drawImage: function () {}, fillRect: function () {}, clearRect: function () {},
+             save: function () {}, restore: function () {}, setTransform: function () {}, fillText: function () {} };
+  };
+  El.prototype.toBlob = function (cb) { try { cb({ size: 1024, type: "image/jpeg" }); } catch (e) {} };
+  El.prototype.toDataURL = function () { return "data:image/jpeg;base64,AAAA"; };
+  El.prototype.animate = function () { return { cancel: function () {}, finished: Promise.resolve() }; };
+  El.prototype.setPointerCapture = function () {};
+  El.prototype.releasePointerCapture = function () {};
+  El.prototype.play = function () { return Promise.resolve(); };
+  El.prototype.pause = function () {};
+  El.prototype.remove = function () { if (this.parentNode) this.parentNode.removeChild(this); };
+  El.prototype.replaceChildren = function () {
+    this.children.length = 0;
+    for (var i = 0; i < arguments.length; i++) this.appendChild(arguments[i]);
+  };
+  El.prototype.append = function () { for (var i = 0; i < arguments.length; i++) this.appendChild(arguments[i]); };
+  El.prototype.prepend = function () { for (var i = arguments.length - 1; i >= 0; i--) this.insertBefore(arguments[i], this.children[0] || null); };
+  El.prototype.cloneNode = function () { return new El(this.tagName.toLowerCase(), this.attrs); };
+  El.prototype.insertAdjacentHTML = function (pos, html) { this.innerHTML = html; };
+  El.prototype.setSelectionRange = function () {};
+  Object.defineProperty(El.prototype, "className", {
+    get: function () { return this._className; },
+    set: function (v) { this._className = String(v == null ? "" : v); this.classList._load(this._className); }
+  });
+  Object.defineProperty(El.prototype, "options", {
+    get: function () { return this.children.filter(function (c) { return c.tagName === "OPTION"; }); }
+  });
+  Object.defineProperty(El.prototype, "firstChild", { get: function () { return this.children[0] || null; } });
+  Object.defineProperty(El.prototype, "lastChild", { get: function () { return this.children[this.children.length - 1] || null; } });
+  Object.defineProperty(El.prototype, "innerHTML", {
+    get: function () { return this._innerHTML || ""; },
+    set: function (v) { this._innerHTML = String(v == null ? "" : v); if (!this._innerHTML) this.children.length = 0; }
+  });
+
+  function parseSimple(part) {
+    var out = { tag: null, id: null, classes: [], attrs: [] };
+    var m, rest = part;
+    var am = rest.match(/^(.*?)\[([^\]=]+)(?:=["']?([^\]"']*)["']?)?\]/);
+    // pull out [attr=val] groups
+    rest = rest.replace(/\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g, function (_, name, v1, v2, v3) {
+      out.attrs.push([name, v1 !== undefined ? v1 : (v2 !== undefined ? v2 : (v3 !== undefined ? v3 : null))]);
+      return "";
+    });
+    m = rest.match(/^([a-zA-Z][\w-]*)/);
+    if (m) { out.tag = m[1].toLowerCase(); rest = rest.slice(m[0].length); }
+    while ((m = rest.match(/^#([\w-]+)/))) { out.id = m[1]; rest = rest.slice(m[0].length); }
+    while ((m = rest.match(/^\.([\w-]+)/))) { out.classes.push(m[1]); rest = rest.slice(m[0].length); }
+    return out;
+  }
+  function matchesSimple(el, s) {
+    if (el.nodeType !== 1) return false;
+    if (s.tag && el.tagName.toLowerCase() !== s.tag) return false;
+    if (s.id && el.id !== s.id) return false;
+    for (var i = 0; i < s.classes.length; i++) if (!el.classList.contains(s.classes[i])) return false;
+    for (var j = 0; j < s.attrs.length; j++) {
+      var name = s.attrs[j][0], val = s.attrs[j][1];
+      if (!el.hasAttribute(name)) return false;
+      if (val !== null && el.getAttribute(name) !== val) return false;
+    }
+    return true;
+  }
+  function matchesSelector(el, sel) {
+    var parts = String(sel).split(",");
+    for (var p = 0; p < parts.length; p++) {
+      var chain = parts[p].trim().split(/\s+/).filter(Boolean).map(parseSimple);
+      if (!chain.length) continue;
+      var ok = matchesSimple(el, chain[chain.length - 1]);
+      if (!ok) continue;
+      var cur = el.parentNode;
+      for (var c = chain.length - 2; c >= 0; c--) {
+        while (cur && cur.nodeType === 1 && !matchesSimple(cur, chain[c])) cur = cur.parentNode;
+        if (!cur || cur.nodeType !== 1) { ok = false; break; }
+        cur = cur.parentNode;
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+
+  var idMap = {};
+  var allEls = [];
+  function hydrate(d, parent) {
+    var el = new El(d.tag, d.attrs);
+    if (d.text) el.textContent = d.text;
+    if (parent) { el.parentNode = parent; parent.children.push(el); }
+    allEls.push(el);
+    if (el.id) idMap[el.id] = el;
+    (d.children || []).forEach(function (c) { hydrate(c, el); });
+    return el;
+  }
+
+  var rootNode = hydrate(root.__DOM_JSON_PLACEHOLDER__, null);
+  var documentEl = null;
+  for (var i = 0; i < allEls.length; i++) if (allEls[i].tagName === "HTML") { documentEl = allEls[i]; break; }
+  if (!documentEl) { documentEl = new El("html", {}); allEls.push(documentEl); }
+
+  function walk(node, out) {
+    (node.children || []).forEach(function (c) { if (c.nodeType === 1) { out.push(c); walk(c, out); } });
+  }
+
+  var docListeners = {};
+  var document = {
+    documentElement: documentEl,
+    body: allEls.filter(function (e) { return e.tagName === "BODY"; })[0] || new El("body", {}),
+    head: allEls.filter(function (e) { return e.tagName === "HEAD"; })[0] || new El("head", {}),
+    title: "Bot UI",
+    hidden: false,
+    visibilityState: "visible",
+    activeElement: null,
+    cookie: "",
+    readyState: "complete",
+    fonts: { ready: Promise.resolve(), addEventListener: function () {} },
+    getElementById: function (id) { return Object.prototype.hasOwnProperty.call(idMap, id) ? idMap[id] : null; },
+    querySelector: function (sel) {
+      for (var i = 0; i < allEls.length; i++) if (matchesSelector(allEls[i], sel)) return allEls[i];
+      return null;
+    },
+    querySelectorAll: function (sel) {
+      var res = [];
+      for (var i = 0; i < allEls.length; i++) if (matchesSelector(allEls[i], sel)) res.push(allEls[i]);
+      return res;
+    },
+    createElement: function (tag) { var el = new El(tag, {}); return el; },
+    createTextNode: function (t) { return { nodeType: 3, textContent: String(t), parentNode: null }; },
+    createDocumentFragment: function () { return new El("#fragment", {}); },
+    addEventListener: function (t, fn) { (docListeners[t] = docListeners[t] || []).push(fn); },
+    removeEventListener: function (t, fn) { var a = docListeners[t] || []; var k = a.indexOf(fn); if (k >= 0) a.splice(k, 1); },
+    dispatchEvent: function (ev) { (docListeners[ev.type] || []).forEach(function (fn) { fn(ev); }); return true; },
+    execCommand: function () { return true; },
+    elementFromPoint: function () { return null; }
+  };
+
+  var winListeners = {};
+  var store = {};
+  var ls = {
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+    setItem: function (k, v) { store[k] = String(v); },
+    removeItem: function (k) { delete store[k]; },
+    clear: function () { store = {}; },
+    key: function (i) { return Object.keys(store)[i] || null; },
+    get length() { return Object.keys(store).length; }
+  };
+
+  var timers = { nextId: 1, list: [] };
+  function fakeSetTimeout(fn, ms) { var id = timers.nextId++; timers.list.push({ id: id, fn: fn, ms: ms, interval: false }); return id; }
+  function fakeSetInterval(fn, ms) { var id = timers.nextId++; timers.list.push({ id: id, fn: fn, ms: ms, interval: true }); return id; }
+  function fakeClear(id) { timers.list = timers.list.filter(function (t) { return t.id !== id; }); }
+
+  var fetchLog = [];
+  var mockResponses = {};
+  function fakeFetch(url, opts) {
+    fetchLog.push(String(url));
+    var key = String(url).split("?")[0];
+    var body = Object.prototype.hasOwnProperty.call(mockResponses, key) ? mockResponses[key] : { ok: true };
+    return Promise.resolve({
+      ok: true, status: 200, headers: { get: function () { return null; } },
+      json: function () { return Promise.resolve(JSON.parse(JSON.stringify(body))); },
+      text: function () { return Promise.resolve(JSON.stringify(body)); }
+    });
+  }
+  function FakeWebSocket(url) {
+    this.url = url; this.readyState = 1; this.sent = [];
+    this.addEventListener = function () {}; this.removeEventListener = function () {};
+    this.send = function (m) { this.sent.push(m); };
+    this.close = function () { this.readyState = 3; };
+    root.__WS_INSTANCES__.push(this);
+  }
+  FakeWebSocket.CONNECTING = 0; FakeWebSocket.OPEN = 1; FakeWebSocket.CLOSING = 2; FakeWebSocket.CLOSED = 3;
+  function FakeAbortController() { this.signal = { aborted: false, addEventListener: function () {} }; }
+  FakeAbortController.prototype.abort = function () { this.signal.aborted = true; };
+  function FakeImage() { this._src = ""; this.onload = null; this.onerror = null; this.naturalWidth = 1280; this.naturalHeight = 720;
+    Object.defineProperty(this, "src", { get: function () { return this._src; }, set: function (v) { this._src = v; } }); }
+  function FakeBlob(parts, opts) { this.size = 1024; this.type = (opts && opts.type) || ""; }
+
+  var rafQueue = [];
+  var win = {
+    document: document,
+    localStorage: ls,
+    sessionStorage: ls,
+    location: { href: "https://ysb131211.dev/", origin: "https://ysb131211.dev", pathname: "/", search: "", hash: "", reload: function () { win.location._reloaded = true; } },
+    history: { pushState: function () {}, replaceState: function () {}, back: function () {} },
+    navigator: { userAgent: "Mozilla/5.0", platform: "Linux x86_64", maxTouchPoints: 0, language: "ko-KR",
+                 clipboard: { writeText: function () { return Promise.resolve(); } } },
+    innerWidth: 2560, innerHeight: 1600, devicePixelRatio: 1,
+    matchMedia: function (q) { return { matches: false, media: q, addEventListener: function () {}, removeEventListener: function () {}, addListener: function () {}, removeListener: function () {} }; },
+    addEventListener: function (t, fn) { (winListeners[t] = winListeners[t] || []).push(fn); },
+    removeEventListener: function (t, fn) { var a = winListeners[t] || []; var k = a.indexOf(fn); if (k >= 0) a.splice(k, 1); },
+    dispatchEvent: function (ev) { (winListeners[ev.type] || []).forEach(function (fn) { fn(ev); }); return true; },
+    requestAnimationFrame: function (cb) { var id = timers.nextId++; rafQueue.push(cb); return id; },
+    cancelAnimationFrame: function () {},
+    setTimeout: fakeSetTimeout, clearTimeout: fakeClear, setInterval: fakeSetInterval, clearInterval: fakeClear,
+    getComputedStyle: function () { return { getPropertyValue: function () { return ""; }, transitionDuration: "0.3s", animationDuration: "0s", opacity: "1" }; },
+    fetch: fakeFetch,
+    WebSocket: FakeWebSocket,
+    AbortController: FakeAbortController,
+    Image: FakeImage,
+    Blob: FakeBlob,
+    URL: (typeof URL !== "undefined" && URL) ? URL : { createObjectURL: function () { return "blob:stub-" + Math.random(); }, revokeObjectURL: function () {} },
+    visualViewport: { height: 1600, width: 2560, offsetTop: 0, addEventListener: function () {} },
+    __fetchLog: fetchLog,
+    __timers: timers,
+    __rafQueue: rafQueue,
+    __WS_INSTANCES__: root.__WS_INSTANCES__ || [],
+    __storage: store,
+    __flushRaf: function () { var q = rafQueue.splice(0); for (var i = 0; i < q.length; i++) q[i](Date.now()); return q.length; },
+    console: root.console || { log: function () {}, warn: function () {}, error: function () {} },
+    Intl: root.Intl,
+    performance: { now: function () { return 0; } },
+    ResizeObserver: function () { this.observe = function () {}; this.disconnect = function () {}; this.unobserve = function () {}; },
+    Image: FakeImage,
+    Event: function (type, opts) { this.type = type; Object.assign(this, opts || {}); },
+    CustomEvent: function (type, opts) { this.type = type; this.detail = opts && opts.detail; },
+    queueMicrotask: function (fn) { Promise.resolve().then(fn); }
+  };
+  if (!win.URL.createObjectURL) { win.URL.createObjectURL = function () { return "blob:stub"; }; }
+
+  root.__document = document;
+  root.document = document;
+  root.window = win;
+  root.self = win;
+  root.localStorage = ls;
+  root.sessionStorage = ls;
+  root.location = win.location;
+  root.history = win.history;
+  root.navigator = win.navigator;
+  root.innerWidth = win.innerWidth;
+  root.innerHeight = win.innerHeight;
+  root.matchMedia = win.matchMedia;
+  root.addEventListener = win.addEventListener;
+  root.removeEventListener = win.removeEventListener;
+  root.requestAnimationFrame = win.requestAnimationFrame;
+  root.cancelAnimationFrame = win.cancelAnimationFrame;
+  root.setTimeout = fakeSetTimeout;
+  root.clearTimeout = fakeClear;
+  root.setInterval = fakeSetInterval;
+  root.clearInterval = fakeClear;
+  root.getComputedStyle = win.getComputedStyle;
+  root.fetch = fakeFetch;
+  root.WebSocket = FakeWebSocket;
+  root.AbortController = FakeAbortController;
+  root.Image = FakeImage;
+  root.Blob = FakeBlob;
+  root.visualViewport = win.visualViewport;
+  root.ResizeObserver = win.ResizeObserver;
+  root.Event = win.Event;
+  root.CustomEvent = win.CustomEvent;
+  root.URL = win.URL;
+  root.performance = win.performance;
+  root.screen = { width: 2560, height: 1600, availWidth: 2560, availHeight: 1560 };
+  root.devicePixelRatio = 1;
+  root.__mockResponses = mockResponses;
+  root.__setMock = function (k, v) { mockResponses[k] = v; };
+  root.__el = function (id) { return idMap[id] || null; };
+  root.__text = function (id) { var e = idMap[id]; return e ? String(e.textContent || "") : null; };
+  root.__docEl = documentEl;
+})(globalThis);
+"""
+
+
+def _build_dashboard_dom_json(page_html: str) -> str:
+    from html.parser import HTMLParser
+
+    void_tags = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+        "meta", "param", "source", "track", "wbr",
+    }
+
+    class _Node:
+        __slots__ = ("tag", "attrs", "children", "text")
+
+        def __init__(self, tag, attrs=None):
+            self.tag = tag
+            self.attrs = attrs or {}
+            self.children = []
+            self.text = ""
+
+        def to_dict(self):
+            return {
+                "tag": self.tag,
+                "attrs": self.attrs,
+                "text": self.text,
+                "children": [c.to_dict() for c in self.children],
+            }
+
+    class _Builder(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.root = _Node("#document")
+            self.stack = [self.root]
+
+        def handle_starttag(self, tag, attrs):
+            node = _Node(tag, {k: (v if v is not None else "") for k, v in attrs})
+            self.stack[-1].children.append(node)
+            if tag not in void_tags:
+                self.stack.append(node)
+
+        def handle_startendtag(self, tag, attrs):
+            self.stack[-1].children.append(
+                _Node(tag, {k: (v if v is not None else "") for k, v in attrs})
+            )
+
+        def handle_endtag(self, tag):
+            for i in range(len(self.stack) - 1, 0, -1):
+                if self.stack[i].tag == tag:
+                    del self.stack[i:]
+                    return
+
+        def handle_data(self, data):
+            self.stack[-1].text += data
+
+    b = _Builder()
+    b.feed(page_html)
+    return json.dumps(b.root.to_dict(), ensure_ascii=False)
+
+
+def _run_dashboard_boot_in_quickjs(page_html: str, *, local_storage=None, mock_responses=None):
+    """대시보드 <script> 를 QuickJS + 미니 DOM 스텁으로 실제 부팅한다 (pageerror·applyStatus DOM 채움 확인용)."""
+    quickjs = pytest.importorskip("quickjs")
+    dom_json = _build_dashboard_dom_json(page_html)
+    prelude = _JS_DOM_STUB.replace("root.__DOM_JSON_PLACEHOLDER__", dom_json)
+    if local_storage:
+        prelude += (
+            "\n(function(){ var init = " + json.dumps(local_storage, ensure_ascii=False)
+            + "; for (var k in init) window.__storage[k] = init[k]; })();\n"
+        )
+    if mock_responses:
+        prelude += (
+            "\n(function(){ var m = " + json.dumps(mock_responses, ensure_ascii=False)
+            + "; for (var k in m) __setMock(k, m[k]); })();\n"
+        )
+    scripts = re.findall(r"<script>(.*?)</script>", page_html, re.S)
+    assert scripts
+    ctx = quickjs.Context()
+    ctx.set_time_limit(20)
+    ctx.eval(prelude)
+    errors = []
+    for idx, script in enumerate(scripts):
+        try:
+            ctx.eval(script)
+        except quickjs.JSException as exc:  # uncaught boot exception = pageerror
+            errors.append(f"script[{idx}]: {exc}")
+            break
+    for _ in range(300):
+        try:
+            ran = ctx.execute_pending_job()
+        except quickjs.JSException as exc:
+            errors.append(f"pending_job: {exc}")
+            break
+        if not ran:
+            break
+    return ctx, errors
+
+
+def _smoke_status_payload(version: str) -> dict:
+    return {
+        "ok": True,
+        "authenticated": True,
+        "version": version,
+        "bot_name": "리마인",
+        "auto_refresh_seconds": 1.5,
+        "guilds": [{"id": "1", "name": "춘천 서버"}],
+        "voice_channels": [{"id": "10", "name": "노래방"}],
+        "selected_guild_id": "1",
+        "player": {
+            "connected": False, "is_paused": False, "is_playing": False,
+            "current": None, "queue": [], "queue_count": 0, "volume": 100, "muted": False,
+        },
+        "ping_ms": 42, "ping_text": "42 ms", "uptime_seconds": 3725, "uptime_days": 1,
+        "uptime_72h_percent": 99.2, "uptime_history_72h": [], "allowed_users": [],
+        "user": {
+            "id": "1", "display_name": "성빈", "username": "seongbeen13",
+            "avatar_url": "", "role": "관리자", "is_admin": True,
+        },
+        "ram": {"available": True, "percent": 40, "text": "3.2 / 8 GB"},
+        "disk": {"available": True, "used_percent": 30, "text": "20 / 64 GB"},
+        "battery": {
+            "available": True, "capacity": 80, "status": "charging",
+            "status_label": "충전 중", "charging": True, "low": False,
+        },
+    }
+
+
+def test_dashboard_14_1_no_fullscreen_css_blur_and_lite_boot_smoke():
+    import esprima
+
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html(
+            "Bot UI 14.1", authenticated=auth, bot_name="리마인"
+        )
+        # 1) 렌더된 HTML 어디에도 풀스크린 CSS filter: blur 가 남아 있지 않다 (주석 포함 grep 감사)
+        assert "filter: blur" not in page
+        assert "filter:blur" not in page
+        assert "-webkit-filter: blur" not in page
+        style = page.split("<style>", 1)[1].split("</style>", 1)[0]
+        # CSS 에서 backdrop-filter 는 --glass-blur 토큰을 쓰는 떠 있는 오버레이 두 곳뿐
+        assert len(re.findall(r"(?<!-webkit-)backdrop-filter: var\(--glass-blur\);", style)) == 2
+        assert "--glass-blur: blur(10px) saturate(150%);" in style
+        for sel in (".ambient-bg", ".ambient-layer", ".ambient-scrim"):
+            rule = _css_rule(page, sel)
+            assert "filter" not in rule and "blur(" not in rule, sel
+        # 2) .ambient-layer.is-fallback 은 CSS 블러 대신 낮춘 불투명도 + 스크림 베일 (다크·라이트)
+        assert ".ambient-layer.is-fallback { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.65); }" not in page
+        assert ".ambient-layer.is-fallback.active { opacity: calc(var(--ambient-opacity, 0.60) * 0.78); }" in page
+        assert '[data-theme="light"] .ambient-layer.is-fallback.active { opacity: calc(var(--ambient-opacity, 0.20) * 0.78); }' in page
+        assert ".ambient-bg.has-fallback .ambient-scrim {" in page
+        assert '[data-theme="light"] .ambient-bg.has-fallback .ambient-scrim { background: rgba(241,245,249,0.66); }' in page
+        assert "function syncAmbientFallbackVeil()" in page
+        assert 'bg.classList.toggle("has-fallback", fallbackOn);' in page
+        # 3) 10% 이상은 640×360 초과 캔버스 금지 (960×540 은 1~9% 만)
+        tier_fn = page.split("function ambientTierFor(pct) {", 1)[1].split("\n  }", 1)[0]
+        assert "if (pct < 10) { return AMBIENT_TIER_CRISP; }" in tier_fn
+        assert "if (pct < 25) { return AMBIENT_TIER_MID; }" in tier_fn
+        assert "if (pct < 15)" not in tier_fn
+        assert "var AMBIENT_TIER_CRISP = { key: \"hd\", w: 960, h: 540" in page
+        assert "var AMBIENT_TIER_MID = { key: \"md\", w: 640, h: 360" in page
+        assert "var AMBIENT_TIER_BOKEH = { key: \"sm\", w: 240, h: 135" in page
+        # 4) URL + 블러% 가 그대로면 중복 렌더·재크로스페이드 금지
+        assert "var ambientPaintedKey = \"\";" in page
+        assert "var ambientRenderKey = \"\";" in page
+        paint = page.split("function paintAmbient(resolvedUrl, cacheable) {", 1)[1].split("function scheduleAmbientRepaint", 1)[0]
+        assert "if (key === ambientPaintedKey && ambientActive) { ambientRenderKey = \"\"; return; }" in paint
+        assert "if (key === ambientRenderKey) { return; }" in paint
+        assert "var changed = value !== Math.round(ambientBlurPercent());" in page
+        assert "if (changed && typeof scheduleAmbientRepaint === \"function\") { scheduleAmbientRepaint(120, false); }" in page
+        # 5) will-change: opacity 는 크로스페이드 중에만 — transitionend 즉시 해제
+        assert ".ambient-layer.is-fading { will-change: opacity; }" in page
+        assert "will-change" not in _css_rule(page, ".ambient-layer")
+        assert "function bindAmbientFadeCleanup()" in page
+        assert 'layer.addEventListener("transitionend", function (ev) {' in page
+        assert 'layer.classList.remove("is-fading");' in page
+        assert "prevLayer.classList.add(\"is-fading\");" in page
+        # 6) 유리 블러 상한 16px — 0px 은 none (backdrop-filter 는 떠 있는 오버레이 2곳에만)
+        assert 'id="glass-blur-slider" min="0" max="16" step="1" value="10" aria-label="유리 블러"' in page
+        assert "var GLASS_BLUR_MAX = 16;" in page
+        assert 'document.documentElement.style.setProperty("--glass-blur", "none");' in page
+        assert len(re.findall(r"(?<!-webkit-)backdrop-filter: var\(--glass-blur\);", page)) == 2
+        # 7) 부트 순서 안전 — 유리 투명도 상수·표가 applyTheme 정의/호출보다 먼저 초기화된다
+        assert page.index("var GLASS_SURFACES = {") < page.index("function applyTheme(pref, persist) {")
+        assert page.index("var GLASS_SURFACES = {") < page.index("applyTheme(currentThemePref(), false);")
+        assert "if (!GLASS_SURFACES || !GLASS_SURFACES.dark) { return; }" in page
+        # 8) 부트 순서 안전 — 앰비언트 상태가 applyPerfMode 부트 호출보다 먼저 초기화된다 (lite 부팅 멈춤 핫픽스)
+        assert page.index("var ambientBlurOrder = [];") < page.index('applyPerfMode(readStored(PERF_KEY) === "lite", false);')
+        revoke = page.split("function revokeAllAmbientBlobs() {", 1)[1].split("\n  }", 1)[0]
+        assert "if (!ambientBlurCache || !ambientBlurOrder || !ambientLayerUrls) { return; }" in revoke
+
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        for script in scripts:
+            esprima.parseScript(script)
+
+    # 9) 실제 런타임 부팅 스모크 — 저사양 모드(lite) 포함 어떤 저장값 조합도 TypeError 0,
+    #    /api/status 폴링 후 applyStatus 가 DOM(버전 배지 · 서버 목록 · 계정 · 갱신 시각)을 채운다.
+    page = web_dashboard.render_dashboard_html("Bot UI 14.1", authenticated=True, bot_name="리마인")
+    mock = {
+        "/api/status": _smoke_status_payload("Bot UI 14.1"),
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "14.1", "last_seen": None},
+    }
+    combos = [
+        None,
+        {"botui_perf_mode": "lite"},
+        {"botui_glass_opacity": "50", "botui_glass_blur": "20", "botui_ambient_blur": "10", "botui_ambient_opacity": "40"},
+        {"botui_theme": "light", "botui_motion_preset": "lively"},
+        {"botui_perf_mode": "lite", "botui_glass_opacity": "50", "botui_theme": "light", "botui_motion_preset": "lively", "botui_ambient_blur": "10"},
+    ]
+    for storage in combos:
+        ctx, errors = _run_dashboard_boot_in_quickjs(page, local_storage=storage, mock_responses=mock)
+        assert errors == [], f"dashboard boot threw for storage={storage}: {errors}"
+        fetch_log = json.loads(ctx.eval("JSON.stringify(window.__fetchLog || [])"))
+        assert "/api/status" in fetch_log, f"/api/status never fetched for storage={storage}: {fetch_log}"
+        sync_text = ctx.eval("__text('sync-status')") or ""
+        assert sync_text.startswith("1.5초 자동 갱신 · ") and "불러오는 중" not in sync_text, (storage, sync_text)
+        assert ctx.eval("__text('version-badge')") == "v14.1"
+        assert ctx.eval("__text('uptime-72h-percent')") == "99.2%"
+        assert ctx.eval("(__el('guild-select') && __el('guild-select').children.length) || 0") >= 1
+        assert ctx.eval("__text('side-account-name')") == "성빈"
+
+    # 공개(비인증) 화면 + 저사양 모드도 부팅 예외 0
+    pub = web_dashboard.render_dashboard_html("Bot UI 14.1", authenticated=False, bot_name="리마인")
+    pub_mock = {
+        "/api/status": {**_smoke_status_payload("Bot UI 14.1"), "authenticated": False},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "14.1", "last_seen": None},
+    }
+    ctx, errors = _run_dashboard_boot_in_quickjs(pub, local_storage={"botui_perf_mode": "lite"}, mock_responses=pub_mock)
+    assert errors == []
+    assert "/api/status" in json.loads(ctx.eval("JSON.stringify(window.__fetchLog || [])"))
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 14.1 — /api/status 하드웨어 캐시: 요청 경로에서 termux-battery-status 를 절대 기다리지 않는다
+# ---------------------------------------------------------------------------
+def test_dashboard_14_1_status_api_uses_cached_hardware_never_blocks(tmp_path, monkeypatch):
+    import threading
+
+    gate = threading.Event()
+    calls = {"battery": 0, "meminfo": 0, "disk": 0}
+
+    def slow_battery(*args, **kwargs):
+        # 안드로이드 S22+ Termux 의 termux-battery-status 서브프로세스(~1.5–2초)를 흉내낸다
+        calls["battery"] += 1
+        gate.wait(3.0)
+        return {"capacity": 80, "status": "charging", "temp_c": 33.0}
+
+    def fake_meminfo(*args, **kwargs):
+        calls["meminfo"] += 1
+        return (8 * GIB, 3 * GIB)
+
+    def fake_disk(*args, **kwargs):
+        calls["disk"] += 1
+        return types.SimpleNamespace(total=64 * GIB, used=20 * GIB, free=44 * GIB)
+
+    monkeypatch.setattr(bot_module, "read_battery_status", slow_battery)
+    monkeypatch.setattr(bot_module, "read_meminfo", fake_meminfo)
+    monkeypatch.setattr(bot_module, "read_disk_usage", fake_disk)
+    bot, _guild, _vc, _state = make_playing_bot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # 1) 첫 공개 요청 — 캐시가 비어 있어도 즉시 응답하고, 배터리 판독은 백그라운드 스레드가 맡는다
+        t0 = time.perf_counter()
+        resp = await client.get("/api/status")
+        elapsed_public = time.perf_counter() - t0
+        body = await resp.json()
+        assert resp.status == 200
+        assert elapsed_public < 0.5, elapsed_public
+        assert body["low_battery_warning"] is False  # 아직 캐시 전 — 요청은 기다리지 않는다
+        assert calls["battery"] == 1  # 백그라운드 스레드 1개만 판독 시작
+        assert calls["meminfo"] == 0 and calls["disk"] == 0  # 공개 응답은 RAM·저장공간을 읽지 않는다
+
+        # 2) 백그라운드 판독이 끝나면 다음 요청부터 캐시값이 보인다 (TTL 30초 동안 재판독 없음)
+        gate.set()
+        for _ in range(200):
+            snap = web_dashboard.get_cached_hardware_snapshot(
+                bot_module, keys=("battery",), trigger=False
+            )
+            if snap.get("battery") is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert snap["battery"]["capacity"] == 80
+        t1 = time.perf_counter()
+        resp2 = await client.get("/api/status")
+        elapsed_second = time.perf_counter() - t1
+        body2 = await resp2.json()
+        assert elapsed_second < 0.5, elapsed_second
+        assert body2["low_battery_warning"] is False  # 80% 충전 중
+        assert calls["battery"] == 1  # 신선한 캐시라 다시 부르지 않는다
+
+        # 3) 관리자 로그인 후 반복 요청 — 캐시된 배터리·RAM·저장공간으로 즉시 응답
+        login = await do_login(client)
+        assert login.status == 303
+        t2 = time.perf_counter()
+        first_admin = await (await client.get("/api/status")).json()
+        elapsed_first_admin = time.perf_counter() - t2
+        assert elapsed_first_admin < 0.5, elapsed_first_admin
+        # RAM·저장공간 캐시는 이 첫 인증 요청에서 백그라운드로 채워진다 (인라인 판독 아님)
+        assert calls["battery"] == 1
+        assert calls["meminfo"] == 1 and calls["disk"] == 1
+        for _ in range(200):
+            snap = web_dashboard.get_cached_hardware_snapshot(
+                bot_module, keys=("ram", "disk"), trigger=False
+            )
+            if snap.get("ram") is not None and snap.get("disk") is not None:
+                break
+            await asyncio.sleep(0.01)
+        for _ in range(3):
+            t3 = time.perf_counter()
+            st_resp = await client.get("/api/status")
+            elapsed = time.perf_counter() - t3
+            payload = await st_resp.json()
+            assert st_resp.status == 200
+            assert elapsed < 0.5, elapsed
+            assert payload["authenticated"] is True
+            assert payload["battery"]["capacity"] == 80
+            assert payload["battery"]["status"] == "charging"
+            assert payload["battery"]["status_label"] == "충전 중"
+            assert payload["ram"]["available"] is True
+            assert payload["disk"]["available"] is True
+            assert payload["low_battery_warning"] is False
+        # 반복 요청에도 판독기는 한 번씩만 (모두 백그라운드 캐시 갱신)
+        assert calls["battery"] == 1
+        assert calls["meminfo"] == 1 and calls["disk"] == 1
+        assert first_admin["ram"]["available"] is False  # 첫 인증 요청은 캐시 채우기 전 — 기다리지 않는다
+
+    run_with_client(server, scenario)
+
+    # 4) TTL 이 지나면 캐시는 백그라운드에서 비동기로 다시 갱신된다 (호출은 즉시 반환)
+    web_dashboard.reset_hardware_cache()
+    assert web_dashboard.HARDWARE_CACHE_TTL_SECONDS == 30.0
+    now = 1000.0
+    snap0 = web_dashboard.get_cached_hardware_snapshot(
+        bot_module, keys=("battery",), now=now, trigger=False
+    )
+    assert snap0 == {"battery": None}
+    assert web_dashboard.get_cached_hardware_snapshot(
+        bot_module, keys=("battery",), now=now, trigger=False
+    ) == {"battery": None}

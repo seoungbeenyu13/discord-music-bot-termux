@@ -32,6 +32,7 @@ import os
 import random
 import secrets as secrets_module
 import subprocess
+import threading
 import time
 import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -1707,6 +1708,7 @@ def build_public_status_payload(
     *,
     visible_guild_ids: Optional[Set[str]] = None,
     discord_user_id: Optional[str] = None,
+    hardware: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """대시보드 `GET /api/status` 의 공개 부분 — 로그인 없이 누구나 보는 값.
 
@@ -1756,7 +1758,11 @@ def build_public_status_payload(
         selected_guild, discord_user_id
     )
     # Bot UI 13.4: 서버 배터리 15% 이하 · 충전 아님 경고 — 공개 응답에는 안전한 불리언만 넣는다
-    low_battery = detect_low_battery_warning(bot, bot_mod)
+    # Bot UI 14.1: 요청 핸들러는 캐시된 hardware 스냅샷을 넘긴다 — 요청 경로에서 배터리 서브프로세스를 절대 기다리지 않는다
+    if hardware is not None:
+        low_battery = evaluate_low_battery_warning(bot_mod, hardware.get("battery"))
+    else:
+        low_battery = detect_low_battery_warning(bot, bot_mod)
 
     return {
         "version": bot_mod.format_bot_ui_version(),
@@ -1823,7 +1829,12 @@ def evaluate_low_battery_warning(bot_mod: Any, battery: Any) -> Dict[str, Any]:
 
 
 def detect_low_battery_warning(bot: Any, bot_mod: Any = None) -> Dict[str, Any]:
-    """공개 상태용 — 배터리를 읽어 `<= 15%` · 충전 아님 경고 불리언을 만든다 (실패는 경고 없음)."""
+    """공개 상태용 — 배터리를 읽어 `<= 15%` · 충전 아님 경고 불리언을 만든다 (실패는 경고 없음).
+
+    Bot UI 14.1: 이 함수는 요청 핸들러에서 직접 부르지 않는다 — `read_battery_status()` 가
+    안드로이드 S22+ Termux 에서 `termux-battery-status` 서브프로세스로 1.5~2초씩 걸린다.
+    핸들러는 `get_cached_hardware_snapshot()` 의 캐시 스냅샷을 쓴다.
+    """
     if bot_mod is None:
         bot_mod = _bot_module()
     reader = getattr(bot_mod, "read_battery_status", None)
@@ -1836,6 +1847,124 @@ def detect_low_battery_warning(bot: Any, bot_mod: Any = None) -> Dict[str, Any]:
     return evaluate_low_battery_warning(bot_mod, battery)
 
 
+# ---------------------------------------------------------------------------
+# Bot UI 14.1: 하드웨어 판독 캐시 — /api/status 요청 경로에서 절대 기다리지 않는다
+# ---------------------------------------------------------------------------
+# 안드로이드 Termux 에서 read_battery_status() 는 termux-battery-status 서브프로세스를 띄우는데
+# S22+ 에서 한 번에 1.5~2초씩 걸린다. 1.5초마다 폴링하는 /api/status 가 이걸 매번 인라인으로
+# 부르면 요청이 쌓여 대시보드가 멈춘다(라이브 TTFB 2.03s). 그래서 배터리·RAM·저장공간 판독은
+# 30초 TTL 로 메모리에 캐시하고, 오래됐으면 백그라운드 스레드가 비동기로 갱신한다
+# (stale-while-revalidate). 요청 핸들러는 마지막 캐시 값을 즉시 돌려주므로 TTFB 는 수 ms 다.
+HARDWARE_CACHE_TTL_SECONDS = 30.0
+HARDWARE_REFRESH_INTERVAL_SECONDS = 15.0
+_HARDWARE_READER_NAMES = {
+    "battery": "read_battery_status",
+    "ram": "read_meminfo",
+    "disk": "read_disk_usage",
+}
+_HARDWARE_KEYS = ("battery", "ram", "disk")
+# Bot UI 14.1: 공개(비인증) 응답은 배터리 경고 불리언용으로 배터리만 — RAM·저장공간은 읽지 않는다
+_HARDWARE_PUBLIC_KEYS = ("battery",)
+_hardware_cache_lock = threading.Lock()
+_hardware_cache: Dict[str, Dict[str, Any]] = {
+    key: {"value": None, "at": 0.0, "ok": False} for key in _HARDWARE_KEYS
+}
+_hardware_refreshing: Set[str] = set()
+
+
+def reset_hardware_cache() -> None:
+    """하드웨어 캐시를 비운다 (서버 생성·테스트용)."""
+    with _hardware_cache_lock:
+        for key in _HARDWARE_KEYS:
+            _hardware_cache[key] = {"value": None, "at": 0.0, "ok": False}
+        _hardware_refreshing.clear()
+
+
+def _hardware_reader(bot_mod: Any, key: str):
+    name = _HARDWARE_READER_NAMES.get(key)
+    reader = getattr(bot_mod, name, None) if name else None
+    return reader if callable(reader) else None
+
+
+def _spawn_hardware_refresh(key: str, bot_mod: Any) -> None:
+    """백그라운드 데몬 스레드로 판독기 하나를 비동기 갱신한다 (요청 스레드는 기다리지 않는다)."""
+    reader = _hardware_reader(bot_mod, key)
+    if reader is None:
+        with _hardware_cache_lock:
+            _hardware_refreshing.discard(key)
+        return
+
+    def _run() -> None:
+        value = None
+        try:
+            value = reader()
+        except Exception:
+            logger.debug("하드웨어 캐시 갱신 실패(%s) — 무시", key, exc_info=True)
+            value = None
+        with _hardware_cache_lock:
+            _hardware_cache[key] = {"value": value, "at": time.time(), "ok": True}
+            _hardware_refreshing.discard(key)
+
+    try:
+        threading.Thread(target=_run, name=f"hardware-cache-{key}", daemon=True).start()
+    except Exception:
+        with _hardware_cache_lock:
+            _hardware_refreshing.discard(key)
+
+
+def get_cached_hardware_snapshot(
+    bot_mod: Any = None,
+    *,
+    keys: Sequence[str] = _HARDWARE_KEYS,
+    now: Optional[float] = None,
+    trigger: bool = True,
+) -> Dict[str, Any]:
+    """캐시된 하드웨어 판독값을 즉시 돌려주고, 오래된 항목은 백그라운드에서 비동기로 갱신한다.
+
+    이 함수는 절대 `termux-battery-status` 같은 서브프로세스나 파일 판독을 기다리지 않는다.
+    캐시가 비어 있으면 해당 값은 None 이고, 백그라운드 스레드가 채우면 다음 호출부터 보인다.
+    """
+    if bot_mod is None:
+        bot_mod = _bot_module()
+    stamp = time.time() if now is None else float(now)
+    snapshot: Dict[str, Any] = {}
+    to_refresh: List[str] = []
+    with _hardware_cache_lock:
+        for key in keys:
+            entry = _hardware_cache.get(key) or {"value": None, "at": 0.0, "ok": False}
+            snapshot[key] = entry.get("value")
+            fresh = bool(entry.get("ok")) and (stamp - float(entry.get("at") or 0.0)) < HARDWARE_CACHE_TTL_SECONDS
+            if not fresh and key not in _hardware_refreshing:
+                to_refresh.append(key)
+                if trigger:
+                    _hardware_refreshing.add(key)
+    if trigger:
+        for key in to_refresh:
+            _spawn_hardware_refresh(key, bot_mod)
+    return snapshot
+
+
+def refresh_hardware_cache_now(
+    bot_mod: Any = None, *, keys: Sequence[str] = _HARDWARE_KEYS
+) -> Dict[str, Any]:
+    """동기로 하드웨어 판독을 한 번 채운다 (서버 시작·테스트용 — 요청 핸들러에서는 부르지 않는다)."""
+    if bot_mod is None:
+        bot_mod = _bot_module()
+    for key in keys:
+        reader = _hardware_reader(bot_mod, key)
+        value = None
+        if reader is not None:
+            try:
+                value = reader()
+            except Exception:
+                value = None
+        with _hardware_cache_lock:
+            _hardware_cache[key] = {"value": value, "at": time.time(), "ok": True}
+            _hardware_refreshing.discard(key)
+    with _hardware_cache_lock:
+        return {key: _hardware_cache[key]["value"] for key in keys}
+
+
 def build_status_payload(
     bot: Any,
     *,
@@ -1843,12 +1972,17 @@ def build_status_payload(
     guild_id: Optional[int] = None,
     visible_guild_ids: Optional[Set[str]] = None,
     discord_user_id: Optional[str] = None,
+    hardware: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """대시보드 `GET /api/status` 응답 (비밀값은 절대 넣지 않는다).
 
     `authenticated=False` 면 공개 필드(뮤직 대시보드 + 가동일수·가동시간·핑)만 담고,
-    배터리·RAM·저장공간·이전 꺼짐·허용 사용자 같은 관리 페이지 전용 필드는 넣지 않으며
-    하드웨어 판독도 하지 않는다.
+    배터리·RAM·저장공간·이전 꺼짐·허용 사용자 같은 관리 페이지 전용 필드는 넣지 않는다.
+
+    Bot UI 14.1: `hardware` 스냅샷(배터리·RAM·저장공간)이 주어지면 판독기를 전혀 부르지 않고
+    그 값으로 응답을 만든다. HTTP 핸들러는 항상 `get_cached_hardware_snapshot()` 값을 넘기므로
+    요청 경로에서 `termux-battery-status` 같은 서브프로세스를 절대 기다리지 않는다.
+    (hardware=None 인 직접 호출은 예전처럼 즉시 판독한다 — 단위 테스트·내부 도구용.)
     """
     bot_mod = _bot_module()
     payload = build_public_status_payload(
@@ -1856,17 +1990,23 @@ def build_status_payload(
         guild_id=guild_id,
         visible_guild_ids=visible_guild_ids,
         discord_user_id=discord_user_id,
+        hardware=hardware,
     )
     payload["authenticated"] = bool(authenticated)
     if not authenticated:
         return payload
 
-    meminfo_reader = getattr(bot_mod, "read_meminfo", None)
-    disk_reader = getattr(bot_mod, "read_disk_usage", None)
-    battery_reader = getattr(bot_mod, "read_battery_status", None)
-    memory = meminfo_reader() if callable(meminfo_reader) else None
-    disk = disk_reader() if callable(disk_reader) else None
-    battery = battery_reader() if callable(battery_reader) else None
+    if hardware is not None:
+        memory = hardware.get("ram")
+        disk = hardware.get("disk")
+        battery = hardware.get("battery")
+    else:
+        meminfo_reader = getattr(bot_mod, "read_meminfo", None)
+        disk_reader = getattr(bot_mod, "read_disk_usage", None)
+        battery_reader = getattr(bot_mod, "read_battery_status", None)
+        memory = meminfo_reader() if callable(meminfo_reader) else None
+        disk = disk_reader() if callable(disk_reader) else None
+        battery = battery_reader() if callable(battery_reader) else None
 
     payload["last_shutdown_text"] = build_last_shutdown_text(bot)
     payload["ram"] = build_ram_payload(memory)
@@ -3474,6 +3614,10 @@ class DashboardServer:
             "local_commit_short": "",
         }
         self._update_check_task: Optional[asyncio.Task] = None
+        # Bot UI 14.1: 하드웨어 캐시 — 서버마다 깨끗하게 시작하고, 배경 갱신 루프를 돌린다
+        reset_hardware_cache()
+        self._hardware_task: Optional[asyncio.Task] = None
+        self._hardware_admin_seen = False
         # Bot UI 12.4: 실시간 WebSocket(/ws/control) 클라이언트 → 구독·권한 정보
         self._ws_clients: Dict[Any, Dict[str, Any]] = {}
 
@@ -3688,7 +3832,36 @@ class DashboardServer:
         app.router.add_post("/api/logout", self.handle_api_logout)
         # Bot UI 12.5: /api/auth/logout 별칭도 같은 로그아웃 처리를 한다
         app.router.add_post("/api/auth/logout", self.handle_api_logout)
+        # Bot UI 14.1: 하드웨어 캐시를 백그라운드로 미리 채우고 주기적으로 갱신 (요청 경로는 절대 기다리지 않는다)
+        app.on_startup.append(self._on_app_startup)
+        app.on_cleanup.append(self._on_app_cleanup)
         return app
+
+    async def _on_app_startup(self, app: web.Application) -> None:
+        # 배터리 캐시만 미리 데운다 (RAM·저장공간은 인증된 요청이 올 때만 — 공개 응답은 읽지 않는다)
+        get_cached_hardware_snapshot(_bot_module(), keys=_HARDWARE_PUBLIC_KEYS)
+        if self._hardware_task is None or self._hardware_task.done():
+            self._hardware_task = asyncio.get_running_loop().create_task(self._hardware_refresh_loop())
+
+    async def _hardware_refresh_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(HARDWARE_REFRESH_INTERVAL_SECONDS)
+                get_cached_hardware_snapshot(_bot_module(), keys=_HARDWARE_PUBLIC_KEYS)
+                if self._hardware_admin_seen:
+                    get_cached_hardware_snapshot(_bot_module(), keys=("ram", "disk"))
+        except asyncio.CancelledError:
+            pass
+
+    async def _on_app_cleanup(self, app: web.Application) -> None:
+        task = self._hardware_task
+        self._hardware_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
 
     async def start(self) -> bool:
         """대시보드 서버를 시작한다. 이미 떠 있으면 False."""
@@ -4409,6 +4582,13 @@ class DashboardServer:
         # Bot UI 12.1: Discord 로그인 사용자의 현재 음성 채널을 그 사람에게만 내려 준다
         user_payload = self.discord_user_payload(request)
         discord_user_id = (user_payload or {}).get("id") or None
+        # Bot UI 14.1: 하드웨어는 캐시 스냅샷만 읽는다 — termux-battery-status 서브프로세스를 요청 경로에서 기다리지 않는다
+        if authenticated:
+            self._hardware_admin_seen = True
+        hardware = get_cached_hardware_snapshot(
+            _bot_module(),
+            keys=_HARDWARE_KEYS if authenticated else _HARDWARE_PUBLIC_KEYS,
+        )
         try:
             payload = await asyncio.to_thread(
                 build_status_payload,
@@ -4417,6 +4597,7 @@ class DashboardServer:
                 guild_id=guild_id,
                 visible_guild_ids=visible_guild_ids,
                 discord_user_id=discord_user_id,
+                hardware=hardware,
             )
         except Exception:
             logger.exception("웹 대시보드 상태를 만들지 못했어요")
@@ -4473,6 +4654,11 @@ class DashboardServer:
         authenticated = self.is_admin_authenticated(request)
         visible_guild_ids = self.visible_guild_ids_for(request)
         user_payload = self.discord_user_payload(request)
+        # Bot UI 14.1: 하드웨어는 캐시 스냅샷만 (요청 경로에서 서브프로세스 금지)
+        hardware = get_cached_hardware_snapshot(
+            _bot_module(),
+            keys=_HARDWARE_KEYS if authenticated else _HARDWARE_PUBLIC_KEYS,
+        )
         payload = await asyncio.to_thread(
             build_status_payload,
             self.bot,
@@ -4480,6 +4666,7 @@ class DashboardServer:
             guild_id=guild_id,
             visible_guild_ids=visible_guild_ids,
             discord_user_id=(user_payload or {}).get("id") or None,
+            hardware=hardware,
         )
         payload["ok"] = True
         payload["user"] = user_payload
@@ -4705,6 +4892,11 @@ class DashboardServer:
                     try:
                         status_authenticated = self.is_admin_authenticated(request)
                         status_user = self.discord_user_payload(request)
+                        # Bot UI 14.1: 하드웨어는 캐시 스냅샷만 (요청 경로에서 서브프로세스 금지)
+                        action_hardware = get_cached_hardware_snapshot(
+                            _bot_module(),
+                            keys=_HARDWARE_KEYS if status_authenticated else _HARDWARE_PUBLIC_KEYS,
+                        )
                         status_payload = await asyncio.to_thread(
                             build_status_payload,
                             self.bot,
@@ -4712,6 +4904,7 @@ class DashboardServer:
                             guild_id=guild_id,
                             visible_guild_ids=self.visible_guild_ids_for(request),
                             discord_user_id=(status_user or {}).get("id") or None,
+                            hardware=action_hardware,
                         )
                         status_payload["ok"] = True
                         status_payload["user"] = status_user
@@ -5042,6 +5235,11 @@ class DashboardServer:
                     payload = dict(status_payload)
                 else:
                     try:
+                        # Bot UI 14.1: WS 푸시 스냅샷도 캐시된 하드웨어만 쓴다
+                        ws_hardware = get_cached_hardware_snapshot(
+                            _bot_module(),
+                            keys=_HARDWARE_KEYS if authenticated else _HARDWARE_PUBLIC_KEYS,
+                        )
                         payload = await asyncio.to_thread(
                             build_status_payload,
                             self.bot,
@@ -5049,6 +5247,7 @@ class DashboardServer:
                             guild_id=gid,
                             visible_guild_ids=visible,
                             discord_user_id=meta.get("discord_user_id"),
+                            hardware=ws_hardware,
                         )
                     except Exception:
                         logger.exception("WebSocket 상태 스냅샷을 만들지 못했어요")
@@ -5396,9 +5595,11 @@ h2, h3, p { margin: 0; }
 
 /* 재생 곡 앨범 아트 앰비언트 블러 배경 (UI 뒤 z 0) */
 .ambient-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: var(--bg); }
-/* Bot UI 13.1: 풀스크린 CSS filter: blur() 를 쓰지 않는다 — 오프스크린 캔버스에서 한 번만 구운
-   프리블러 비트맵(data: URL)을 늘려 그리는 정적 레이어. will-change: opacity 는 크로스페이드 중에만 붙는다. */
-/* Bot UI 13.4: 캔버스 해상도는 블러 강도에 맞춰 적응형 — 0% HD 원본 직행 · 960×540 · 640×360 · 240×135 */
+/* Bot UI 13.1: 풀스크린 CSS blur() 필터를 쓰지 않는다 — 오프스크린 캔버스에서 한 번만 구운
+   프리블러 비트맵(data: URL)을 늘려 그리는 정적 레이어. will-change: opacity 는 크로스페이드 중에만 붙는다.
+   Bot UI 14.1: Intel Arc iGPU 99% 스파이크의 원인이던 .is-fallback 풀스크린 CSS blur() 필터를 완전히 제거 —
+   폴백 레이어도 블러 없는 원본 비트맵 + 낮춘 불투명도 + 스크림 베일만 쓴다 (GPU 0%). */
+/* Bot UI 13.4/14.1: 캔버스 해상도는 블러 강도에 맞춰 적응형 — 0% HD 원본 직행 · 1~9% 960×540 · 10%+ 최대 640×360 · 25%+ 240×135 */
 .ambient-layer {
   position: absolute; inset: -2%; background-size: cover; background-position: center; background-repeat: no-repeat;
   contain: strict; transform: translate3d(0,0,0);
@@ -5407,8 +5608,12 @@ h2, h3, p { margin: 0; }
 .ambient-layer.is-fading { will-change: opacity; }
 /* Bot UI 12.5: 블러는 연하게(기본 42px) · 배경은 진하게(다크 0.60 · 라이트 0.32) — 설정 슬라이더로 실시간 조절 */
 .ambient-layer.active { opacity: var(--ambient-opacity, 0.60); }
-/* 캔버스 프리블러를 못 쓸 때(구형 브라우저·CORS 차단)만 쓰는 폴백 — CSS 블러도 18px 로 제한 */
-.ambient-layer.is-fallback { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.65); }
+/* Bot UI 14.1: 캔버스 프리블러를 못 쓸 때(구형 브라우저·CORS 차단)의 폴백 — 풀스크린 CSS blur() 금지.
+   블러 없는 원본 이미지를 살짝 낮춘 불투명도로 깔고, .ambient-bg.has-fallback 의 .ambient-scrim 베일을 한 겹 더한다. */
+.ambient-layer.is-fallback.active { opacity: calc(var(--ambient-opacity, 0.60) * 0.78); }
+.ambient-bg.has-fallback .ambient-scrim {
+  background: linear-gradient(180deg, rgba(11,11,12,0.58) 0%, rgba(11,11,12,0.80) 55%, rgba(11,11,12,0.94) 100%);
+}
 .ambient-scrim {
   position: absolute; inset: 0; pointer-events: none;
   background: var(--scrim);
@@ -6358,7 +6563,10 @@ __ADMIN_STYLE__
 /* 라이트 테마 세부 보정 (모바일 규칙 뒤에 둬서 기존 선택자가 먼저 잡히게 한다) */
 /* Bot UI 13.4: 라이트 모드 기본 앰비언트 진하기 0.32 → 0.20 + 부드러운 라이트 베일 */
 [data-theme="light"] .ambient-layer.active { opacity: var(--ambient-opacity, 0.20); }
+/* Bot UI 14.1: 라이트 모드 폴백 레이어 — CSS 블러 없는 원본 + 낮춘 불투명도 + 라이트 베일 */
+[data-theme="light"] .ambient-layer.is-fallback.active { opacity: calc(var(--ambient-opacity, 0.20) * 0.78); }
 [data-theme="light"] .ambient-scrim { background: rgba(241,245,249,0.45); }
+[data-theme="light"] .ambient-bg.has-fallback .ambient-scrim { background: rgba(241,245,249,0.66); }
 [data-theme="light"] .toast.error { color: #ffffff; }
 /* Bot UI 13.4: 라이트 모드 72시간 막대 — 정상 가동은 애플 그린(#10b981), 재시작은 #cbd5e1, 기록 이전은 #e2e8f0 */
 [data-theme="light"] .st-bar.st-online, [data-theme="light"] .st-swatch.online { background: #10b981; }
@@ -6950,7 +7158,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     </div>
     <div class="ambient-control">
       <div class="ambient-control-head"><label for="glass-blur-slider">유리 블러</label><span class="ambient-value" id="glass-blur-value">10px</span></div>
-      <input type="range" class="ambient-range" id="glass-blur-slider" min="0" max="24" step="1" value="10" aria-label="유리 블러">
+      <input type="range" class="ambient-range" id="glass-blur-slider" min="0" max="16" step="1" value="10" aria-label="유리 블러">
     </div>
     <div class="ambient-control">
       <div class="ambient-control-head"><label for="glass-opacity-slider">유리 투명도</label><span class="ambient-value" id="glass-opacity-value">72%</span></div>
@@ -7327,6 +7535,89 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     }
   }
 
+  // ----- Bot UI 14.1: 부트 순서 안전 — 부트 중 먼저 불릴 수 있는 표·앰비언트 상태를 여기서 먼저 만든다 -----
+  // v14.0: applyTheme() 이 GLASS_SURFACES(var) 보다 먼저 불리면 TypeError 로 <script> 전체가 멈춰
+  //       '1.5초 자동 갱신 · 불러오는 중…' 에서 영원히 멈추던 문제 → 유리 투명도 상수·표를 applyTheme 위로 옮기고 가드 추가.
+  // v14.0: 저사양 모드(botui_perf_mode=lite) 로 부팅하면 applyPerfMode() → revokeAllAmbientBlobs() 가
+  //       아직 초기화되지 않은 ambientBlurOrder(var) 를 건드려 TypeError 로 멈추던 문제 → 앰비언트 상태를 먼저 초기화.
+  // Bot UI 14.0: 유리 투명도 슬라이더 (0~100% · 기본 72%) — 주요 카드·사이드바·상단바·플레이어 바 표면의 알파를 실시간 조절
+  // 낮을수록 더 투명한 Liquid Glass, 높을수록 더 뽀얗고 단단한 프로스트 유리
+  var GLASS_OPACITY_KEY = "botui_glass_opacity";
+  var GLASS_OPACITY_DEFAULT = 72;
+  var GLASS_OPACITY_MAX = 100;
+  var glassOpacitySlider = $("glass-opacity-slider");
+  var glassOpacityValue = $("glass-opacity-value");
+  var GLASS_SURFACES = {
+    dark: [
+      ["--surface-card", 18, 20, 26, 0.72], ["--surface-sidebar", 14, 15, 20, 0.78],
+      ["--surface-topbar", 11, 12, 16, 0.78], ["--surface-player", 14, 15, 20, 0.74],
+      ["--surface-header", 11, 12, 16, 0.78], ["--surface-tabbar", 11, 12, 16, 0.90],
+      ["--surface-mini", 18, 20, 26, 0.78], ["--surface-sheet", 20, 22, 28, 0.86],
+      ["--surface-modal", 22, 24, 30, 0.74], ["--surface-dropdown", 18, 20, 26, 0.86]
+    ],
+    light: [
+      ["--surface-card", 255, 255, 255, 0.82], ["--surface-sidebar", 255, 255, 255, 0.84],
+      ["--surface-topbar", 255, 255, 255, 0.82], ["--surface-player", 255, 255, 255, 0.84],
+      ["--surface-header", 255, 255, 255, 0.84], ["--surface-tabbar", 255, 255, 255, 0.90],
+      ["--surface-mini", 255, 255, 255, 0.84], ["--surface-sheet", 255, 255, 255, 0.92],
+      ["--surface-modal", 255, 255, 255, 0.86], ["--surface-dropdown", 255, 255, 255, 0.90]
+    ]
+  };
+  function clampGlassOpacity(raw, fallback) {
+    var n = Number(raw);
+    if (!isFinite(n)) { return fallback; }
+    return Math.max(0, Math.min(GLASS_OPACITY_MAX, Math.round(n)));
+  }
+  function applyGlassOpacity(percent, persist, restoreDefault) {
+    if (!GLASS_SURFACES || !GLASS_SURFACES.dark) { return; }   // Bot UI 14.1: 표가 아직 없으면 조용히 건너뛴다 (부트 순서 방어)
+    var value = clampGlassOpacity(percent, GLASS_OPACITY_DEFAULT);
+    var rootStyle = document.documentElement.style;
+    if (restoreDefault || value === GLASS_OPACITY_DEFAULT) {
+      GLASS_SURFACES.dark.concat(GLASS_SURFACES.light).forEach(function (row) {
+        rootStyle.removeProperty(row[0]);
+      });
+    } else {
+      var theme = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+      var scale = value / GLASS_OPACITY_DEFAULT;
+      GLASS_SURFACES[theme].forEach(function (row) {
+        var alpha = Math.max(0, Math.min(1, row[4] * scale));
+        rootStyle.setProperty(row[0], "rgba(" + row[1] + "," + row[2] + "," + row[3] + "," + alpha.toFixed(3) + ")");
+      });
+    }
+    if (glassOpacitySlider) { glassOpacitySlider.value = String(value); }
+    if (glassOpacityValue) { glassOpacityValue.textContent = value + "%"; }
+    if (persist) { storeValue(GLASS_OPACITY_KEY, String(value)); }
+  }
+  // Bot UI 13.4/14.1: 앰비언트 렌더 상태 — 부트 중 applyPerfMode() 가 revokeAllAmbientBlobs() 를 불러도 안전하도록 먼저 초기화한다
+  var ambientActive = null;
+  var ambientUrl = "";
+  var ambientResolvedUrl = "";
+  var ambientSeq = 0;
+  var ambientReleaseTimer = null;
+  var ambientRepaintTimer = null;
+  var ambientRepaintCacheable = true;
+  var ambientLayerUrls = { a: "", b: "" };
+  var ambientPendingPreview = null;
+  var ambientSettleTimer = null;
+  var ambientPaintedKey = "";
+  var ambientRenderKey = "";
+  var AMBIENT_CACHE_LIMIT = 3;    // Bot UI 13.4: 12 → 3 (blob: URL·디코드 비트맵 메모리 상한을 작게)
+  var AMBIENT_SETTLE_MS = 420;    // 슬라이더 드래그가 멈추고 이만큼 조용하면 미리보기 blob 을 정식 캐시로 승격
+  // Bot UI 13.4/14.1: 블러 강도(%)에 따라 프리블러 캔버스 해상도를 적응형으로 고른다.
+  // 0% → 캔버스를 건너뛰고 HD 원본(maxresdefault 등) 직행, 1~9% → 960×540(또렷한 아트워크·가사),
+  // 10~24% → 640×360 (10% 이상은 640×360 초과 금지 — Intel Arc 99% 스파이크 방지),
+  // 25%+ → 240×135(실키 보케 · 비디오 메모리 거의 0).
+  // 각 티어의 블러 반지름은 960 캔버스 기준 blurPct * 0.55 를 캔버스 폭 비율로 환산한 값이다.
+  var AMBIENT_TIER_CRISP = { key: "hd", w: 960, h: 540, blurScale: 0.55, quality: 0.88 };
+  var AMBIENT_TIER_MID = { key: "md", w: 640, h: 360, blurScale: 0.55 * (640 / 960), quality: 0.88 };
+  var AMBIENT_TIER_BOKEH = { key: "sm", w: 240, h: 135, blurScale: 0.55 * (240 / 960), quality: 0.75 };
+  var AMBIENT_MAX_BLUR_PX = 24;
+  var AMBIENT_FADE_MS = 950;
+  var ytHdCache = {};
+  var ytHdOrder = [];
+  var ambientBlurCache = {};
+  var ambientBlurOrder = [];
+
   // ----- Bot UI 12.0: 테마 (다크 · 라이트 · 시스템) -----
   var THEME_KEY = "botui_theme";
   var themeButtons = Array.prototype.slice.call(document.querySelectorAll(".theme-opt[data-theme-option]"));
@@ -7433,10 +7724,11 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   var ambientBlurValue = $("ambient-blur-value");
   var ambientOpacityValue = $("ambient-opacity-value");
   var ambientResetBtn = $("ambient-reset-btn");
-  // Bot UI 13.4: 리퀴드 글래스 블러(유리 블러) 슬라이더 — 0~24px · 기본 10px · 0px 은 none(블러 비용 0)
+  // Bot UI 13.4/14.1: 리퀴드 글래스 블러(유리 블러) 슬라이더 — 0~16px · 기본 10px · 0px 은 none(블러 비용 0)
+  // Bot UI 14.1: HiDPI(2560×1600) 에서 16px 초과 backdrop-filter 는 Intel Arc 에서 버겁다 — 상한 24 → 16
   var GLASS_BLUR_KEY = "botui_glass_blur";
   var GLASS_BLUR_DEFAULT = 10;
-  var GLASS_BLUR_MAX = 24;
+  var GLASS_BLUR_MAX = 16;
   var glassBlurSlider = $("glass-blur-slider");
   var glassBlurValue = $("glass-blur-value");
   function clampGlassBlur(raw, fallback) {
@@ -7457,53 +7749,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (glassBlurValue) { glassBlurValue.textContent = value + "px"; }
     if (persist) { storeValue(GLASS_BLUR_KEY, String(value)); }
   }
-  // Bot UI 14.0: 유리 투명도 슬라이더 (0~100% · 기본 72%) — 주요 카드·사이드바·상단바·플레이어 바 표면의 알파를 실시간 조절
-  // 낮을수록 더 투명한 Liquid Glass, 높을수록 더 뽀얗고 단단한 프로스트 유리
-  var GLASS_OPACITY_KEY = "botui_glass_opacity";
-  var GLASS_OPACITY_DEFAULT = 72;
-  var GLASS_OPACITY_MAX = 100;
-  var glassOpacitySlider = $("glass-opacity-slider");
-  var glassOpacityValue = $("glass-opacity-value");
-  var GLASS_SURFACES = {
-    dark: [
-      ["--surface-card", 18, 20, 26, 0.72], ["--surface-sidebar", 14, 15, 20, 0.78],
-      ["--surface-topbar", 11, 12, 16, 0.78], ["--surface-player", 14, 15, 20, 0.74],
-      ["--surface-header", 11, 12, 16, 0.78], ["--surface-tabbar", 11, 12, 16, 0.90],
-      ["--surface-mini", 18, 20, 26, 0.78], ["--surface-sheet", 20, 22, 28, 0.86],
-      ["--surface-modal", 22, 24, 30, 0.74], ["--surface-dropdown", 18, 20, 26, 0.86]
-    ],
-    light: [
-      ["--surface-card", 255, 255, 255, 0.82], ["--surface-sidebar", 255, 255, 255, 0.84],
-      ["--surface-topbar", 255, 255, 255, 0.82], ["--surface-player", 255, 255, 255, 0.84],
-      ["--surface-header", 255, 255, 255, 0.84], ["--surface-tabbar", 255, 255, 255, 0.90],
-      ["--surface-mini", 255, 255, 255, 0.84], ["--surface-sheet", 255, 255, 255, 0.92],
-      ["--surface-modal", 255, 255, 255, 0.86], ["--surface-dropdown", 255, 255, 255, 0.90]
-    ]
-  };
-  function clampGlassOpacity(raw, fallback) {
-    var n = Number(raw);
-    if (!isFinite(n)) { return fallback; }
-    return Math.max(0, Math.min(GLASS_OPACITY_MAX, Math.round(n)));
-  }
-  function applyGlassOpacity(percent, persist, restoreDefault) {
-    var value = clampGlassOpacity(percent, GLASS_OPACITY_DEFAULT);
-    var rootStyle = document.documentElement.style;
-    if (restoreDefault || value === GLASS_OPACITY_DEFAULT) {
-      GLASS_SURFACES.dark.concat(GLASS_SURFACES.light).forEach(function (row) {
-        rootStyle.removeProperty(row[0]);
-      });
-    } else {
-      var theme = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
-      var scale = value / GLASS_OPACITY_DEFAULT;
-      GLASS_SURFACES[theme].forEach(function (row) {
-        var alpha = Math.max(0, Math.min(1, row[4] * scale));
-        rootStyle.setProperty(row[0], "rgba(" + row[1] + "," + row[2] + "," + row[3] + "," + alpha.toFixed(3) + ")");
-      });
-    }
-    if (glassOpacitySlider) { glassOpacitySlider.value = String(value); }
-    if (glassOpacityValue) { glassOpacityValue.textContent = value + "%"; }
-    if (persist) { storeValue(GLASS_OPACITY_KEY, String(value)); }
-  }
+  // (Bot UI 14.1: GLASS_OPACITY_KEY · GLASS_OPACITY_DEFAULT · GLASS_OPACITY_MAX · GLASS_SURFACES · applyGlassOpacity 는
+  //  applyTheme() 보다 위(테마 섹션 앞)로 옮겼다 — 부트 순서상 undefined 참조로 스크립트가 멈추지 않게)
   function clampAmbientPercent(raw, fallback) {
     var n = Number(raw);
     if (!isFinite(n)) { return fallback; }
@@ -7518,6 +7765,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   }
   function applyAmbientBlur(percent, persist) {
     var value = clampAmbientPercent(percent, AMBIENT_DEFAULT_BLUR);
+    var changed = value !== Math.round(ambientBlurPercent());   // Bot UI 14.1: 값이 그대로면 재렌더 없음
     // 슬라이더는 % 로 보여 주고, 실제 블러 반지름은 같은 숫자의 px 로 매핑한다 (42% → 42px)
     document.documentElement.style.setProperty("--ambient-blur", value + "px");
     if (ambientBlurSlider) { ambientBlurSlider.value = String(value); }
@@ -7525,7 +7773,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (persist) { storeValue(AMBIENT_BLUR_KEY, String(value)); }
     // Bot UI 13.4: 블러 강도가 바뀌면 120ms 디바운스로 적응형 티어 비트맵을 다시 굽는다
     // (드래그 중 미리보기는 cacheable=false — 멈춰서 조용해지면 settleAmbientPreview 가 정식 캐시로 승격)
-    if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(120, false); }
+    // Bot UI 14.1: 같은 블러% 면 다시 굽지 않는다 — URL + 블러% 가 그대로일 때 중복 렌더 금지
+    if (changed && typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(120, false); }
   }
   function applyAmbientOpacity(percent, persist) {
     var value = clampAmbientPercent(percent, defaultAmbientOpacity());
@@ -9885,31 +10134,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   });
 
   // ----- 재생 곡 앨범 아트 앰비언트 블러 배경 (Bot UI 13.4: 블러 강도 적응형 캔버스 + Blob object URL) -----
-  var ambientActive = null;
-  var ambientUrl = "";
-  var ambientResolvedUrl = "";
-  var ambientSeq = 0;
-  var ambientReleaseTimer = null;
-  var ambientRepaintTimer = null;
-  var ambientRepaintCacheable = true;
-  var ambientLayerUrls = { a: "", b: "" };
-  var ambientPendingPreview = null;
-  var ambientSettleTimer = null;
-  var AMBIENT_CACHE_LIMIT = 3;    // Bot UI 13.4: 12 → 3 (blob: URL·디코드 비트맵 메모리 상한을 작게)
-  var AMBIENT_SETTLE_MS = 420;    // 슬라이더 드래그가 멈추고 이만큼 조용하면 미리보기 blob 을 정식 캐시로 승격
-  // Bot UI 13.4: 블러 강도(%)에 따라 프리블러 캔버스 해상도를 적응형으로 고른다.
-  // 0% → 캔버스를 건너뛰고 HD 원본(maxresdefault 등) 직행, 1~14% → 960×540(또렷한 아트워크·가사),
-  // 15~24% → 640×360, 25%+ → 240×135(실키 보케 · 비디오 메모리 거의 0).
-  // 각 티어의 블러 반지름은 960 캔버스 기준 blurPct * 0.55 를 캔버스 폭 비율로 환산한 값이다.
-  var AMBIENT_TIER_CRISP = { key: "hd", w: 960, h: 540, blurScale: 0.55, quality: 0.88 };
-  var AMBIENT_TIER_MID = { key: "md", w: 640, h: 360, blurScale: 0.55 * (640 / 960), quality: 0.88 };
-  var AMBIENT_TIER_BOKEH = { key: "sm", w: 240, h: 135, blurScale: 0.55 * (240 / 960), quality: 0.75 };
-  var AMBIENT_MAX_BLUR_PX = 24;
-  var AMBIENT_FADE_MS = 950;
-  var ytHdCache = {};
-  var ytHdOrder = [];
-  var ambientBlurCache = {};
-  var ambientBlurOrder = [];
+  // Bot UI 14.1: 앰비언트 상태 변수(ambientActive · ambientBlurCache · ambientBlurOrder · 티어 상수 등)는
+  // 부트 중 applyPerfMode() → revokeAllAmbientBlobs() 가 불려도 undefined 가 아니도록 테마 섹션 앞(위쪽)에서 먼저 초기화한다.
   // Bot UI 13.4: blob: URL 회수 — 캐시·화면 레이어·대기 중인 미리보기가 더는 안 쓰면 즉시 revokeObjectURL
   function safeRevokeObjectURL(url) {
     if (typeof url !== "string" || url.indexOf("blob:") !== 0) { return; }
@@ -10000,10 +10226,11 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (!isFinite(pct)) { pct = AMBIENT_DEFAULT_BLUR; }
     return Math.max(0, Math.min(100, pct));
   }
-  // Bot UI 13.4: 블러 강도에 맞는 프리블러 캔버스 티어 (0%는 null → 캔버스 생략, HD 원본 직행)
+  // Bot UI 13.4/14.1: 블러 강도에 맞는 프리블러 캔버스 티어 (0%는 null → 캔버스 생략, HD 원본 직행)
+  // Bot UI 14.1: 10% 이상에서 640×360 초과 캔버스 금지 — 960×540(CRISP) 은 1~9% 에서만 (Intel Arc 99% 스파이크 방지)
   function ambientTierFor(pct) {
     if (pct <= 0) { return null; }
-    if (pct < 15) { return AMBIENT_TIER_CRISP; }
+    if (pct < 10) { return AMBIENT_TIER_CRISP; }
     if (pct < 25) { return AMBIENT_TIER_MID; }
     return AMBIENT_TIER_BOKEH;
   }
@@ -10015,6 +10242,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   // body 는 단색 var(--bg) — 스크롤해도 다시 래스터화할 텍스처가 0이다 (1920×1080 그라데이션 스크롤 재래스터 제거)
   // Bot UI 13.4: 앰비언트 blob: URL·캐시·미리보기·레이어 배경을 전부 비우고 회수 (저사양 모드 전환 · beforeunload)
   function revokeAllAmbientBlobs() {
+    // Bot UI 14.1: 부트 순서 방어 — 상태가 아직 없으면 조용히 건너뛴다 (applyPerfMode 가 부트 중 불러도 TypeError 0)
+    if (!ambientBlurCache || !ambientBlurOrder || !ambientLayerUrls) { return; }
     if (ambientSettleTimer) { clearTimeout(ambientSettleTimer); ambientSettleTimer = null; }
     if (ambientPendingPreview) { safeRevokeObjectURL(ambientPendingPreview.url); ambientPendingPreview = null; }
     for (var key in ambientBlurCache) {
@@ -10028,10 +10257,14 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     safeRevokeObjectURL(ambientLayerUrls.b);
     ambientLayerUrls.a = "";
     ambientLayerUrls.b = "";
+    ambientPaintedKey = "";
+    ambientRenderKey = "";
     var layerA = $("ambient-a");
     var layerB = $("ambient-b");
-    if (layerA) { layerA.style.backgroundImage = ""; }
-    if (layerB) { layerB.style.backgroundImage = ""; }
+    var bg = $("ambient-bg");
+    if (bg) { bg.classList.remove("has-fallback"); }
+    if (layerA) { layerA.style.backgroundImage = ""; layerA.classList.remove("is-fading", "is-fallback"); }
+    if (layerB) { layerB.style.backgroundImage = ""; layerB.classList.remove("is-fading", "is-fallback"); }
   }
   function applyAmbientLiteBackdrop() {
     var layerA = $("ambient-a");
@@ -10044,7 +10277,11 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     layerB.style.backgroundImage = "";
     layerA.classList.remove("active", "is-fading", "is-fallback");
     layerB.classList.remove("active", "is-fading", "is-fallback");
+    var bg = $("ambient-bg");
+    if (bg) { bg.classList.remove("has-fallback"); }
     ambientActive = null;
+    ambientPaintedKey = "";
+    ambientRenderKey = "";
   }
   // Bot UI 13.4: 앨범 아트를 블러 강도에 맞는 티어 캔버스(960×540 · 640×360 · 240×135)에 한 번만 그리고
   // base64 data: URL 대신 Blob(object URL) 으로 굽는다 — JS 힙·Blink 문자열 풀에 거대한 문자열이 중복되지 않고
@@ -10116,6 +10353,27 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     img.onerror = function () { if (done) { return; } done = true; clearTimeout(timer); releaseCanvas(); cb(null); };
     img.src = url;
   }
+  // Bot UI 14.1: 폴백 레이어(블러 없는 원본)일 때만 .ambient-bg 에 has-fallback 을 달아 스크림 베일을 한 겹 더한다
+  function syncAmbientFallbackVeil() {
+    var bg = $("ambient-bg");
+    if (!bg) { return; }
+    var activeLayer = ambientActive === "a" ? $("ambient-a") : (ambientActive === "b" ? $("ambient-b") : null);
+    var fallbackOn = !!(activeLayer && activeLayer.classList.contains("is-fallback"));
+    bg.classList.toggle("has-fallback", fallbackOn);
+  }
+  // Bot UI 14.1: will-change: opacity 는 크로스페이드가 끝나는 순간(transitionend) 바로 걷는다 — 상시 유지 금지
+  function bindAmbientFadeCleanup() {
+    ["ambient-a", "ambient-b"].forEach(function (id) {
+      var layer = $(id);
+      if (!layer || !layer.addEventListener) { return; }
+      layer.addEventListener("transitionend", function (ev) {
+        if (ev && ev.target && ev.target !== layer) { return; }
+        if (ev && ev.propertyName && ev.propertyName !== "opacity") { return; }
+        layer.classList.remove("is-fading");
+      });
+    });
+  }
+  bindAmbientFadeCleanup();
   function applyAmbientLayer(url, fallback) {
     var layerA = $("ambient-a");
     var layerB = $("ambient-b");
@@ -10131,21 +10389,28 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
       ambientLayerUrls.a = "";
       ambientLayerUrls.b = "";
       ambientActive = null;
+      ambientPaintedKey = "";
+      ambientRenderKey = "";
+      syncAmbientFallbackVeil();
       return;
     }
     var next = ambientActive === "a" ? "b" : "a";
     var prevKey = next === "a" ? "b" : "a";
     var nextLayer = next === "a" ? layerA : layerB;
     var prevLayer = next === "a" ? layerB : layerA;
+    // Bot UI 14.1: fallback 은 CSS 블러가 아니라 '블러 없는 원본 + 낮춘 불투명도 + 스크림 베일' 폴백을 뜻한다
+    // ( CSS blur 필터는 어떤 조건에서도 .ambient-layer 에 걸지 않는다 — Intel Arc iGPU 99% 스파이크 원인 )
     if (fallback) { nextLayer.classList.add("is-fallback"); } else { nextLayer.classList.remove("is-fallback"); }
     var oldNextUrl = ambientLayerUrls[next];
     nextLayer.style.backgroundImage = "url('" + url.replace(/['\"]/g, "") + "')";
     ambientLayerUrls[next] = url;
     if (oldNextUrl && oldNextUrl !== url) { tryRevokeAmbientUrl(oldNextUrl); }
     nextLayer.classList.add("is-fading");   // 크로스페이드 중에만 will-change: opacity
+    prevLayer.classList.add("is-fading");
     nextLayer.classList.add("active");
     prevLayer.classList.remove("active");
     ambientActive = next;
+    syncAmbientFallbackVeil();
     // 0.9초 크로스페이드가 끝나면 이전 레이어의 비트맵을 놓아준다 (비디오 메모리·blob URL 회수)
     ambientReleaseTimer = setTimeout(function () {
       ambientReleaseTimer = null;
@@ -10156,6 +10421,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
       ambientLayerUrls[prevKey] = "";
       prevLayer.classList.remove("is-fading", "is-fallback");
       nextLayer.classList.remove("is-fading");
+      syncAmbientFallbackVeil();
       tryRevokeAmbientUrl(prevUrl);   // Bot UI 13.4: 캐시에 없고 화면에서도 내려간 blob: URL 은 즉시 회수
     }, AMBIENT_FADE_MS);
   }
@@ -10205,27 +10471,42 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (!tier) {
       // Bot UI 13.4: 0% — 캔버스·블러를 건너뛰고 HD 원본(maxresdefault.jpg / sddefault.jpg / 원본)을 그대로 깐다 (가장 선명)
       dropPendingAmbientPreview();
-      applyAmbientLayer(resolvedUrl, false);
+      var zeroKey = String(resolvedUrl) + "|off|full";
+      if (zeroKey !== ambientPaintedKey || !ambientActive) {
+        ambientPaintedKey = zeroKey;
+        ambientRenderKey = "";
+        applyAmbientLayer(resolvedUrl, false);
+      }
       return;
     }
     var blurPx = ambientBlurPx(pct, tier);
     var key = ambientCacheKey(resolvedUrl, tier, blurPx);
+    // Bot UI 14.1: 같은 URL·블러% (같은 캐시 키) 를 이미 칠했으면 다시 굽거나 다시 크로스페이드하지 않는다
+    if (key === ambientPaintedKey && ambientActive) { ambientRenderKey = ""; return; }
     if (allowCache) {
       var cached = cacheGet(ambientBlurCache, ambientBlurOrder, key);
       if (cached) {
+        ambientPaintedKey = key;
+        ambientRenderKey = "";
         if (cached === "css") { applyAmbientLayer(resolvedUrl, true); }
         else { applyAmbientLayer(cached, false); }
         return;
       }
     }
+    // Bot UI 14.1: 같은 키를 이미 굽는 중이면 중복 캔버스 작업을 건너뛴다
+    if (key === ambientRenderKey) { return; }
+    ambientRenderKey = key;
     renderAmbientBitmap(resolvedUrl, tier, blurPx, function (objectUrl) {
+      if (key === ambientRenderKey) { ambientRenderKey = ""; }
       if (seq !== ambientSeq || resolvedUrl !== ambientResolvedUrl) { tryRevokeAmbientUrl(objectUrl); return; }
       if (pct !== ambientBlurPercent()) { tryRevokeAmbientUrl(objectUrl); return; }   // 슬라이더를 움직인 사이 도착한 옛 티어 결과는 버린다
       if (!objectUrl) {
         cachePut(ambientBlurCache, ambientBlurOrder, key, "css");
-        applyAmbientLayer(resolvedUrl, true);   // CSS 폴백 (블러 18px 제한)
+        ambientPaintedKey = key;
+        applyAmbientLayer(resolvedUrl, true);   // CSS 폴백 (CSS 블러 없음 — 원본+스크림 베일 · GPU 0%)
         return;
       }
+      ambientPaintedKey = key;
       if (allowCache) {
         dropPendingAmbientPreview();
         cachePut(ambientBlurCache, ambientBlurOrder, key, objectUrl);

@@ -2,6 +2,28 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v14.1",
+      "version": "14.1",
+      "tag": "업데이트",
+      "title": "[Bot UI 14.1] 🏎️ Intel Arc 99% GPU 스파이크 완전 제거 · 저사양 모드 부팅 멈춤 핫픽스 · 유리 블러 16px 상한",
+      "date": "2026-12-27",
+      "summary": "인텔 Arc 그래픽에서 대시보드 GPU 사용률이 99%까지 치솟던 원인을 완전히 없앴어요. 캔버스 프리블러가 실패했을 때 붙던 .ambient-layer.is-fallback 풀스크린 CSS blur 필터를 지우고, 블러 없는 원본 이미지에 낮춘 불투명도와 스크림 베일만 더한 GPU 0% 폴백으로 바꿨어요. 블러 강도 10% 이상에서는 640×360 초과 캔버스를 만들지 않고, 같은 URL·블러%면 다시 굽지 않으며, will-change: opacity 는 크로스페이드가 끝나는 순간 바로 걷어요. 유리 블러 슬라이더 상한도 24px → 16px 로 낮췄어요. 함께, 저사양 그래픽 모드를 켜 둔 기기에서 대시보드가 '1.5초 자동 갱신 · 불러오는 중…' 에서 영원히 멈추던 v14.0 회귀 버그(부트 중 초기화되지 않은 변수 참조 TypeError)도 고쳤어요. 또 1.5초마다 폴링하는 /api/status 가 요청마다 termux-battery-status 서브프로세스(안드로이드 S22+ 에서 ~1.5–2초)를 인라인으로 기다려 대시보드가 멈추던 문제를 고쳐, 하드웨어 판독(배터리·RAM·저장공간)을 30초 TTL 메모리 캐시 + 백그라운드 비동기 갱신으로 바꿨어요.",
+      "changes": [
+        ".ambient-layer.is-fallback 풀스크린 CSS filter: blur() 완전 제거 — `filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.65)` 규칙을 삭제하고, 폴백 레이어는 `.ambient-layer.is-fallback.active { opacity: calc(var(--ambient-opacity, 0.60) * 0.78); }` + `.ambient-bg.has-fallback .ambient-scrim` 스크림 베일(다크·라이트)만 사용한다 (풀스크린 CSS blur 필터 0 · GPU 0%)",
+        "폴백 베일 동기화 — `syncAmbientFallbackVeil()` 이 활성 레이어의 `is-fallback` 여부에 따라 `#ambient-bg` 의 `has-fallback` 클래스를 켜고 끄며, 레이어 교체·페이드 종료·비우기·저사양 전환 때 함께 정리한다",
+        "적응형 캔버스 상한 — `ambientTierFor(pct)` 를 0% HD 원본 직행 · 1~9% 960×540(AMBIENT_TIER_CRISP) · 10~24% 640×360(AMBIENT_TIER_MID) · 25%+ 240×135(AMBIENT_TIER_BOKEH) 로 조정해 blurPct 10% 이상에서 640×360 을 넘는 캔버스를 만들지 않는다",
+        "중복 렌더 방지 — `ambientPaintedKey` · `ambientRenderKey` 로 같은 URL·블러%(같은 캐시 키)를 이미 칠했거나 굽는 중이면 캔버스를 다시 굽지 않고 크로스페이드도 반복하지 않는다. `applyAmbientBlur()` 도 블러%가 그대로면 `scheduleAmbientRepaint` 를 호출하지 않는다",
+        "will-change: opacity 는 크로스페이드 중에만 — 이전 레이어에도 전환 중에만 붙이고, opacity `transitionend` 리스너(`bindAmbientFadeCleanup`)와 0.9초 타이머 중 먼저 오는 쪽에서 즉시 제거한다",
+        "유리 블러 상한 24px → 16px — `GLASS_BLUR_MAX = 16` · `#glass-blur-slider max=\"16\"` (기본 10px · 0px 이면 `--glass-blur: none`). backdrop-filter 는 기존처럼 `.search-results-panel` · `.settings-modal` 두 오버레이에만 쓴다",
+        "/api/status 하드웨어 캐시 — 1.5초 폴링마다 `termux-battery-status` 서브프로세스(안드로이드 S22+ 에서 ~1.5–2초, 라이브 TTFB 2.03s)를 인라인으로 기다리던 문제를 수정. `HARDWARE_CACHE_TTL_SECONDS = 30.0` TTL 메모리 캐시(`get_cached_hardware_snapshot`)가 마지막 값을 즉시 돌려주고, 오래되면 백그라운드 데몬 스레드가 비동기로 갱신한다(stale-while-revalidate). `handle_status` · `_build_admin_status_payload` · 액션 스냅샷 · WS 푸시 모두 캐시 스냅샷만 사용하고, 공개(비인증) 응답은 배터리 경고 불리언용으로 배터리만 갱신해 RAM·저장공간은 읽지 않는다",
+        "하드웨어 캐시 배경 갱신 — 대시보드 `on_startup` 이 배터리 캐시를 미리 데우고 15초(`HARDWARE_REFRESH_INTERVAL_SECONDS`)마다 비동기 루프로 갱신한다. 관리자 인증 요청이 한 번이라도 오면 RAM·저장공간도 함께 갱신한다. `DashboardServer.__init__` 에서 캐시를 초기화하고 `refresh_hardware_cache_now()` 는 테스트·시작용으로만 둔다",
+        "저사양 모드 부팅 멈춤 핫픽스 (v14.0 회귀) — `botui_perf_mode=lite` 로 부팅하면 `applyPerfMode()` → `revokeAllAmbientBlobs()` 가 아직 초기화되지 않은 `ambientBlurOrder`(var) 를 건드려 TypeError 가 나고 `<script>` 전체가 멈춰 '1.5초 자동 갱신 · 불러오는 중…' 에서 영원히 멈추던 문제를 수정. 앰비언트 상태 변수(ambientActive · ambientResolvedUrl · ambientBlurCache · ambientBlurOrder · 티어 상수 등)를 부트 초기화보다 위로 옮기고 `revokeAllAmbientBlobs()` 에 방어 가드를 추가했다",
+        "부트 순서 안전 (유리 투명도) — `GLASS_OPACITY_KEY` · `GLASS_OPACITY_DEFAULT` · `GLASS_OPACITY_MAX` · `GLASS_SURFACES` · `applyGlassOpacity()` 를 `applyTheme()` 보다 위로 옮기고 `if (!GLASS_SURFACES || !GLASS_SURFACES.dark) { return; }` 가드를 추가해 부트 순서상 undefined 참조가 나지 않게 했다",
+        "테스트 — `handle_status()` 가 느린 배터리 판독(3초 대기) 중에도 0.5초 안에 응답하고 반복 요청에도 판독기를 다시 부르지 않는 test_dashboard_14_1_status_api_uses_cached_hardware_never_blocks 추가 / 풀스크린 CSS `filter: blur` 부재·폴백 스크림 베일·10% 상한 티어·중복 렌더 가드·will-change 정리·유리 블러 16px 상한을 검증하는 test_dashboard_14_1_no_fullscreen_css_blur_and_lite_boot_smoke 추가 + QuickJS 런타임 부팅 스모크(저사양 모드 포함 pageerror 0, applyStatus DOM 채움 확인)",
+        "버전 14.1 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟒.𝟏) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신"
+      ]
+    },
+    {
       "id": "v14.0",
       "version": "14.0",
       "tag": "업데이트",
