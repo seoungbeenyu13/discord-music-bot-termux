@@ -33,6 +33,7 @@ import time
 import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+import aiohttp
 from aiohttp import web
 
 logger = logging.getLogger("music-bot")
@@ -275,6 +276,385 @@ def is_authenticated(request: web.Request) -> bool:
     secret = request.app.get(DASHBOARD_SECRET_KEY) or ""
     cookie = request.cookies.get(SESSION_COOKIE_NAME)
     return verify_session_token(cookie, secret)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 12.0 — 소식 (CHANGELOG.json + 관리자 공지 .notices.json)
+# ---------------------------------------------------------------------------
+CHANGELOG_FILENAME = "CHANGELOG.json"
+NOTICES_FILENAME = ".notices.json"
+MAX_NOTICE_TITLE_LENGTH = 80
+MAX_NOTICE_BODY_LENGTH = 2000
+MAX_NOTICES = 100
+NOTICE_TAGS = ("공지", "업데이트")
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def resolve_changelog_path(base_dir: Optional[str] = None) -> str:
+    """`CHANGELOG.json` 경로. 기본은 `web_dashboard.py` 옆 폴더예요."""
+    root = base_dir or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(root, CHANGELOG_FILENAME)
+
+
+def resolve_notices_path(base_dir: Optional[str] = None) -> str:
+    """관리자가 작성한 소식 `.notices.json` 경로. 기본은 `web_dashboard.py` 옆 폴더예요."""
+    root = base_dir or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(root, NOTICES_FILENAME)
+
+
+def format_kst_date(epoch: Optional[float] = None) -> str:
+    """KST 기준 `YYYY-MM-DD` 날짜 문자열."""
+    moment = (
+        datetime.datetime.now(KST)
+        if epoch is None
+        else datetime.datetime.fromtimestamp(float(epoch), tz=KST)
+    )
+    return moment.strftime("%Y-%m-%d")
+
+
+def format_short_date(date_text: Any) -> str:
+    """`2026-12-26` → `12. 26.` (삼성 멤버스 소식 목록의 작은 날짜 스타일)."""
+    try:
+        parsed = datetime.datetime.strptime(str(date_text)[:10], "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return str(date_text or "")
+    return f"{parsed.month}. {parsed.day:02d}."
+
+
+def format_full_date(date_text: Any) -> str:
+    """`2026-12-26` → `2026년 12월 26일` (소식 상세 보기용 전체 날짜)."""
+    try:
+        parsed = datetime.datetime.strptime(str(date_text)[:10], "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return str(date_text or "")
+    return f"{parsed.year}년 {parsed.month}월 {parsed.day}일"
+
+
+def _date_sort_timestamp(date_text: Any) -> float:
+    try:
+        parsed = datetime.datetime.strptime(str(date_text)[:10], "%Y-%m-%d").replace(
+            tzinfo=KST
+        )
+        return parsed.timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def load_changelog_entries(path: Optional[str] = None) -> List[Dict[str, Any]]:
+    """`CHANGELOG.json` 을 읽어 소식 항목(최신 버전 순)으로 정리한다."""
+    target = path or resolve_changelog_path()
+    raw_entries: List[Any] = []
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            raw_entries = data.get("entries") or []
+        elif isinstance(data, list):
+            raw_entries = data
+    except (OSError, ValueError, TypeError):
+        raw_entries = []
+    if not isinstance(raw_entries, list):
+        raw_entries = []
+    entries: List[Dict[str, Any]] = []
+    for item in raw_entries:
+        if not isinstance(item, dict):
+            continue
+        version = _short_text(item.get("version") or "", 20)
+        title = _short_text(item.get("title") or "", 140)
+        if not title and not version:
+            continue
+        date_text = _short_text(item.get("date") or "", 10)
+        raw_changes = item.get("changes") or []
+        changes = (
+            [str(change) for change in raw_changes if str(change).strip()]
+            if isinstance(raw_changes, list)
+            else []
+        )
+        entries.append(
+            {
+                "id": _short_text(item.get("id") or ("v" + version), 60),
+                "version": version,
+                "tag": _short_text(item.get("tag") or "업데이트", 12),
+                "title": title,
+                "date": date_text,
+                "date_text": format_short_date(date_text),
+                "date_full": format_full_date(date_text),
+                "summary": _short_text(item.get("summary") or "", 240),
+                "changes": changes,
+                "body": str(item.get("body") or ""),
+                "custom": False,
+                "created_at": _date_sort_timestamp(date_text),
+            }
+        )
+    # 같은 날짜면 원본(CHANGELOG.json) 순서를 그대로 유지한다 (안정 정렬)
+    entries.sort(key=lambda entry: entry["created_at"], reverse=True)
+    return entries
+
+
+def load_notices(path: Optional[str] = None) -> List[Dict[str, Any]]:
+    """`.notices.json` 에 저장된 관리자 소식 목록을 읽는다 (없거나 깨졌으면 빈 목록)."""
+    target = path or resolve_notices_path()
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("notices") or []
+    if not isinstance(data, list):
+        return []
+    notices: List[Dict[str, Any]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        notice_id = str(item.get("id") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not notice_id or not title:
+            continue
+        try:
+            created_at = float(item.get("created_at") or 0.0)
+        except (TypeError, ValueError):
+            created_at = 0.0
+        notices.append(
+            {
+                "id": _short_text(notice_id, 60),
+                "title": _short_text(title, MAX_NOTICE_TITLE_LENGTH),
+                "body": str(item.get("body") or ""),
+                "date": _short_text(item.get("date") or "", 10),
+                "created_at": created_at,
+                "tag": item.get("tag") if item.get("tag") in NOTICE_TAGS else "공지",
+            }
+        )
+    return notices
+
+
+def save_notices(path: str, notices: List[Dict[str, Any]]) -> None:
+    """`.notices.json` 을 원자적으로 저장한다 (임시 파일에 쓴 뒤 os.replace)."""
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except OSError:
+        pass
+    temp_path = f"{path}.{secrets_module.token_hex(4)}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump({"notices": list(notices)}, fh, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(temp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(temp_path, path)
+    finally:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+
+
+def build_notice_record(
+    title: str, body: str, tag: Any = "공지", *, now: Optional[float] = None
+) -> Dict[str, Any]:
+    """새 관리자 소식 레코드 (id · title · body · date · created_at · tag)."""
+    created = time.time() if now is None else float(now)
+    return {
+        "id": "notice-" + secrets_module.token_hex(6),
+        "title": _short_text(title, MAX_NOTICE_TITLE_LENGTH),
+        "body": str(body)[:MAX_NOTICE_BODY_LENGTH],
+        "date": format_kst_date(created),
+        "created_at": created,
+        "tag": tag if tag in NOTICE_TAGS else "공지",
+    }
+
+
+def notice_to_entry(notice: Dict[str, Any]) -> Dict[str, Any]:
+    """관리자 소식을 소식 목록·상세 화면용 항목으로 바꾼다."""
+    created = float(notice.get("created_at") or 0.0)
+    date_text = str(notice.get("date") or (format_kst_date(created) if created else ""))
+    return {
+        "id": str(notice.get("id") or ""),
+        "version": "",
+        "tag": notice.get("tag") if notice.get("tag") in NOTICE_TAGS else "공지",
+        "title": _short_text(notice.get("title") or "", MAX_NOTICE_TITLE_LENGTH),
+        "date": date_text,
+        "date_text": format_short_date(date_text),
+        "date_full": format_full_date(date_text),
+        "summary": "",
+        "changes": [],
+        "body": str(notice.get("body") or ""),
+        "custom": True,
+        "created_at": created,
+    }
+
+
+def merge_changelog_and_notices(
+    changelog_entries: List[Dict[str, Any]], notices: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """관리자 소식 + CHANGELOG.json 항목을 날짜 내림차순으로 합친다."""
+    merged = list(changelog_entries) + [notice_to_entry(notice) for notice in notices]
+    merged.sort(key=lambda entry: float(entry.get("created_at") or 0.0), reverse=True)
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 12.0 — Discord OAuth2 로그인 (선택 · .env 에 키가 없으면 꺼짐)
+# ---------------------------------------------------------------------------
+DISCORD_OAUTH_DEFAULT_REDIRECT_URI = "https://ysb131211.dev/api/auth/callback"
+DISCORD_OAUTH_AUTHORIZE_URL = "https://discord.com/oauth2/authorize"
+DISCORD_OAUTH_TOKEN_URL = "https://discord.com/api/oauth2/token"
+DISCORD_OAUTH_ME_URL = "https://discord.com/api/users/@me"
+DISCORD_OAUTH_GUILDS_URL = "https://discord.com/api/users/@me/guilds"
+DISCORD_OAUTH_SCOPES = "identify guilds"
+DISCORD_STATE_COOKIE_NAME = "botui_discord_state"
+DISCORD_SESSION_COOKIE_NAME = "botui_discord_session"
+DISCORD_STATE_TTL_SECONDS = 600
+DISCORD_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
+DISCORD_OAUTH_TIMEOUT_SECONDS = 10.0
+DISCORD_AVATAR_URL_TEMPLATE = (
+    "https://cdn.discordapp.com/avatars/{user_id}/{avatar_hash}.{ext}?size=128"
+)
+
+
+class DiscordOAuthError(Exception):
+    """Discord OAuth2 토큰 교환·프로필 조회 실패."""
+
+    def __init__(self, message: str, status: int = 502) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def resolve_discord_oauth_config(environ=None) -> Dict[str, str]:
+    """`.env` 의 DISCORD_CLIENT_ID · DISCORD_CLIENT_SECRET · DISCORD_REDIRECT_URI."""
+    env = os.environ if environ is None else environ
+    client_id = str(env.get("DISCORD_CLIENT_ID") or "").strip()
+    client_secret = str(env.get("DISCORD_CLIENT_SECRET") or "").strip()
+    redirect_uri = (
+        str(env.get("DISCORD_REDIRECT_URI") or "").strip()
+        or DISCORD_OAUTH_DEFAULT_REDIRECT_URI
+    )
+    return {
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "redirect_uri": redirect_uri,
+    }
+
+
+def discord_oauth_configured(environ=None) -> bool:
+    """DISCORD_CLIENT_ID 와 DISCORD_CLIENT_SECRET 이 둘 다 있을 때만 True."""
+    config = resolve_discord_oauth_config(environ)
+    return bool(config["client_id"] and config["client_secret"])
+
+
+def build_discord_authorize_url(config: Dict[str, str], state: str) -> str:
+    """Discord OAuth2 동의 화면 주소 (response_type=code · scope=identify guilds)."""
+    query = urllib.parse.urlencode(
+        {
+            "client_id": config["client_id"],
+            "redirect_uri": config["redirect_uri"],
+            "response_type": "code",
+            "scope": DISCORD_OAUTH_SCOPES,
+            "state": state,
+        }
+    )
+    return f"{DISCORD_OAUTH_AUTHORIZE_URL}?{query}"
+
+
+def build_discord_avatar_url(user_id: Any, avatar_hash: Any) -> str:
+    """Discord 사용자 ID·아바타 해시 → CDN 프로필 사진 주소 (없으면 빈 문자열)."""
+    if not user_id or not avatar_hash:
+        return ""
+    hash_text = str(avatar_hash)
+    ext = "gif" if hash_text.startswith("a_") else "png"
+    return DISCORD_AVATAR_URL_TEMPLATE.format(
+        user_id=str(user_id), avatar_hash=hash_text, ext=ext
+    )
+
+
+def normalize_discord_user(payload: Any) -> Dict[str, str]:
+    """`/users/@me` 응답에서 화면에 보여 줄 최소 정보만 추린다 (토큰 없음)."""
+    raw = payload if isinstance(payload, dict) else {}
+    user_id = str(raw.get("id") or "")
+    username = _short_text(raw.get("username") or "", 64)
+    display_name = (
+        _short_text(raw.get("global_name") or "", 64) or username or "디스코드 사용자"
+    )
+    return {
+        "id": user_id,
+        "username": username,
+        "display_name": display_name,
+        "avatar_url": build_discord_avatar_url(user_id, raw.get("avatar")),
+    }
+
+
+async def _discord_oauth_request_json(
+    method: str, url: str, *, data=None, headers=None
+) -> Tuple[int, Any]:
+    """Discord API 에 요청하고 (상태코드, JSON 본문)을 돌려준다."""
+    timeout = aiohttp.ClientTimeout(total=DISCORD_OAUTH_TIMEOUT_SECONDS)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.request(method, url, data=data, headers=headers) as response:
+            status = response.status
+            try:
+                body = await response.json(content_type=None)
+            except Exception:
+                body = {}
+            return status, body
+
+
+async def exchange_discord_oauth_code(
+    config: Dict[str, str], code: str
+) -> Dict[str, Any]:
+    """인증 코드 → access token (서버에서만 쓰고 클라이언트에 내보내지 않는다)."""
+    data = {
+        "client_id": config["client_id"],
+        "client_secret": config["client_secret"],
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": config["redirect_uri"],
+    }
+    status, body = await _discord_oauth_request_json(
+        "POST",
+        DISCORD_OAUTH_TOKEN_URL,
+        data=data,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
+    )
+    if status != 200 or not isinstance(body, dict) or not body.get("access_token"):
+        raise DiscordOAuthError("Discord 인증 코드를 확인하지 못했어요. 다시 로그인해 주세요.")
+    return body
+
+
+async def fetch_discord_oauth_user(access_token: str) -> Dict[str, Any]:
+    """`GET /users/@me` — 로그인한 디스코드 사용자."""
+    status, body = await _discord_oauth_request_json(
+        "GET",
+        DISCORD_OAUTH_ME_URL,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+        },
+    )
+    if status != 200 or not isinstance(body, dict) or not body.get("id"):
+        raise DiscordOAuthError("Discord 프로필을 가져오지 못했어요.")
+    return body
+
+
+async def fetch_discord_oauth_guilds(access_token: str) -> List[Dict[str, Any]]:
+    """`GET /users/@me/guilds` — 로그인한 사용자가 속한 서버 목록."""
+    status, body = await _discord_oauth_request_json(
+        "GET",
+        DISCORD_OAUTH_GUILDS_URL,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+        },
+    )
+    if status != 200 or not isinstance(body, list):
+        raise DiscordOAuthError("Discord 서버 목록을 가져오지 못했어요.")
+    return [guild for guild in body if isinstance(guild, dict)]
 
 
 # ---------------------------------------------------------------------------
@@ -876,8 +1256,21 @@ def format_started_at_text(bot_mod: Any, start_epoch: float) -> str:
     return moment.strftime("%Y-%m-%d %H:%M")
 
 
+def filter_guilds_for_user(
+    guilds: List[Dict[str, Any]], visible_guild_ids: Optional[Set[str]]
+) -> List[Dict[str, Any]]:
+    """Discord 로그인 사용자의 서버 ∩ 봇 서버 (필터가 없으면 그대로)."""
+    if visible_guild_ids is None:
+        return list(guilds)
+    allowed = {str(item) for item in visible_guild_ids}
+    return [guild for guild in guilds if str(guild.get("id")) in allowed]
+
+
 def build_public_status_payload(
-    bot: Any, guild_id: Optional[int] = None
+    bot: Any,
+    guild_id: Optional[int] = None,
+    *,
+    visible_guild_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """대시보드 `GET /api/status` 의 공개 부분 — 로그인 없이 누구나 보는 값.
 
@@ -889,10 +1282,30 @@ def build_public_status_payload(
     bot_profile = collect_bot_profile(bot)
     guilds = collect_guilds(bot)
     selected_guild_id, selected_guild = resolve_selected_guild(bot, guild_id)
+    if visible_guild_ids is not None:
+        # Discord 로그인 사용자에게는 그 사람이 속한 서버 ∩ 봇이 들어간 서버만 보여 준다
+        allowed_ids = {str(item) for item in visible_guild_ids}
+        guilds = filter_guilds_for_user(guilds, allowed_ids)
+        if (
+            selected_guild is not None
+            and str(getattr(selected_guild, "id", "")) not in allowed_ids
+        ):
+            selected_guild = None
+            selected_guild_id = None
+            if guilds:
+                selected_guild_id = coerce_guild_id(guilds[0].get("id"))
+                selected_guild = _find_guild_object(bot, selected_guild_id)
     if selected_guild is not None:
         selected_guild_id = getattr(selected_guild, "id", selected_guild_id)
     player = build_player_state(bot, selected_guild_id, selected_guild)
     players = collect_players(bot)
+    if visible_guild_ids is not None:
+        allowed_player_ids = {str(gid) for gid in visible_guild_ids}
+        players = [
+            item
+            for item in players
+            if str(item.get("guild_id")) in allowed_player_ids
+        ]
 
     uptime_seconds = compute_uptime_seconds(bot)
     cumulative_uptime_seconds = compute_cumulative_uptime_seconds(bot)
@@ -936,7 +1349,11 @@ def build_public_status_payload(
 
 
 def build_status_payload(
-    bot: Any, *, authenticated: bool = True, guild_id: Optional[int] = None
+    bot: Any,
+    *,
+    authenticated: bool = True,
+    guild_id: Optional[int] = None,
+    visible_guild_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """대시보드 `GET /api/status` 응답 (비밀값은 절대 넣지 않는다).
 
@@ -945,7 +1362,9 @@ def build_status_payload(
     하드웨어 판독도 하지 않는다.
     """
     bot_mod = _bot_module()
-    payload = build_public_status_payload(bot, guild_id=guild_id)
+    payload = build_public_status_payload(
+        bot, guild_id=guild_id, visible_guild_ids=visible_guild_ids
+    )
     payload["authenticated"] = bool(authenticated)
     if not authenticated:
         return payload
@@ -978,15 +1397,24 @@ class ActionError(Exception):
 
 
 class WebRequester:
-    """웹 대시보드에서 담은 곡의 신청자 표시용 객체."""
+    """웹 대시보드에서 담은 곡의 신청자 표시용 객체.
+
+    Discord 로그인한 사용자가 담으면 그 사람의 표시 이름(display_name)을 신청자로 남기고,
+    로그인하지 않았으면 기존처럼 `웹 대시보드` 로 표시한다.
+    """
 
     id = 0
     name = WEB_REQUESTER_NAME
     display_name = WEB_REQUESTER_NAME
     bot = False
 
+    def __init__(self, display_name: Optional[str] = None) -> None:
+        name = _short_text(display_name or "", 40).strip() or WEB_REQUESTER_NAME
+        self.name = name
+        self.display_name = name
+
     def __str__(self) -> str:
-        return WEB_REQUESTER_NAME
+        return self.display_name
 
 
 def coerce_guild_id(value: Any) -> Optional[int]:
@@ -1333,6 +1761,7 @@ async def perform_add(
     url: Optional[str] = None,
     query: Optional[str] = None,
     channel_id: Optional[int] = None,
+    requester_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """검색 결과·URL·검색어를 대기열에 담고, 유휴 상태면 재생을 시작한다."""
     guild, vc, state = _find_player(bot, guild_id)
@@ -1380,7 +1809,7 @@ async def perform_add(
     started = time.monotonic()
     try:
         tracks = await asyncio.wait_for(
-            extract(target, WebRequester()), timeout=ADD_TIMEOUT_SECONDS
+            extract(target, WebRequester(requester_name)), timeout=ADD_TIMEOUT_SECONDS
         )
     except asyncio.TimeoutError:
         raise ActionError(
@@ -2072,12 +2501,21 @@ class DashboardServer:
         password: Optional[str] = None,
         secret_path: Optional[str] = None,
         environ=None,
+        notices_path: Optional[str] = None,
+        changelog_path: Optional[str] = None,
     ) -> None:
         self.bot = bot
         self.host = host if host is not None else resolve_dashboard_host(environ)
         self.port = port if port is not None else resolve_dashboard_port(environ)
         self.secret_path = secret_path or resolve_dashboard_secret_path()
         self._environ = environ
+        # 관리자 소식(.notices.json)은 .dashboard_secret 과 같은 폴더에 저장한다
+        self.notices_path = notices_path or resolve_notices_path(
+            os.path.dirname(os.path.abspath(self.secret_path))
+        )
+        self.changelog_path = changelog_path or resolve_changelog_path()
+        # Discord OAuth2 서버 세션 저장소 (쿠키에는 임의 토큰만, access token 은 저장·노출하지 않는다)
+        self._discord_sessions: Dict[str, Dict[str, Any]] = {}
         self._password: Optional[str] = password
         self._password_created = False
         self._password_from_env = False
@@ -2218,6 +2656,13 @@ class DashboardServer:
         app.router.add_get("/api/search", self.handle_search_get)
         app.router.add_post("/api/search", self.handle_search_post)
         app.router.add_post("/api/action", self.handle_action)
+        # Bot UI 12.0: 소식(공개) · 관리자 소식 작성(관리자) · Discord OAuth2 · 로그아웃
+        app.router.add_get("/api/changelog", self.handle_changelog)
+        app.router.add_post("/api/notices", self.handle_notice_create)
+        app.router.add_delete("/api/notices/{notice_id}", self.handle_notice_delete)
+        app.router.add_get("/api/auth/login", self.handle_discord_login)
+        app.router.add_get("/api/auth/callback", self.handle_discord_callback)
+        app.router.add_post("/api/logout", self.handle_api_logout)
         return app
 
     async def start(self) -> bool:
@@ -2324,10 +2769,303 @@ class DashboardServer:
         return response
 
     async def handle_logout(self, request: web.Request) -> web.StreamResponse:
+        self._discard_discord_session(request)
         response = web.Response(
             status=303, headers={"Location": DASHBOARD_LOGIN_PATH}
         )
         response.del_cookie(SESSION_COOKIE_NAME, path="/")
+        response.del_cookie(DISCORD_SESSION_COOKIE_NAME, path="/")
+        response.del_cookie(DISCORD_STATE_COOKIE_NAME, path="/")
+        return response
+
+    # ----- Bot UI 12.0: 소식 · 관리자 공지 · Discord OAuth2 -----
+    def _collect_news_entries(self) -> List[Dict[str, Any]]:
+        """CHANGELOG.json 항목 + 관리자 소식(.notices.json)을 최신순으로 합친다."""
+        return merge_changelog_and_notices(
+            load_changelog_entries(self.changelog_path),
+            load_notices(self.notices_path),
+        )
+
+    async def handle_changelog(self, request: web.Request) -> web.Response:
+        """공개 소식 목록 (누구나 · 로그인 불필요)."""
+        entries = self._collect_news_entries()
+        return json_response(
+            {
+                "ok": True,
+                "entries": entries,
+                "latest_version": entries[0].get("version", "") if entries else "",
+            }
+        )
+
+    async def _read_json_object(self, request: web.Request):
+        """JSON 본문을 dict 로 읽는다. 실패하면 (None, 오류 응답)을 돌려준다."""
+        if (request.content_type or "").lower() != "application/json":
+            return None, _error_response("Content-Type 은 application/json 이어야 해요.", 415)
+        try:
+            data = json.loads(await request.text())
+        except (ValueError, UnicodeDecodeError):
+            return None, _error_response("JSON 본문을 읽지 못했어요.", 400)
+        except Exception:
+            return None, _error_response("요청을 읽지 못했어요.", 400)
+        if not isinstance(data, dict):
+            return None, _error_response("JSON 객체가 필요해요.", 400)
+        return data, None
+
+    async def handle_notice_create(self, request: web.Request) -> web.Response:
+        """관리자 전용 — 소식(공지/업데이트)을 `.notices.json` 에 추가한다."""
+        if not is_authenticated(request):
+            return _error_response("관리자 로그인이 필요해요.", 401)
+        data, error = await self._read_json_object(request)
+        if error is not None:
+            return error
+        title = str(data.get("title") or "").strip()
+        body = str(data.get("body") or "").strip()
+        tag = str(data.get("tag") or "공지").strip()
+        if tag not in NOTICE_TAGS:
+            tag = "공지"
+        if not title:
+            return _error_response("소식 제목을 입력해 주세요.", 400)
+        if len(title) > MAX_NOTICE_TITLE_LENGTH:
+            return _error_response(
+                f"제목은 {MAX_NOTICE_TITLE_LENGTH}자 이내로 적어 주세요.", 400
+            )
+        if not body:
+            return _error_response("소식 내용을 입력해 주세요.", 400)
+        if len(body) > MAX_NOTICE_BODY_LENGTH:
+            return _error_response(
+                f"내용은 {MAX_NOTICE_BODY_LENGTH}자 이내로 적어 주세요.", 400
+            )
+        try:
+            notices = load_notices(self.notices_path)
+            notice = build_notice_record(title, body, tag)
+            notices.insert(0, notice)
+            notices = notices[:MAX_NOTICES]
+            save_notices(self.notices_path, notices)
+        except OSError:
+            logger.exception("관리자 소식을 저장하지 못했어요")
+            return _error_response("소식을 저장하지 못했어요.", 500)
+        entries = self._collect_news_entries()
+        return json_response(
+            {
+                "ok": True,
+                "notice": notice_to_entry(notice),
+                "entries": entries,
+                "message": "📢 소식을 등록했어요.",
+            }
+        )
+
+    async def handle_notice_delete(self, request: web.Request) -> web.Response:
+        """관리자 전용 — 관리자가 쓴 소식(.notices.json)만 삭제한다."""
+        if not is_authenticated(request):
+            return _error_response("관리자 로그인이 필요해요.", 401)
+        notice_id = str(request.match_info.get("notice_id") or "").strip()
+        if not notice_id:
+            return _error_response("삭제할 소식을 찾지 못했어요.", 400)
+        try:
+            notices = load_notices(self.notices_path)
+            remaining = [item for item in notices if str(item.get("id")) != notice_id]
+            if len(remaining) == len(notices):
+                return _error_response("그런 소식이 없어요.", 404)
+            save_notices(self.notices_path, remaining)
+        except OSError:
+            logger.exception("관리자 소식을 삭제하지 못했어요")
+            return _error_response("소식을 삭제하지 못했어요.", 500)
+        entries = self._collect_news_entries()
+        return json_response(
+            {
+                "ok": True,
+                "deleted": notice_id,
+                "entries": entries,
+                "message": "🗑️ 소식을 삭제했어요.",
+            }
+        )
+
+    # ----- Discord OAuth2 세션 -----
+    def _prune_discord_sessions(self) -> None:
+        now = time.time()
+        expired = [
+            token
+            for token, session in self._discord_sessions.items()
+            if float(session.get("expires_at") or 0) <= now
+        ]
+        for token in expired:
+            self._discord_sessions.pop(token, None)
+
+    def create_discord_session(
+        self, user: Dict[str, Any], guild_ids: Optional[List[str]] = None
+    ) -> str:
+        """서버 세션을 만들고 쿠키에 넣을 임의 토큰을 돌려준다 (access token 은 버린다)."""
+        self._prune_discord_sessions()
+        token = secrets_module.token_urlsafe(32)
+        now = time.time()
+        self._discord_sessions[token] = {
+            "user": dict(user),
+            "guild_ids": None if guild_ids is None else [str(gid) for gid in guild_ids],
+            "created_at": now,
+            "expires_at": now + DISCORD_SESSION_TTL_SECONDS,
+        }
+        if len(self._discord_sessions) > 500:
+            oldest = sorted(
+                self._discord_sessions.items(),
+                key=lambda item: float(item[1].get("created_at") or 0),
+            )
+            for old_token, _session in oldest[: len(self._discord_sessions) - 500]:
+                self._discord_sessions.pop(old_token, None)
+        return token
+
+    def get_discord_session(self, request: web.Request) -> Optional[Dict[str, Any]]:
+        token = request.cookies.get(DISCORD_SESSION_COOKIE_NAME)
+        if not token:
+            return None
+        self._prune_discord_sessions()
+        return self._discord_sessions.get(token)
+
+    def _discard_discord_session(self, request: web.Request) -> None:
+        token = request.cookies.get(DISCORD_SESSION_COOKIE_NAME)
+        if token:
+            self._discord_sessions.pop(token, None)
+
+    def discord_user_payload(self, request: web.Request) -> Optional[Dict[str, str]]:
+        """`GET /api/status.user` — 로그인한 Discord 사용자 최소 정보 (토큰 없음)."""
+        session = self.get_discord_session(request)
+        if not session:
+            return None
+        user = session.get("user") or {}
+        return {
+            "id": str(user.get("id") or ""),
+            "username": str(user.get("username") or ""),
+            "display_name": str(user.get("display_name") or ""),
+            "avatar_url": _safe_http_url(user.get("avatar_url")) or "",
+        }
+
+    def visible_guild_ids_for(self, request: web.Request) -> Optional[Set[str]]:
+        """Discord 로그인 사용자의 서버 ID 집합 (로그인 안 했으면 None = 필터 없음)."""
+        session = self.get_discord_session(request)
+        if not session:
+            return None
+        guild_ids = session.get("guild_ids")
+        if guild_ids is None:
+            return None
+        return {str(gid) for gid in guild_ids}
+
+    def _discord_oauth_info(self) -> Dict[str, Any]:
+        return {
+            "configured": discord_oauth_configured(self._environ),
+            "login_url": "/api/auth/login",
+        }
+
+    async def handle_discord_login(self, request: web.Request) -> web.StreamResponse:
+        """Discord OAuth2 동의 화면으로 보낸다 (CSRF state 는 HttpOnly 쿠키)."""
+        if not discord_oauth_configured(self._environ):
+            return json_response(
+                {
+                    "ok": False,
+                    "error": "Discord 로그인이 아직 설정되지 않았어요. .env 에 DISCORD_CLIENT_ID 와 DISCORD_CLIENT_SECRET 을 넣어 주세요.",
+                },
+                status=503,
+            )
+        config = resolve_discord_oauth_config(self._environ)
+        state = secrets_module.token_urlsafe(24)
+        response = web.Response(
+            status=302,
+            headers={"Location": build_discord_authorize_url(config, state)},
+        )
+        response.set_cookie(
+            DISCORD_STATE_COOKIE_NAME,
+            state,
+            max_age=DISCORD_STATE_TTL_SECONDS,
+            path="/",
+            httponly=True,
+            samesite="Lax",
+            secure=is_secure_request(request),
+        )
+        return response
+
+    async def handle_discord_callback(self, request: web.Request) -> web.StreamResponse:
+        """인증 코드 → 토큰 교환 → 프로필·서버 조회 → 서버 세션 쿠키 발급 → `/` 로 이동."""
+        if not discord_oauth_configured(self._environ):
+            return json_response(
+                {
+                    "ok": False,
+                    "error": "Discord 로그인이 아직 설정되지 않았어요. .env 에 DISCORD_CLIENT_ID 와 DISCORD_CLIENT_SECRET 을 넣어 주세요.",
+                },
+                status=503,
+            )
+        if request.query.get("error"):
+            return json_response(
+                {"ok": False, "error": "Discord 로그인이 취소됐어요."}, status=400
+            )
+        code = (request.query.get("code") or "").strip()
+        state = (request.query.get("state") or "").strip()
+        cookie_state = request.cookies.get(DISCORD_STATE_COOKIE_NAME) or ""
+        if (
+            not code
+            or not state
+            or not cookie_state
+            or not hmac.compare_digest(state, cookie_state)
+        ):
+            return json_response(
+                {
+                    "ok": False,
+                    "error": "로그인 요청이 만료됐거나 올바르지 않아요. 다시 시도해 주세요.",
+                },
+                status=400,
+            )
+        config = resolve_discord_oauth_config(self._environ)
+        try:
+            token_body = await exchange_discord_oauth_code(config, code)
+            access_token = str(token_body.get("access_token") or "")
+            if not access_token:
+                raise DiscordOAuthError(
+                    "Discord 인증 코드를 확인하지 못했어요. 다시 로그인해 주세요."
+                )
+            raw_user = await fetch_discord_oauth_user(access_token)
+            user = normalize_discord_user(raw_user)
+            guild_ids: Optional[List[str]] = None
+            try:
+                guilds = await fetch_discord_oauth_guilds(access_token)
+                guild_ids = [
+                    str(guild.get("id"))
+                    for guild in guilds
+                    if guild.get("id") is not None
+                ]
+            except Exception:
+                # 서버 목록 조회가 실패해도 로그인 자체는 유지한다 (이때는 서버 필터 없음)
+                logger.debug(
+                    "Discord 서버 목록 조회 실패 — 서버 필터 없이 로그인 유지",
+                    exc_info=True,
+                )
+                guild_ids = None
+        except DiscordOAuthError as exc:
+            logger.warning("Discord OAuth2 로그인 실패: %s", exc)
+            return json_response({"ok": False, "error": exc.message}, status=exc.status)
+        except Exception:
+            logger.exception("Discord OAuth2 콜백 처리 중 오류")
+            return json_response(
+                {"ok": False, "error": "Discord 로그인을 마무리하지 못했어요."},
+                status=502,
+            )
+        session_token = self.create_discord_session(user, guild_ids)
+        response = web.Response(status=302, headers={"Location": "/"})
+        response.set_cookie(
+            DISCORD_SESSION_COOKIE_NAME,
+            session_token,
+            max_age=DISCORD_SESSION_TTL_SECONDS,
+            path="/",
+            httponly=True,
+            samesite="Lax",
+            secure=is_secure_request(request),
+        )
+        response.del_cookie(DISCORD_STATE_COOKIE_NAME, path="/")
+        return response
+
+    async def handle_api_logout(self, request: web.Request) -> web.Response:
+        """관리자 세션 + Discord 세션을 모두 지운다 (설정 모달의 로그아웃 버튼)."""
+        self._discard_discord_session(request)
+        response = json_response({"ok": True, "message": "로그아웃했어요."})
+        response.del_cookie(SESSION_COOKIE_NAME, path="/")
+        response.del_cookie(DISCORD_SESSION_COOKIE_NAME, path="/")
+        response.del_cookie(DISCORD_STATE_COOKIE_NAME, path="/")
         return response
 
     # ----- 대시보드 페이지 -----
@@ -2345,17 +3083,22 @@ class DashboardServer:
     async def handle_status(self, request: web.Request) -> web.Response:
         authenticated = is_authenticated(request)
         guild_id = coerce_guild_id(request.query.get("guild_id"))
+        visible_guild_ids = self.visible_guild_ids_for(request)
         try:
             payload = await asyncio.to_thread(
                 build_status_payload,
                 self.bot,
                 authenticated=authenticated,
                 guild_id=guild_id,
+                visible_guild_ids=visible_guild_ids,
             )
         except Exception:
             logger.exception("웹 대시보드 상태를 만들지 못했어요")
             return _error_response("상태를 읽지 못했어요.", 500)
         payload["ok"] = True
+        # Bot UI 12.0: 로그인한 Discord 사용자 최소 정보(토큰 없음)와 로그인 설정 여부
+        payload["user"] = self.discord_user_payload(request)
+        payload["discord_oauth"] = self._discord_oauth_info()
         # 마지막 웹 업데이트 상태·결과는 관리자(/api/status 인증됨)에게만 내려준다
         if authenticated:
             payload["last_update"] = self.get_last_update()
@@ -2434,12 +3177,14 @@ class DashboardServer:
                     channel_id = coerce_channel_id(
                         data.get("channel_id", data.get("voice_channel_id"))
                     )
+                    discord_user = self.discord_user_payload(request) or {}
                     result = await perform_add(
                         self.bot,
                         guild_id,
                         url=data.get("url"),
                         query=data.get("query"),
                         channel_id=channel_id,
+                        requester_name=discord_user.get("display_name"),
                     )
                 elif action in ("loop", "repeat"):
                     result = await perform_loop(self.bot, guild_id, data.get("mode"))
@@ -2470,14 +3215,18 @@ class DashboardServer:
                 skip_snapshot = action == "volume" and bool(data.get("quiet"))
                 if not skip_snapshot:
                     try:
+                        status_authenticated = is_authenticated(request)
                         status_payload = await asyncio.to_thread(
                             build_status_payload,
                             self.bot,
-                            authenticated=is_authenticated(request),
+                            authenticated=status_authenticated,
                             guild_id=guild_id,
+                            visible_guild_ids=self.visible_guild_ids_for(request),
                         )
                         status_payload["ok"] = True
-                        if is_authenticated(request):
+                        status_payload["user"] = self.discord_user_payload(request)
+                        status_payload["discord_oauth"] = self._discord_oauth_info()
+                        if status_authenticated:
                             status_payload["last_update"] = self.get_last_update()
                         result["status"] = status_payload
                     except Exception:
@@ -2637,10 +3386,28 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#0b0b0c">
 <meta name="robots" content="noindex, nofollow">
 <title>__BOT_NAME__ 대시보드</title>
+<script>
+(function () {
+  "use strict";
+  try {
+    var saved = window.localStorage.getItem("botui_theme") || "dark";
+    var pref = (saved === "light" || saved === "system") ? saved : "dark";
+    var resolved = pref;
+    if (pref === "system") {
+      resolved = (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", resolved);
+    document.documentElement.setAttribute("data-theme-pref", pref);
+  } catch (err) {
+    document.documentElement.setAttribute("data-theme", "dark");
+    document.documentElement.setAttribute("data-theme-pref", "dark");
+  }
+})();
+</script>
 <style>
 :root {
   color-scheme: dark;
@@ -2650,6 +3417,65 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --white: #ffffff; --ink: #09090b;
   --ok: #34d399; --warn: #fbbf24; --danger: #f87171; --danger-bg: rgba(248,113,113,0.12);
   --radius: 14px; --side-w: 220px; --player-h: 72px;
+  /* 표면·배경 (Bot UI 12.0 테마 변수 — 라이트 모드에서 아래 [data-theme="light"] 가 덮어쓴다) */
+  --notice-red: #ff3b30;
+  --surface-card: rgba(24,24,27,0.72);
+  --surface-sidebar: rgba(13,13,14,0.82);
+  --surface-topbar: rgba(11,11,12,0.84);
+  --surface-topbar-solid: rgba(11,11,12,0.96);
+  --surface-player: rgba(15,15,16,0.92);
+  --surface-header: rgba(11,11,12,0.82);
+  --surface-tabbar: rgba(11,11,12,0.97);
+  --surface-mini: rgba(24,24,28,0.86);
+  --surface-sheet: #161618;
+  --surface-hover: rgba(255,255,255,0.05);
+  --surface-hover-2: rgba(255,255,255,0.07);
+  --surface-tint: rgba(255,255,255,0.09);
+  --track-bg: rgba(255,255,255,0.1);
+  --track-bg-strong: rgba(255,255,255,0.18);
+  --avatar-bg: linear-gradient(135deg, #2b2b31, #18181b);
+  --thumb-bg: linear-gradient(135deg, #232328, #161618);
+  --art-bg: linear-gradient(135deg, #26262b, #141416);
+  --scrim: linear-gradient(180deg, rgba(11,11,12,0.52) 0%, rgba(11,11,12,0.82) 55%, rgba(11,11,12,0.96) 100%);
+  --sheet-handle: rgba(255,255,255,0.3);
+  --backdrop: rgba(0,0,0,0.6);
+  --shadow: 0 10px 28px rgba(0,0,0,0.45);
+  --shadow-sm: 0 4px 12px rgba(0,0,0,0.45);
+  --shadow-mini: 0 8px 22px rgba(0,0,0,0.42);
+  --shadow-sheet: 0 -18px 50px rgba(0,0,0,0.55);
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f4f6; --side: #ffffff; --card: #ffffff; --card-2: #f4f5f7; --card-3: #eceef1;
+  --text: #111214; --muted: #5b6170; --muted-2: #878d99;
+  --border: rgba(17,18,20,0.08); --border-strong: rgba(17,18,20,0.18);
+  --white: #141518; --ink: #ffffff;
+  --ok: #15803d; --warn: #b45309; --danger: #dc2626; --danger-bg: rgba(220,38,38,0.08);
+  --notice-red: #ef4444;
+  --surface-card: #ffffff;
+  --surface-sidebar: rgba(255,255,255,0.96);
+  --surface-topbar: rgba(247,248,250,0.9);
+  --surface-topbar-solid: rgba(247,248,250,0.98);
+  --surface-player: rgba(255,255,255,0.96);
+  --surface-header: rgba(247,248,250,0.92);
+  --surface-tabbar: rgba(255,255,255,0.98);
+  --surface-mini: rgba(255,255,255,0.96);
+  --surface-sheet: #ffffff;
+  --surface-hover: rgba(17,18,20,0.05);
+  --surface-hover-2: rgba(17,18,20,0.07);
+  --surface-tint: rgba(17,18,20,0.06);
+  --track-bg: rgba(17,18,20,0.1);
+  --track-bg-strong: rgba(17,18,20,0.16);
+  --avatar-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
+  --thumb-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
+  --art-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
+  --scrim: linear-gradient(180deg, rgba(243,244,246,0.78) 0%, rgba(243,244,246,0.92) 55%, rgba(243,244,246,1) 100%);
+  --sheet-handle: rgba(17,18,20,0.25);
+  --backdrop: rgba(17,18,20,0.32);
+  --shadow: 0 10px 28px rgba(17,18,20,0.14);
+  --shadow-sm: 0 4px 12px rgba(17,18,20,0.16);
+  --shadow-mini: 0 8px 22px rgba(17,18,20,0.12);
+  --shadow-sheet: 0 -18px 50px rgba(17,18,20,0.18);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -2673,18 +3499,18 @@ h2, h3, p { margin: 0; }
 .ambient-layer.active { opacity: 0.28; }
 .ambient-scrim {
   position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(180deg, rgba(11,11,12,0.52) 0%, rgba(11,11,12,0.82) 55%, rgba(11,11,12,0.96) 100%);
+  background: var(--scrim);
 }
 .app { position: relative; z-index: 1; min-height: 100vh; display: flex; }
 .sidebar {
   position: fixed; inset: 0 auto 0 0; z-index: 20; width: var(--side-w); flex: 0 0 var(--side-w);
   display: flex; flex-direction: column; gap: 10px; padding: 14px 12px;
-  background: rgba(13,13,14,0.82); backdrop-filter: blur(12px); border-right: 1px solid var(--border);
+  background: var(--surface-sidebar); backdrop-filter: blur(12px); border-right: 1px solid var(--border);
 }
 .brand { display: flex; align-items: center; gap: 9px; padding: 2px 2px 4px; min-width: 0; }
 .avatar {
   width: 34px; height: 34px; flex: 0 0 34px; border-radius: 50%; overflow: hidden;
-  background: linear-gradient(135deg, #2b2b31, #18181b); border: 1px solid var(--border-strong);
+  background: var(--avatar-bg); border: 1px solid var(--border-strong);
   display: flex; align-items: center; justify-content: center; font-size: 16px;
 }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
@@ -2695,7 +3521,7 @@ h2, h3, p { margin: 0; }
 .brand-role { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ver-badge {
   flex: 0 0 auto; flex-shrink: 0; font-size: 0.68rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;
-  background: rgba(255,255,255,0.09); border: 1px solid var(--border); color: var(--text); white-space: nowrap;
+  background: var(--surface-tint); border: 1px solid var(--border); color: var(--text); white-space: nowrap;
   line-height: 1.25;
 }
 .side-label { font-size: 0.66rem; font-weight: 700; color: var(--muted-2); padding: 0 6px; letter-spacing: 0.04em; }
@@ -2713,7 +3539,7 @@ h2, h3, p { margin: 0; }
   font-size: 0.86rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap;
 }
 .nav-btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
-.nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
+.nav-btn:hover { background: var(--surface-hover); color: var(--text); }
 .nav-btn.active { background: var(--white); color: var(--ink); }
 .side-foot { margin-top: auto; padding: 6px 4px 0; border-top: 1px solid var(--border); }
 .sync { font-size: 0.68rem; color: var(--muted-2); word-break: break-word; }
@@ -2722,7 +3548,7 @@ h2, h3, p { margin: 0; }
 .main-col { flex: 1 1 auto; min-width: 0; margin-left: var(--side-w); padding-bottom: calc(var(--player-h) + 14px); display: flex; flex-direction: column; }
 .topbar {
   position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 10px;
-  padding: 10px 18px; background: rgba(11,11,12,0.84); backdrop-filter: blur(10px);
+  padding: 10px 18px; background: var(--surface-topbar); backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
 }
 .search-form { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
@@ -2743,29 +3569,29 @@ h2, h3, p { margin: 0; }
   height: 36px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border);
   background: transparent; color: var(--text); font-weight: 700; font-size: 0.8rem; cursor: pointer; white-space: nowrap;
 }
-.btn-ghost:hover { background: rgba(255,255,255,0.06); }
+.btn-ghost:hover { background: var(--surface-hover); }
 .btn-ghost:disabled { opacity: 0.4; cursor: default; }
 .voice-controls { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; }
 .voice-controls .select { width: auto; min-width: 150px; max-width: 210px; height: 36px; padding: 6px 10px; font-size: 0.8rem; }
 
 .content { width: 100%; max-width: 1180px; margin: 0 auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
 .panel { display: flex; flex-direction: column; gap: 12px; }
-.card { background: rgba(24,24,27,0.72); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
+.card { background: var(--surface-card); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
 .card-head h2 { font-size: 0.9rem; font-weight: 800; display: flex; align-items: center; gap: 8px; }
 .card-head-right { display: flex; align-items: center; gap: 6px; }
 .card-head .count { font-size: 0.72rem; color: var(--muted); font-weight: 600; }
 .btn-text { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.78rem; cursor: pointer; padding: 5px 8px; border-radius: 8px; }
-.btn-text:hover { color: var(--text); background: rgba(255,255,255,0.06); }
+.btn-text:hover { color: var(--text); background: var(--surface-hover); }
 .btn-text:disabled { opacity: 0.35; cursor: default; }
 .empty { color: var(--muted); font-size: 0.82rem; padding: 4px 2px; }
 
 .track-list { display: flex; flex-direction: column; gap: 2px; max-height: 360px; overflow-y: auto; }
 .track-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 9px; }
-.track-row:hover { background: rgba(255,255,255,0.04); }
+.track-row:hover { background: var(--surface-hover); }
 .thumb {
   width: 40px; height: 40px; flex: 0 0 40px; border-radius: 7px; overflow: hidden;
-  background: linear-gradient(135deg, #232328, #161618); border: 1px solid var(--border);
+  background: var(--thumb-bg); border: 1px solid var(--border);
   display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 14px;
 }
 .thumb img { width: 100%; height: 100%; object-fit: cover; }
@@ -2779,26 +3605,26 @@ h2, h3, p { margin: 0; }
 }
 .btn-add:disabled { opacity: 0.45; cursor: default; }
 .btn-x { appearance: none; border: 0; background: transparent; color: var(--muted-2); width: 30px; height: 30px; border-radius: 8px; cursor: pointer; font-size: 0.8rem; flex: 0 0 30px; }
-.btn-x:hover { color: var(--danger); background: rgba(248,113,113,0.1); }
+.btn-x:hover { color: var(--danger); background: var(--danger-bg); }
 .btn-x:disabled { opacity: 0.3; cursor: default; }
 
 .now-card { display: flex; align-items: center; gap: 16px; }
 .now-art {
   position: relative; width: 120px; height: 120px; flex: 0 0 120px; border-radius: 12px; overflow: hidden;
-  background: linear-gradient(135deg, #26262b, #141416); border: 1px solid var(--border);
+  background: var(--art-bg); border: 1px solid var(--border);
   display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 32px;
 }
 .now-art img { width: 100%; height: 100%; object-fit: cover; }
 .speaker-badge {
   position: absolute; right: 7px; bottom: 7px; width: 28px; height: 28px; border-radius: 50%;
   background: var(--white); color: var(--ink); display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.45);
+  box-shadow: var(--shadow-sm);
 }
 .speaker-badge svg { width: 13px; height: 13px; }
 .now-info { min-width: 0; flex: 1 1 auto; }
 .now-pill {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px;
-  background: rgba(255,255,255,0.08); border: 1px solid var(--border);
+  background: var(--surface-tint); border: 1px solid var(--border);
   font-size: 0.62rem; font-weight: 800; letter-spacing: 0.13em; color: var(--muted);
 }
 .now-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--white); }
@@ -2810,11 +3636,11 @@ h2, h3, p { margin: 0; }
 .now-requester { color: var(--muted-2); font-size: 0.76rem; margin-top: 4px; }
 
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
-.stat-card { background: rgba(24,24,27,0.72); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
+.stat-card { background: var(--surface-card); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
 .stat-card h3 { font-size: 0.76rem; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
 .big { font-size: 1.3rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
 .sub { margin-top: 2px; font-size: 0.74rem; color: var(--muted); word-break: break-word; }
-.bar { height: 6px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; margin: 8px 0 2px; }
+.bar { height: 6px; border-radius: 999px; background: var(--track-bg); overflow: hidden; margin: 8px 0 2px; }
 .bar > span { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--white); transition: width 0.4s ease; }
 .stat-card.low { border-color: var(--danger); background: var(--danger-bg); }
 .stat-card.low .big { color: var(--danger); }
@@ -2835,7 +3661,7 @@ h2, h3, p { margin: 0; }
 .status-player .sp-now { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .gate-card { max-width: 430px; margin: 28px auto; text-align: center; padding: 30px 24px; }
-.gate-icon { width: 54px; height: 54px; margin: 0 auto 12px; border-radius: 50%; background: rgba(255,255,255,0.07); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; font-size: 24px; }
+.gate-icon { width: 54px; height: 54px; margin: 0 auto 12px; border-radius: 50%; background: var(--surface-hover-2); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; font-size: 24px; }
 .gate-title { font-size: 1.08rem; font-weight: 800; margin-bottom: 4px; }
 .gate-lead { color: var(--muted); font-size: 0.95rem; font-weight: 600; margin-bottom: 16px; }
 .gate-form { display: flex; gap: 8px; }
@@ -2852,7 +3678,7 @@ h2, h3, p { margin: 0; }
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; height: var(--player-h); min-height: 72px;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 1.5fr) minmax(0, 1fr);
   align-items: center; gap: 14px; padding: 6px 16px 8px;
-  background: rgba(15,15,16,0.92); backdrop-filter: blur(14px); border-top: 1px solid var(--border);
+  background: var(--surface-player); backdrop-filter: blur(14px); border-top: 1px solid var(--border);
 }
 .pb-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pb-thumb { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 7px; overflow: hidden; }
@@ -2868,7 +3694,7 @@ h2, h3, p { margin: 0; }
   appearance: none; border: 0; background: transparent; color: var(--muted); width: 30px; height: 30px;
   border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; position: relative;
 }
-.pb-icon:hover { color: var(--text); background: rgba(255,255,255,0.07); }
+.pb-icon:hover { color: var(--text); background: var(--surface-hover-2); }
 .pb-icon:disabled { opacity: 0.35; cursor: default; }
 .pb-icon.active { color: var(--text); }
 .pb-icon svg { width: 17px; height: 17px; }
@@ -2880,7 +3706,7 @@ h2, h3, p { margin: 0; }
 .pb-time { font-size: 0.66rem; line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 28px; }
 .pb-time.total { text-align: right; }
 .progress { position: relative; flex: 1 1 auto; height: 14px; display: flex; align-items: center; }
-.progress-track { position: relative; width: 100%; height: 3px; border-radius: 999px; background: rgba(255,255,255,0.18); pointer-events: none; }
+.progress-track { position: relative; width: 100%; height: 3px; border-radius: 999px; background: var(--track-bg-strong); pointer-events: none; }
 .progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; border-radius: 999px; background: var(--white); }
 .progress-knob { position: absolute; top: 50%; left: 0%; width: 9px; height: 9px; border-radius: 50%; background: var(--white); transform: translate(-50%, -50%); box-shadow: 0 0 0 2px rgba(0,0,0,0.35); pointer-events: none; z-index: 1; transition: transform 0.12s ease; }
 .progress-range { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 2; -webkit-appearance: none; appearance: none; background: transparent; }
@@ -2892,13 +3718,13 @@ h2, h3, p { margin: 0; }
 .now-pill.loading::before { background: #fbbf24; animation: pillPulse 1.1s ease-in-out infinite; }
 @keyframes pillPulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 .pb-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
-.pb-right input[type="range"] { width: 88px; accent-color: #ffffff; cursor: pointer; }
+.pb-right input[type="range"] { width: 88px; accent-color: var(--white); cursor: pointer; }
 .pb-vol { font-size: 0.72rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 32px; text-align: right; }
 
 .toast {
   position: fixed; left: 50%; bottom: calc(var(--player-h) + 12px); transform: translateX(-50%); z-index: 40;
   max-width: min(92vw, 480px); padding: 11px 16px; border-radius: 12px; font-size: 0.88rem; font-weight: 700;
-  background: var(--white); color: var(--ink); box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+  background: var(--white); color: var(--ink); box-shadow: var(--shadow);
 }
 .toast.error { background: var(--danger); color: #240606; }
 .toast.ok { background: var(--white); color: var(--ink); }
@@ -2944,7 +3770,7 @@ __ADMIN_STYLE__
   /* 헤더: 콤팩트 */
   .mobile-header {
     display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px;
-    background: rgba(11,11,12,0.82); backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 22;
+    background: var(--surface-header); backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 22;
   }
   .mobile-header .avatar { width: 32px; height: 32px; flex-basis: 32px; font-size: 15px; }
   .mh-title { font-size: 0.95rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
@@ -2953,7 +3779,7 @@ __ADMIN_STYLE__
   /* 검색·음성 바: 얇게 */
   .topbar {
     position: sticky; top: 46px; z-index: 21; flex-direction: column; align-items: stretch; gap: 6px;
-    padding: 6px 12px 8px; background: rgba(11,11,12,0.96); border-bottom: 0;
+    padding: 6px 12px 8px; background: var(--surface-topbar-solid); border-bottom: 0;
   }
   .search-form { flex: 0 0 auto; width: 100%; gap: 6px; }
   .search-input { height: 38px; border-radius: 999px; padding: 0 14px; font-size: 0.84rem; background: var(--card); border-color: transparent; }
@@ -2965,7 +3791,7 @@ __ADMIN_STYLE__
   /* 콘텐츠: 중첩 박스 없이 플랫한 섹션 (미묘한 배경 차 + 여백) */
   .content { padding: 8px 10px 14px; gap: 10px; }
   .panel { gap: 10px; }
-  .card { padding: 10px; border-radius: 12px; border-color: transparent; background: rgba(24,24,27,0.72); backdrop-filter: blur(12px); }
+  .card { padding: 10px; border-radius: 12px; border-color: transparent; background: var(--surface-card); backdrop-filter: blur(12px); }
   .card-head { margin-bottom: 6px; gap: 8px; }
   .card-head h2 { font-size: 0.82rem; }
   .card-head .count { font-size: 0.72rem; }
@@ -3024,7 +3850,7 @@ __ADMIN_STYLE__
   .mobile-tabbar {
     display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
     height: calc(54px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);
-    background: rgba(11,11,12,0.97); border-top: 1px solid var(--border); backdrop-filter: blur(14px);
+    background: var(--surface-tabbar); border-top: 1px solid var(--border); backdrop-filter: blur(14px);
     pointer-events: auto; touch-action: manipulation;
   }
   .mtab {
@@ -3037,7 +3863,7 @@ __ADMIN_STYLE__
   .mtab.active { color: var(--text); }
   .mtab.active::before {
     content: ""; position: absolute; top: 3px; width: 42px; height: 30px; border-radius: 11px;
-    background: rgba(255,255,255,0.1);
+    background: var(--track-bg);
   }
   .mtab svg, .mtab span { position: relative; z-index: 1; }
   .mtab.active svg { color: var(--white); }
@@ -3046,8 +3872,8 @@ __ADMIN_STYLE__
   .mini-player {
     display: block; position: fixed; left: 8px; right: 8px; z-index: 49;
     bottom: calc(60px + env(safe-area-inset-bottom, 0px));
-    background: rgba(24,24,28,0.86); backdrop-filter: blur(14px); border: 1px solid var(--border); border-radius: 12px;
-    box-shadow: 0 8px 22px rgba(0,0,0,0.42); overflow: hidden; cursor: pointer;
+    background: var(--surface-mini); backdrop-filter: blur(14px); border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: var(--shadow-mini); overflow: hidden; cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     transform-origin: center bottom;
     transform: translateY(0) scale(1); opacity: 1; pointer-events: auto;
@@ -3058,7 +3884,7 @@ __ADMIN_STYLE__
     transform: translateY(calc(100% + 20px)) scale(0.90);
     opacity: 0; pointer-events: none;
   }
-  .mini-progress { position: absolute; left: 0; top: 0; right: 0; height: 2px; background: rgba(255,255,255,0.12); }
+  .mini-progress { position: absolute; left: 0; top: 0; right: 0; height: 2px; background: var(--track-bg); }
   .mini-progress-fill { height: 100%; width: 0%; background: var(--white); }
   .mini-inner { display: flex; align-items: center; gap: 8px; padding: 7px 8px 6px; min-width: 0; }
   .mini-player .pb-thumb { width: 36px; height: 36px; flex: 0 0 36px; border-radius: 7px; font-size: 14px; }
@@ -3074,23 +3900,23 @@ __ADMIN_STYLE__
   .mini-play svg { width: 16px; height: 16px; }
 
   /* 시트/백드롭: 닫혀 있을 때는 어떤 클릭도 가로채지 않는다 */
-  .sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.6); opacity: 0; pointer-events: none; transition: opacity 0.25s ease; }
+  .sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 60; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.25s ease; }
   .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
   .now-sheet {
     display: flex; flex-direction: column; gap: 8px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 61;
     max-height: 88vh; overflow-y: auto; padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
-    background: #161618; border-top: 1px solid var(--border-strong); border-radius: 20px 20px 0 0;
+    background: var(--surface-sheet); border-top: 1px solid var(--border-strong); border-radius: 20px 20px 0 0;
     transform: translateY(105%); transition: transform 0.28s ease, visibility 0s linear 0.28s;
-    box-shadow: 0 -18px 50px rgba(0,0,0,0.55);
+    box-shadow: var(--shadow-sheet);
     pointer-events: none; visibility: hidden;
   }
   .now-sheet.open { transform: translateY(0); pointer-events: auto; visibility: visible; transition: transform 0.28s ease, visibility 0s; }
   .sheet-handle { appearance: none; border: 0; background: transparent; padding: 4px 0 2px; cursor: pointer; display: flex; justify-content: center; }
-  .sheet-handle span { display: block; width: 42px; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.3); }
+  .sheet-handle span { display: block; width: 42px; height: 4px; border-radius: 999px; background: var(--sheet-handle); }
   .sheet-art {
     position: relative; width: min(100%, 240px); aspect-ratio: 1 / 1; max-height: 240px; align-self: center;
     border-radius: 16px; overflow: hidden;
-    background: linear-gradient(135deg, #26262b, #141416); border: 1px solid var(--border);
+    background: var(--art-bg); border: 1px solid var(--border);
     display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 40px;
   }
   .sheet-art img { width: 100%; height: 100%; object-fit: cover; }
@@ -3105,9 +3931,84 @@ __ADMIN_STYLE__
   .sheet-controls .play-btn { width: 50px; height: 50px; flex-basis: 50px; }
   .sheet-controls .play-btn svg { width: 22px; height: 22px; }
   .sheet-volume { display: flex; align-items: center; gap: 10px; width: 100%; }
-  .sheet-volume input[type="range"] { flex: 1 1 auto; accent-color: #ffffff; height: 32px; }
+  .sheet-volume input[type="range"] { flex: 1 1 auto; accent-color: var(--white); height: 32px; }
   .sheet-leave { width: 100%; height: 42px; border-radius: 10px; margin-top: 0; }
 }
+
+/* ── Bot UI 12.0: 소식 탭 (삼성 멤버스 공지사항 스타일) ── */
+.news-wrap { width: 100%; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.news-head { padding: 6px 4px 0; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.news-head h2 { font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em; }
+.news-head .news-count { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+.news-list { display: flex; flex-direction: column; background: var(--surface-card); border: 1px solid var(--border); border-radius: 18px; overflow: hidden; backdrop-filter: blur(12px); }
+.news-row { appearance: none; border: 0; background: transparent; color: var(--text); text-align: left; width: 100%; padding: 17px 20px 15px; cursor: pointer; display: flex; flex-direction: column; gap: 5px; border-bottom: 1px solid var(--border); transition: background 0.15s ease; }
+.news-row:last-child { border-bottom: 0; }
+.news-row:hover { background: var(--surface-hover); }
+.news-row-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.news-row-title { font-size: 0.95rem; font-weight: 500; line-height: 1.4; word-break: break-word; color: var(--muted); transition: color 0.25s ease; }
+.news-row.unread .news-row-title { color: var(--text); font-weight: 800; }
+.news-row-date { font-size: 0.76rem; color: var(--muted-2); font-variant-numeric: tabular-nums; padding-left: 15px; }
+.news-row.unread .news-row-date { color: var(--muted); }
+.news-tag { font-size: 0.64rem; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: var(--surface-tint); color: var(--muted); white-space: nowrap; flex: 0 0 auto; }
+.news-row.unread .news-tag { color: var(--text); }
+.red-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--notice-red); flex: 0 0 7px; margin-left: 5px; vertical-align: middle; }
+.news-row .row-dot { margin-left: 0; }
+.news-empty { padding: 28px 20px; text-align: center; color: var(--muted); font-size: 0.86rem; }
+.news-detail { display: flex; flex-direction: column; gap: 12px; background: var(--surface-card); border: 1px solid var(--border); border-radius: 18px; padding: 18px 20px 22px; backdrop-filter: blur(12px); }
+.news-back { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; cursor: pointer; padding: 4px 0; align-self: flex-start; }
+.news-back:hover { color: var(--text); }
+.news-detail-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.news-detail-badge { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--surface-tint); border: 1px solid var(--border); font-size: 0.72rem; font-weight: 800; color: var(--text); }
+.news-detail-title { font-size: 1.12rem; font-weight: 800; line-height: 1.38; letter-spacing: -0.01em; word-break: break-word; }
+.news-detail-date { font-size: 0.8rem; color: var(--muted); }
+.news-detail-body { font-size: 0.9rem; line-height: 1.65; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.news-detail-list { margin: 2px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; line-height: 1.55; }
+.news-detail-list li { word-break: break-word; }
+
+/* ── Bot UI 12.0: 사이드바 계정 · ⚙️ 설정 버튼 ── */
+.side-account { display: flex; align-items: center; gap: 8px; padding: 4px 2px 8px; min-width: 0; }
+.side-account .avatar { width: 28px; height: 28px; flex-basis: 28px; font-size: 13px; }
+.side-account-meta { min-width: 0; flex: 1 1 auto; }
+.side-account-name { font-size: 0.8rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-account-sub { font-size: 0.66rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.side-settings-btn { appearance: none; display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); font-size: 0.84rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap; }
+.side-settings-btn:hover { background: var(--surface-hover); }
+.mh-settings { appearance: none; border: 0; background: var(--card); color: var(--text); width: 32px; height: 32px; border-radius: 50%; font-size: 15px; cursor: pointer; flex: 0 0 32px; align-items: center; justify-content: center; padding: 0; }
+
+/* ── Bot UI 12.0: ⚙️ 설정 모달 (테마 · 계정 · 로그아웃) ── */
+.settings-backdrop { position: fixed; inset: 0; z-index: 70; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
+.settings-backdrop.open { opacity: 1; pointer-events: auto; }
+.settings-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(0.98); width: min(92vw, 420px); max-height: 86vh; overflow-y: auto; background: var(--card); color: var(--text); border: 1px solid var(--border-strong); border-radius: 20px; padding: 18px 18px 16px; box-shadow: var(--shadow-sheet); opacity: 0; pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease; }
+.settings-modal.open { opacity: 1; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
+.settings-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.settings-head h2 { font-size: 1.05rem; font-weight: 800; }
+.settings-close { appearance: none; border: 0; background: var(--surface-hover); color: var(--muted); width: 32px; height: 32px; border-radius: 50%; cursor: pointer; font-size: 0.9rem; }
+.settings-close:hover { color: var(--text); background: var(--surface-hover-2); }
+.settings-section { padding: 12px 0 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.settings-section h3 { font-size: 0.76rem; font-weight: 800; color: var(--muted); letter-spacing: 0.02em; }
+.theme-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 4px; }
+.theme-opt { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; padding: 9px 6px; border-radius: 9px; cursor: pointer; white-space: nowrap; }
+.theme-opt:hover { color: var(--text); }
+.theme-opt.active { background: var(--white); color: var(--ink); }
+.settings-account { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.settings-account-avatar { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 50%; overflow: hidden; background: var(--avatar-bg); border: 1px solid var(--border-strong); display: flex; align-items: center; justify-content: center; font-size: 16px; }
+.settings-account-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.settings-account-meta { min-width: 0; flex: 1 1 auto; }
+.settings-account-name { font-size: 0.9rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-account-sub { font-size: 0.74rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.settings-login { text-decoration: none; width: 100%; height: 40px; border-radius: 10px; }
+.settings-logout { width: 100%; height: 40px; border-radius: 10px; }
+.settings-note { font-size: 0.74rem; color: var(--muted-2); line-height: 1.5; }
+.settings-foot { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 0.72rem; color: var(--muted-2); text-align: center; }
+
+/* 라이트 테마 세부 보정 (모바일 규칙 뒤에 둬서 기존 선택자가 먼저 잡히게 한다) */
+[data-theme="light"] .ambient-layer.active { opacity: 0.14; }
+[data-theme="light"] .toast.error { color: #ffffff; }
+[data-theme="light"] .online-badge, [data-theme="light"] .admin-badge { border-color: rgba(21,128,61,0.35); background: rgba(21,128,61,0.08); }
+[data-theme="light"] .online-badge.offline { border-color: rgba(220,38,38,0.35); background: rgba(220,38,38,0.08); }
+[data-theme="light"] .now-pill.loading { color: #92400e; border-color: rgba(180,83,9,0.35); }
+[data-theme="light"] .settings-modal { box-shadow: 0 18px 50px rgba(17,18,20,0.22); }
+
 </style>
 </head>
 <body>
@@ -3140,6 +4041,10 @@ __ADMIN_STYLE__
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
         <span>뮤직 대시보드</span>
       </button>
+      <button type="button" class="nav-btn" data-tab="news">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+        <span class="nav-label">소식<span class="red-dot nav-dot" id="news-dot" aria-label="새 소식" hidden></span></span>
+      </button>
       <button type="button" class="nav-btn" data-tab="status">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="12" width="3.4" height="8" rx="1"/><rect x="10.3" y="7" width="3.4" height="13" rx="1"/><rect x="16.6" y="3.5" width="3.4" height="16.5" rx="1"/></svg>
         <span>상태</span>
@@ -3150,6 +4055,14 @@ __ADMIN_STYLE__
       </button>
     </nav>
     <div class="side-foot">
+      <div class="side-account" id="side-account" hidden>
+        <div class="avatar" id="side-account-avatar"><span aria-hidden="true">👤</span></div>
+        <div class="side-account-meta">
+          <div class="side-account-name" id="side-account-name"></div>
+          <div class="side-account-sub" id="side-account-sub"></div>
+        </div>
+      </div>
+      <button type="button" class="side-settings-btn" id="settings-btn">⚙️ 설정</button>
       <span class="sync" id="sync-status" aria-live="polite">1.5초 자동 갱신 · 불러오는 중…</span>
     </div>
   </aside>
@@ -3162,6 +4075,7 @@ __ADMIN_STYLE__
       </div>
       <div class="mh-title" id="mh-title">__BOT_NAME__</div>
       <select id="guild-select-m" class="select mh-guild" aria-label="접속 서버"></select>
+      <button type="button" class="mh-settings" id="settings-btn-m" aria-label="설정" title="설정">⚙️</button>
     </header>
     <header class="topbar">
       <form class="search-form" id="search-form" role="search">
@@ -3215,6 +4129,29 @@ __ADMIN_STYLE__
           </div>
           <div id="queue-list" class="track-list"></div>
         </article>
+      </section>
+
+      <section class="panel" data-panel="news" aria-label="소식" hidden>
+        <div class="news-wrap">
+          <div class="news-head">
+            <h2>소식</h2>
+            <span class="news-count" id="news-count"></span>
+          </div>
+          <div class="news-list" id="news-list" role="list">
+            <p class="news-empty" id="news-loading">소식을 불러오는 중…</p>
+          </div>
+          <article class="news-detail" id="news-detail" hidden>
+            <button type="button" class="news-back" id="news-back">← 소식 목록</button>
+            <div class="news-detail-badges">
+              <span class="news-detail-badge" id="news-detail-badge">업데이트</span>
+              <span class="news-detail-badge" id="news-detail-version" hidden></span>
+            </div>
+            <h2 class="news-detail-title" id="news-detail-title"></h2>
+            <p class="news-detail-date" id="news-detail-date"></p>
+            <p class="news-detail-body" id="news-detail-body" hidden></p>
+            <ul class="news-detail-list" id="news-detail-list"></ul>
+          </article>
+        </div>
       </section>
 
       <section class="panel" data-panel="status" aria-label="상태" hidden>
@@ -3284,6 +4221,10 @@ __ADMIN_STYLE__
   <button type="button" class="mtab active" data-tab="music">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
     <span>뮤직</span>
+  </button>
+  <button type="button" class="mtab" data-tab="news">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+    <span class="mtab-label">소식<span class="red-dot mtab-dot" id="news-dot-m" aria-label="새 소식" hidden></span></span>
   </button>
   <button type="button" class="mtab" data-tab="status">
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="12" width="3.4" height="8" rx="1"/><rect x="10.3" y="7" width="3.4" height="13" rx="1"/><rect x="16.6" y="3.5" width="3.4" height="16.5" rx="1"/></svg>
@@ -3367,6 +4308,36 @@ __ADMIN_STYLE__
   <button type="button" class="btn-ghost sheet-leave" id="sheet-leave-btn">나가기</button>
 </section>
 
+<div class="settings-backdrop" id="settings-backdrop"></div>
+<section class="settings-modal" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-hidden="true">
+  <div class="settings-head">
+    <h2 id="settings-title">⚙️ 설정</h2>
+    <button type="button" class="settings-close" id="settings-close" aria-label="설정 닫기">✕</button>
+  </div>
+  <div class="settings-section">
+    <h3>테마</h3>
+    <div class="theme-seg" role="radiogroup" aria-label="테마">
+      <button type="button" class="theme-opt" data-theme-option="dark" role="radio" aria-checked="false">🌙 다크</button>
+      <button type="button" class="theme-opt" data-theme-option="light" role="radio" aria-checked="false">☀️ 라이트</button>
+      <button type="button" class="theme-opt" data-theme-option="system" role="radio" aria-checked="false">🖥️ 시스템</button>
+    </div>
+  </div>
+  <div class="settings-section">
+    <h3>계정</h3>
+    <div class="settings-account">
+      <div class="settings-account-avatar" id="settings-account-avatar"><span aria-hidden="true">👤</span></div>
+      <div class="settings-account-meta">
+        <div class="settings-account-name" id="settings-account-name">로그인하지 않음</div>
+        <div class="settings-account-sub" id="settings-account-sub">공개 모드로 사용 중</div>
+      </div>
+    </div>
+    <a class="btn-white settings-login" id="discord-login-btn" href="/api/auth/login" hidden>🔐 Discord 로그인</a>
+    <p class="settings-note" id="settings-login-note" hidden>Discord 로그인은 .env 에 DISCORD_CLIENT_ID · DISCORD_CLIENT_SECRET 을 넣으면 켜져요.</p>
+    <button type="button" class="btn-ghost settings-logout" id="settings-logout-btn" hidden>로그아웃</button>
+  </div>
+  <p class="settings-foot">Bot UI <span id="settings-version">__VERSION_BADGE__</span></p>
+</section>
+
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <script>
 (function () {
@@ -3379,6 +4350,7 @@ __ADMIN_STYLE__
     selectedGuildId: null,
     selectedChannelId: "",
     volumeDragging: false,
+    volumeTarget: 100,
     volumeSeq: 0,
     volumeLockUntil: 0,
     volumeTimer: null,
@@ -3398,15 +4370,20 @@ __ADMIN_STYLE__
     seeking: false,
     seekSeq: 0,
     seekLockUntil: 0,
-    seekPreview: null
+    seekPreview: null,
+    seekCommitTarget: null
   };
   // 볼륨 실시간 페이더: 드래그 중 ~80ms 마다 조용히 반영하고, 마지막 명령 뒤에는
   // 잠금 시간 동안 늦게 도착한 폴링이 슬라이더를 옛 값으로 되돌리지 못하게 한다
   var VOLUME_LIVE_THROTTLE_MS = 80;
-  var VOLUME_LOCK_MS = 800;
-  // 탐색(seek)은 ffmpeg 재시작이 필요해 포인터를 놓을 때 1번만 보내고, 응답이
-  // 돌아올 때까지(최대 1.5초) 늦은 폴링·틱이 표시 위치를 뒤로 되돌리지 못하게 잠근다
-  var SEEK_LOCK_MS = 1500;
+  // 볼륨 잠금: 드래그·터치 시작부터 2.5초 동안, 또는 서버가 새 볼륨(target)을 확인해 줄
+  // 때까지 늦게 도착한 폴링·옛 응답이 슬라이더·수치를 옛 값으로 되돌리지 못하게 한다
+  var VOLUME_LOCK_MS = 2500;
+  var VOLUME_CONFIRM_LOCK_MS = 1800;
+  // 탐색(seek)은 ffmpeg 재시작이 필요해 포인터를 놓을 때 1번만 보내고, 응답 뒤에도
+  // 서버가 새 위치를 확인해 줄 때까지 1.8초 더 잠가 늦은 폴링·틱이 위치를 되돌리지 못하게 한다
+  var SEEK_LOCK_MS = 2500;
+  var SEEK_CONFIRM_LOCK_MS = 1800;
   var progress = { playing: false, paused: false, base: 0, baseAt: 0, duration: 0, live: false };
 
   function fmtText(value) {
@@ -3511,6 +4488,341 @@ __ADMIN_STYLE__
   var initialTab = IS_ADMIN_PAGE ? (readSession("botui_tab") || "music") : "music";
   if (!document.querySelector('[data-panel="' + initialTab + '"]')) { initialTab = "music"; }
   activateTab(initialTab);
+
+  // ----- Bot UI 12.0: 테마 (다크 · 라이트 · 시스템) -----
+  var THEME_KEY = "botui_theme";
+  var themeButtons = Array.prototype.slice.call(document.querySelectorAll(".theme-opt[data-theme-option]"));
+  function currentThemePref() {
+    var saved = readStored(THEME_KEY);
+    return (saved === "light" || saved === "system") ? saved : "dark";
+  }
+  function resolveThemePref(pref) {
+    if (pref === "system") {
+      return (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+    }
+    return pref === "light" ? "light" : "dark";
+  }
+  function applyTheme(pref, persist) {
+    var mode = (pref === "light" || pref === "system") ? pref : "dark";
+    if (persist) { storeValue(THEME_KEY, mode); }
+    var resolved = resolveThemePref(mode);
+    document.documentElement.setAttribute("data-theme", resolved);
+    document.documentElement.setAttribute("data-theme-pref", mode);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) { meta.setAttribute("content", resolved === "light" ? "#f3f4f6" : "#0b0b0c"); }
+    themeButtons.forEach(function (btn) {
+      var on = btn.getAttribute("data-theme-option") === mode;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    });
+  }
+  themeButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      applyTheme(btn.getAttribute("data-theme-option"), true);
+    });
+  });
+  if (window.matchMedia) {
+    var themeMedia = window.matchMedia("(prefers-color-scheme: light)");
+    var onThemeMediaChange = function () {
+      if (currentThemePref() === "system") { applyTheme("system", false); }
+    };
+    if (themeMedia.addEventListener) { themeMedia.addEventListener("change", onThemeMediaChange); }
+    else if (themeMedia.addListener) { themeMedia.addListener(onThemeMediaChange); }
+  }
+  applyTheme(currentThemePref(), false);
+
+  // ----- Bot UI 12.0: ⚙️ 설정 모달 (테마 · 계정 · 로그아웃) -----
+  var settingsModal = $("settings-modal");
+  var settingsBackdrop = $("settings-backdrop");
+  function openSettings() {
+    if (!settingsModal) { return; }
+    settingsModal.classList.add("open");
+    settingsModal.setAttribute("aria-hidden", "false");
+    if (settingsBackdrop) { settingsBackdrop.classList.add("open"); }
+  }
+  function closeSettings() {
+    if (!settingsModal) { return; }
+    settingsModal.classList.remove("open");
+    settingsModal.setAttribute("aria-hidden", "true");
+    if (settingsBackdrop) { settingsBackdrop.classList.remove("open"); }
+  }
+  ["settings-btn", "settings-btn-m"].forEach(function (id) {
+    var btn = $(id);
+    if (btn) { btn.addEventListener("click", openSettings); }
+  });
+  var settingsCloseBtn = $("settings-close");
+  if (settingsCloseBtn) { settingsCloseBtn.addEventListener("click", closeSettings); }
+  if (settingsBackdrop) { settingsBackdrop.addEventListener("click", closeSettings); }
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") { closeSettings(); }
+  });
+  var settingsLogoutBtn = $("settings-logout-btn");
+  if (settingsLogoutBtn) {
+    settingsLogoutBtn.addEventListener("click", async function () {
+      settingsLogoutBtn.disabled = true;
+      try {
+        await fetch("/api/logout", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Accept": "application/json" }
+        });
+      } catch (err) {}
+      window.location.href = "/";
+      window.location.reload();
+    });
+  }
+  function renderAvatarBox(box, url, fallbackText) {
+    if (!box) { return; }
+    box.replaceChildren();
+    if (url && /^https?:\\/\\//i.test(String(url))) {
+      var img = document.createElement("img");
+      img.alt = "";
+      img.src = String(url);
+      img.addEventListener("error", function () {
+        box.replaceChildren();
+        var span = document.createElement("span");
+        span.textContent = fallbackText || "👤";
+        box.appendChild(span);
+      });
+      box.appendChild(img);
+      return;
+    }
+    var fb = document.createElement("span");
+    fb.textContent = fallbackText || "👤";
+    box.appendChild(fb);
+  }
+  function renderAccount(data) {
+    var user = data.user || null;
+    var oauth = data.discord_oauth || {};
+    var isAdmin = data.authenticated === true;
+    var displayName = user ? (user.display_name || user.username || "Discord 사용자") : "";
+    var subParts = [];
+    if (user) { subParts.push(user.username ? "@" + user.username : "Discord 로그인"); }
+    if (isAdmin) { subParts.push("관리자"); }
+    var sub = subParts.join(" · ") || "로그인하지 않음";
+
+    var side = $("side-account");
+    if (side) {
+      side.hidden = !(user || isAdmin);
+      if (user || isAdmin) {
+        setText("side-account-name", displayName || "관리자");
+        setText("side-account-sub", sub);
+        renderAvatarBox($("side-account-avatar"), user ? user.avatar_url : "", user ? "👤" : "🛡️");
+      }
+    }
+    setText("settings-account-name", user ? displayName : (isAdmin ? "관리자" : "로그인하지 않음"));
+    if (user) {
+      setText("settings-account-sub", sub);
+    } else if (isAdmin) {
+      setText("settings-account-sub", "관리자 비밀번호 세션");
+    } else if (oauth.configured) {
+      setText("settings-account-sub", "Discord 로그인으로 닉네임 · 프로필 사진을 표시할 수 있어요");
+    } else {
+      setText("settings-account-sub", "공개 모드로 사용 중");
+    }
+    renderAvatarBox($("settings-account-avatar"), user ? user.avatar_url : "", user ? "👤" : (isAdmin ? "🛡️" : "👤"));
+
+    var loginBtn = $("discord-login-btn");
+    if (loginBtn) {
+      loginBtn.hidden = !!user || !oauth.configured;
+      if (oauth.login_url) { loginBtn.setAttribute("href", oauth.login_url); }
+    }
+    var loginNote = $("settings-login-note");
+    if (loginNote) { loginNote.hidden = !!user || !!oauth.configured; }
+    var logoutButton = $("settings-logout-btn");
+    if (logoutButton) { logoutButton.hidden = !(user || isAdmin); }
+  }
+
+  // ----- Bot UI 12.0: 소식 탭 (삼성 멤버스 공지사항 스타일 · 읽음 localStorage) -----
+  var SEEN_UPDATES_KEY = "botui_seen_updates";
+  var newsEntries = [];
+  var newsLoaded = false;
+  var selectedNewsId = "";
+
+  function readSeenUpdates() {
+    try {
+      var raw = window.localStorage.getItem(SEEN_UPDATES_KEY);
+      if (raw === null || raw === undefined || raw === "") { return null; }
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) { return null; }
+      return parsed.map(function (id) { return String(id); });
+    } catch (err) { return null; }
+  }
+  function writeSeenUpdates(list) {
+    try { window.localStorage.setItem(SEEN_UPDATES_KEY, JSON.stringify(list)); } catch (err) {}
+  }
+  function defaultSeenUpdates(entries) {
+    // 처음 방문하면 가장 최근 소식 1개만 안 본 것으로 두고 나머지는 읽은 것으로 본다
+    return entries.slice(1).map(function (entry) { return String(entry.id); });
+  }
+  function effectiveSeenUpdates() {
+    var seen = readSeenUpdates();
+    if (seen === null) {
+      // 소식 목록을 불러오기 전에는 기본 읽음 목록을 저장하지 않는다 (아직 아무것도 모르므로)
+      if (!newsEntries.length) { return []; }
+      seen = defaultSeenUpdates(newsEntries);
+      writeSeenUpdates(seen);
+      return seen;
+    }
+    return seen;
+  }
+  function markNewsSeen(entry) {
+    var seen = effectiveSeenUpdates();
+    var id = String(entry.id);
+    if (seen.indexOf(id) < 0) { seen.push(id); writeSeenUpdates(seen); }
+  }
+  function unreadNewsEntries() {
+    var seen = effectiveSeenUpdates();
+    return newsEntries.filter(function (entry) { return seen.indexOf(String(entry.id)) < 0; });
+  }
+  function updateNewsDots() {
+    var hasUnread = unreadNewsEntries().length > 0;
+    [["news-dot", "nav"], ["news-dot-m", "mtab"]].forEach(function (pair) {
+      var dot = $(pair[0]);
+      if (dot) { dot.hidden = !hasUnread; }
+    });
+    [".nav-btn[data-tab='news']", ".mtab[data-tab='news']"].forEach(function (sel) {
+      var btn = document.querySelector(sel);
+      if (btn) {
+        btn.classList.toggle("has-unread", hasUnread);
+        btn.setAttribute("data-unread", hasUnread ? "1" : "0");
+      }
+    });
+  }
+  function setNewsCount() {
+    var unread = unreadNewsEntries().length;
+    setText("news-count", unread > 0 ? unread + "개 새 소식" : (newsEntries.length ? "모두 읽음" : ""));
+  }
+  function renderNewsList() {
+    var list = $("news-list");
+    var detail = $("news-detail");
+    if (!list) { return; }
+    if (detail && !detail.hidden) { return; }
+    list.replaceChildren();
+    if (!newsEntries.length) {
+      var empty = document.createElement("p");
+      empty.className = "news-empty";
+      empty.textContent = newsLoaded ? "아직 소식이 없어요." : "소식을 불러오는 중…";
+      list.appendChild(empty);
+      return;
+    }
+    var seen = effectiveSeenUpdates();
+    newsEntries.forEach(function (entry) {
+      var isSeen = seen.indexOf(String(entry.id)) >= 0;
+      var row = document.createElement("button");
+      row.type = "button";
+      row.className = "news-row" + (isSeen ? "" : " unread");
+      row.setAttribute("role", "listitem");
+      row.setAttribute("data-news-id", String(entry.id));
+      var top = document.createElement("span");
+      top.className = "news-row-top";
+      if (!isSeen) {
+        var dot = document.createElement("span");
+        dot.className = "red-dot row-dot";
+        dot.setAttribute("aria-label", "새 소식");
+        top.appendChild(dot);
+      }
+      var tag = document.createElement("span");
+      tag.className = "news-tag";
+      tag.textContent = entry.tag || (entry.custom ? "공지" : "업데이트");
+      top.appendChild(tag);
+      var title = document.createElement("span");
+      title.className = "news-row-title";
+      title.textContent = entry.title || "";
+      top.appendChild(title);
+      row.appendChild(top);
+      var date = document.createElement("span");
+      date.className = "news-row-date";
+      date.textContent = entry.date_text || entry.date || "";
+      row.appendChild(date);
+      row.addEventListener("click", function () { openNewsDetail(entry); });
+      list.appendChild(row);
+    });
+    updateNewsDots();
+    setNewsCount();
+  }
+  function openNewsDetail(entry) {
+    selectedNewsId = String(entry.id);
+    markNewsSeen(entry);
+    updateNewsDots();
+    setNewsCount();
+    renderNewsList();
+    var list = $("news-list");
+    var detail = $("news-detail");
+    if (!detail) { return; }
+    if (list) { list.hidden = true; }
+    detail.hidden = false;
+    setText("news-detail-badge", entry.tag || (entry.custom ? "공지" : "업데이트"));
+    var versionEl = $("news-detail-version");
+    if (versionEl) {
+      var hasVersion = !!entry.version;
+      versionEl.hidden = !hasVersion;
+      versionEl.textContent = hasVersion ? "Bot UI " + entry.version : "";
+    }
+    setText("news-detail-title", entry.title || "");
+    setText("news-detail-date", entry.date_full || entry.date || "");
+    var bodyEl = $("news-detail-body");
+    if (bodyEl) {
+      bodyEl.hidden = !entry.body;
+      bodyEl.textContent = entry.body || "";
+    }
+    var ul = $("news-detail-list");
+    if (ul) {
+      ul.replaceChildren();
+      var changes = entry.changes || [];
+      changes.forEach(function (line) {
+        var li = document.createElement("li");
+        li.textContent = String(line);
+        ul.appendChild(li);
+      });
+      ul.hidden = changes.length === 0;
+    }
+  }
+  function closeNewsDetail() {
+    selectedNewsId = "";
+    var list = $("news-list");
+    var detail = $("news-detail");
+    if (detail) { detail.hidden = true; }
+    if (list) { list.hidden = false; }
+    renderNewsList();
+  }
+  var newsBackBtn = $("news-back");
+  if (newsBackBtn) { newsBackBtn.addEventListener("click", closeNewsDetail); }
+
+  window.__botuiApplyNews = function (entries) {
+    if (!Array.isArray(entries)) { return; }
+    newsEntries = entries;
+    newsLoaded = true;
+    updateNewsDots();
+    setNewsCount();
+    if (selectedNewsId) {
+      var found = null;
+      newsEntries.forEach(function (entry) { if (String(entry.id) === selectedNewsId) { found = entry; } });
+      if (found) { openNewsDetail(found); return; }
+      closeNewsDetail();
+      return;
+    }
+    renderNewsList();
+  };
+
+  async function loadChangelog() {
+    try {
+      var res = await fetch("/api/changelog", { credentials: "same-origin", headers: { "Accept": "application/json" } });
+      if (!res.ok) { throw new Error("HTTP " + res.status); }
+      var body = await res.json();
+      if (body && Array.isArray(body.entries)) {
+        window.__botuiApplyNews(body.entries);
+        return;
+      }
+      newsLoaded = true;
+      renderNewsList();
+    } catch (err) {
+      newsLoaded = true;
+      renderNewsList();
+    }
+  }
+  updateNewsDots();
+  loadChangelog();
 
   // ----- 검색 -----
   var searchInput = $("search-input");
@@ -3974,9 +5286,15 @@ __ADMIN_STYLE__
 
   function syncVolumeUi(volume) {
     if (!isFinite(volume)) { volume = 100; }
-    // 드래그 중이거나 마지막 볼륨 명령의 응답을 기다리는 잠금 창에는 늦게 도착한
-    // 폴링의 옛 볼륨이 슬라이더·수치·음소거 아이콘을 되돌리지 않게 한다
-    if (state.volumeDragging || Date.now() < state.volumeLockUntil) { return; }
+    var target = Math.round(Number(state.volumeTarget));
+    var value = Math.round(Number(volume));
+    // 드래그 중이거나 잠금 창(서버가 새 볼륨을 확인해 줄 때까지)에는 늦게 도착한
+    // 폴링·옛 응답이 슬라이더·수치·음소거 아이콘을 옛 값으로 되돌리지 않게 한다.
+    // 서버가 요청한 target 과 같은 값을 보고하면 그때만 잠금을 풀고 반영한다.
+    if (state.volumeDragging) { return; }
+    if (Date.now() < state.volumeLockUntil && value !== target) { return; }
+    state.volumeLockUntil = 0;
+    state.volumeTarget = value;
     var slider = $("volume-slider");
     var sheetSlider = $("sheet-volume-slider");
     if (slider) { slider.value = String(volume); }
@@ -4174,11 +5492,25 @@ __ADMIN_STYLE__
       body = {};
     }
     if (seq !== state.seekSeq) { return; }   // 더 새로운 탐색이 있으면 옛 응답은 버린다
-    // 응답이 왔으니 잠금을 풀고 서버의 새 위치 기준으로 다시 이어간다
     state.seeking = false;
     state.seekDragging = false;
     state.seekPreview = null;
-    state.seekLockUntil = 0;
+    // 응답이 와도 곧바로 잠금을 0 으로 지우지 않는다. 서버 상태가 요청한 새 위치를
+    // 확인해 줄 때만 풀고, 아니면 최소 1.8초 더 잠가 늦은 폴링이 옛 위치로 되돌리지 않게 한다.
+    var expectedSeek = Number(state.seekCommitTarget);
+    var confirmedSeek = false;
+    if (body && body.status && typeof body.status === "object") {
+      var confirmPlayer = body.status.player || null;
+      var confirmPos = confirmPlayer ? Number(confirmPlayer.position_seconds) : NaN;
+      if (isFinite(confirmPos) && isFinite(expectedSeek) && Math.abs(confirmPos - expectedSeek) <= 2.5) {
+        confirmedSeek = true;
+      }
+    }
+    if (confirmedSeek) {
+      state.seekLockUntil = 0;
+    } else {
+      state.seekLockUntil = Math.max(state.seekLockUntil, Date.now() + SEEK_CONFIRM_LOCK_MS);
+    }
     if (!res) {
       showToast("서버에 연결하지 못했어요.", "error");
       refreshStatus(true);
@@ -4187,6 +5519,7 @@ __ADMIN_STYLE__
     if (!res.ok || body.ok === false) {
       showToast(body.error || "위치를 옮기지 못했어요.", "error");
       if (res.status === 401) { refreshStatus(true); }
+      state.seekLockUntil = Math.max(state.seekLockUntil, Date.now() + SEEK_CONFIRM_LOCK_MS);
       renderProgress();
       refreshStatus(true);
       return;
@@ -4221,6 +5554,7 @@ __ADMIN_STYLE__
     state.seekDragging = false;
     state.seeking = true;
     state.seekPreview = target;
+    state.seekCommitTarget = target;
     state.seekLockUntil = Date.now() + SEEK_LOCK_MS;
     var seq = ++state.seekSeq;
     progress.base = target;
@@ -4267,6 +5601,7 @@ __ADMIN_STYLE__
     var num = Number(value);
     if (!isFinite(num)) { return; }
     num = Math.max(0, Math.min(100, Math.round(num)));
+    state.volumeTarget = num;
     var slider = $("volume-slider");
     var sheetSlider = $("sheet-volume-slider");
     if (slider) { slider.value = String(num); }
@@ -4330,7 +5665,8 @@ __ADMIN_STYLE__
     var isLatest = (seq === state.volumeSeq) && state.volumePending === null;
     if (!res) {
       if (isLatest && !state.volumeDragging) {
-        state.volumeLockUntil = 0;
+        // 잠금은 0 으로 지우지 않는다 — 잠금 창이 끝나면 서버의 실제 볼륨으로 다시 맞춘다
+        state.volumeLockUntil = Math.max(state.volumeLockUntil, Date.now() + VOLUME_CONFIRM_LOCK_MS);
         showToast("서버에 연결하지 못했어요.", "error");
       }
     } else if (!res.ok || body.ok === false) {
@@ -4338,10 +5674,13 @@ __ADMIN_STYLE__
         showToast(body.error || "볼륨을 바꾸지 못했어요.", "error");
         if (res.status === 401) { refreshStatus(true); }
       }
-      if (isLatest && !state.volumeDragging) { state.volumeLockUntil = 0; }
+      if (isLatest && !state.volumeDragging) {
+        state.volumeLockUntil = Math.max(state.volumeLockUntil, Date.now() + VOLUME_CONFIRM_LOCK_MS);
+      }
     } else if (isLatest && !state.volumeDragging) {
-      // 마지막 응답이면 잠금을 풀고 최신 스냅샷을 깨끗이 반영한다
-      state.volumeLockUntil = 0;
+      // 응답이 와도 잠금을 0 으로 지우지 않는다. 서버가 새 볼륨(target)을 확인해 줄 때까지
+      // 최소 1.8초 더 잠가 두어, 늦게 도착한 quiet 응답·이전 폴링이 슬라이더를 옛 값으로 되돌리지 않게 한다.
+      state.volumeLockUntil = Math.max(state.volumeLockUntil, Date.now() + VOLUME_CONFIRM_LOCK_MS);
       if (body.status && typeof body.status === "object") {
         appliedSeq = ++statusSeq;
         if (statusController && statusController.abort) {
@@ -4359,6 +5698,7 @@ __ADMIN_STYLE__
     if (!isFinite(num)) { return; }
     num = Math.max(0, Math.min(100, Math.round(num)));
     state.volumeDragging = false;
+    state.volumeTarget = num;
     state.volumeLockUntil = Date.now() + VOLUME_LOCK_MS;
     if (state.volumeTimer) { clearTimeout(state.volumeTimer); state.volumeTimer = null; }
     setVolumeUi(num);
@@ -4369,12 +5709,31 @@ __ADMIN_STYLE__
   }
   function bindVolumeSlider(slider) {
     if (!slider) { return; }
+    var pointerMoved = false;
+    // 포인터·터치가 슬라이더에 닿는 순간 바로 잠근다. 첫 input 이 오기 전에 도착한
+    // 폴링이 옛 볼륨으로 슬라이더를 되돌리지 못하게 하기 위함(모바일 삼성 인터넷 포함)
+    function beginVolumePointer() {
+      pointerMoved = false;
+      state.volumeDragging = true;
+      state.volumeLockUntil = Date.now() + VOLUME_LOCK_MS;
+    }
+    function endVolumePointer() {
+      if (state.volumeDragging && !pointerMoved) { state.volumeDragging = false; }
+    }
+    slider.addEventListener("pointerdown", beginVolumePointer);
+    slider.addEventListener("touchstart", beginVolumePointer, { passive: true });
+    slider.addEventListener("pointerup", endVolumePointer);
+    slider.addEventListener("pointercancel", endVolumePointer);
+    slider.addEventListener("touchend", endVolumePointer);
+    slider.addEventListener("touchcancel", endVolumePointer);
     slider.addEventListener("input", function () {
+      pointerMoved = true;
       state.volumeDragging = true;
       state.volumeLockUntil = Date.now() + VOLUME_LOCK_MS;
       var value = Number(slider.value);
       if (!isFinite(value)) { return; }
       value = Math.max(0, Math.min(100, Math.round(value)));
+      state.volumeTarget = value;
       var other = slider.id === "volume-slider" ? $("sheet-volume-slider") : $("volume-slider");
       if (other) { other.value = String(value); }
       setText("volume-readout", value + "%");
@@ -4533,6 +5892,7 @@ __ADMIN_STYLE__
     if (data.version) {
       var ver = String(data.version).replace(/^Bot UI\\s*/i, "");
       setText("version-badge", "v" + ver);
+      setText("settings-version", "v" + ver);
     }
     var botName = data.bot_name || (data.bot && data.bot.name) || "";
     if (botName) {
@@ -4557,6 +5917,7 @@ __ADMIN_STYLE__
         avatarImg.src = data.bot.avatar_url;
       });
     }
+    renderAccount(data);
     applyPublicStatus(data);
     renderGuildSelect(data);
     renderVoiceSelect(data);
@@ -4753,6 +6114,25 @@ ADMIN_PANEL_AUTH_HTML = """<div class="panel-head" data-admin-authenticated="1">
   <p class="sub">이 사용자들은 디스코드에서 ?업데이트·?재시작·?상태를 쓸 수 있어요. (봇 주인 + 지정 인원)</p>
   <div id="allowed-users" class="chips"></div>
 </section>
+<section class="card" aria-label="소식 작성">
+  <div class="card-head"><h2>📢 소식 작성</h2><span class="count">관리자 공지 · 업데이트</span></div>
+  <p class="sub">여기서 등록한 소식은 모두의 <b>소식</b> 탭 맨 위에 올라오고, 아직 안 본 사람에게는 <b>소식</b> 글자 옆 빨간 점으로 알려 줘요.</p>
+  <form class="notice-form" id="notice-form">
+    <label class="sr-only" for="notice-title">소식 제목</label>
+    <input id="notice-title" class="notice-input" type="text" maxlength="80" placeholder="소식 제목 (예: 이번 주 서버 점검 안내)" autocomplete="off" required>
+    <label class="sr-only" for="notice-body">소식 내용</label>
+    <textarea id="notice-body" class="notice-textarea" maxlength="2000" placeholder="소식 내용을 적어 주세요. 줄바꿈도 그대로 보여요." required></textarea>
+    <div class="notice-row">
+      <label class="sr-only" for="notice-tag">소식 태그</label>
+      <select id="notice-tag" class="select" aria-label="소식 태그">
+        <option value="공지">공지</option>
+        <option value="업데이트">업데이트</option>
+      </select>
+      <button type="submit" class="btn-white" id="notice-submit">등록</button>
+    </div>
+  </form>
+  <div class="notice-list" id="notice-list"></div>
+</section>
 <section class="card" aria-label="봇 제어">
   <div class="card-head"><h2>⚙️ 봇 제어</h2></div>
   <div class="row" id="main-controls">
@@ -4786,7 +6166,20 @@ ADMIN_STYLE_CSS = """#shutdown-card .big { font-size: 0.95rem; font-weight: 700;
 .update-status-detail { margin-top: 4px; font-size: 0.82rem; color: var(--muted); word-break: break-word; }
 .update-commits { margin: 6px 0 0; padding-left: 18px; font-size: 0.82rem; color: var(--muted); }
 .update-commits li { margin: 2px 0; word-break: break-word; }
-.update-status-time { margin-top: 4px; font-size: 0.75rem; color: var(--muted); }"""
+.update-status-time { margin-top: 4px; font-size: 0.75rem; color: var(--muted); }
+.notice-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.notice-row { display: flex; gap: 8px; align-items: center; }
+.notice-row .select { width: auto; min-width: 104px; }
+.notice-row .btn-white { height: 38px; padding: 0 16px; }
+.notice-input, .notice-textarea { width: 100%; background: var(--card-2); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; font-size: 0.86rem; font-family: inherit; }
+.notice-input:focus, .notice-textarea:focus { outline: none; border-color: var(--border-strong); }
+.notice-textarea { min-height: 82px; resize: vertical; line-height: 1.5; }
+.notice-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.notice-item { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--border); }
+.notice-item-meta { min-width: 0; flex: 1 1 auto; }
+.notice-item-title { font-size: 0.84rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notice-item-sub { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
+.notice-item .btn-x { flex: 0 0 auto; width: auto; padding: 0 10px; font-size: 0.74rem; font-weight: 700; }"""
 
 ADMIN_SCRIPT_JS = """
   // 웹 업데이트 진행 단계·결과를 관리 페이지에 계속 보여 준다 (토스트처럼 사라지지 않는다)
@@ -4945,7 +6338,127 @@ ADMIN_SCRIPT_JS = """
     }
     return false;
   }
+  // Bot UI 12.0 — 관리자 소식 작성·삭제 (.notices.json)
+  function renderNoticeManager(entries) {
+    var list = $("notice-list");
+    if (!list) { return; }
+    list.replaceChildren();
+    var custom = (entries || []).filter(function (entry) { return entry && entry.custom; });
+    if (!custom.length) {
+      var empty = document.createElement("p");
+      empty.className = "sub";
+      empty.textContent = "아직 관리자가 등록한 소식이 없어요.";
+      list.appendChild(empty);
+      return;
+    }
+    custom.forEach(function (entry) {
+      var item = document.createElement("div");
+      item.className = "notice-item";
+      var meta = document.createElement("div");
+      meta.className = "notice-item-meta";
+      var title = document.createElement("div");
+      title.className = "notice-item-title";
+      title.textContent = (entry.tag ? "[" + entry.tag + "] " : "") + (entry.title || "");
+      meta.appendChild(title);
+      var sub = document.createElement("div");
+      sub.className = "notice-item-sub";
+      sub.textContent = (entry.date_text || entry.date || "");
+      meta.appendChild(sub);
+      item.appendChild(meta);
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn-x";
+      del.textContent = "삭제";
+      del.title = "소식 삭제";
+      del.setAttribute("aria-label", "소식 삭제");
+      del.addEventListener("click", function () { deleteNotice(entry.id, del); });
+      item.appendChild(del);
+      list.appendChild(item);
+    });
+  }
+  async function refreshNoticeManager() {
+    try {
+      var res = await fetch("/api/changelog", { credentials: "same-origin", headers: { "Accept": "application/json" } });
+      var body = {};
+      try { body = await res.json(); } catch (err) { body = {}; }
+      if (body && Array.isArray(body.entries)) {
+        renderNoticeManager(body.entries);
+        if (typeof window.__botuiApplyNews === "function") { window.__botuiApplyNews(body.entries); }
+      }
+    } catch (err) {}
+  }
+  async function deleteNotice(noticeId, button) {
+    if (!noticeId) { return; }
+    if (button) { button.disabled = true; }
+    try {
+      var res = await fetch("/api/notices/" + encodeURIComponent(noticeId), {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" }
+      });
+      var body = {};
+      try { body = await res.json(); } catch (err) { body = {}; }
+      if (!res.ok || body.ok === false) {
+        showToast(body.error || "소식을 삭제하지 못했어요.", "error");
+        if (button) { button.disabled = false; }
+        return;
+      }
+      showToast(body.message || "🗑️ 소식을 삭제했어요.", "ok");
+      if (Array.isArray(body.entries)) {
+        renderNoticeManager(body.entries);
+        if (typeof window.__botuiApplyNews === "function") { window.__botuiApplyNews(body.entries); }
+      }
+    } catch (err) {
+      showToast("서버에 연결하지 못했어요.", "error");
+      if (button) { button.disabled = false; }
+    }
+  }
+  function initNoticeManager() {
+    var form = $("notice-form");
+    if (!form) { return; }
+    form.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      var titleEl = $("notice-title");
+      var bodyEl = $("notice-body");
+      var tagEl = $("notice-tag");
+      var submitBtn = $("notice-submit");
+      var title = titleEl ? titleEl.value.trim() : "";
+      var text = bodyEl ? bodyEl.value.trim() : "";
+      var tag = tagEl ? tagEl.value : "공지";
+      if (!title) { showToast("소식 제목을 입력해 주세요.", "error"); if (titleEl) { titleEl.focus(); } return; }
+      if (!text) { showToast("소식 내용을 입력해 주세요.", "error"); if (bodyEl) { bodyEl.focus(); } return; }
+      if (submitBtn) { submitBtn.disabled = true; }
+      try {
+        var res = await fetch("/api/notices", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify({ title: title, body: text, tag: tag })
+        });
+        var data = {};
+        try { data = await res.json(); } catch (err) { data = {}; }
+        if (!res.ok || data.ok === false) {
+          showToast(data.error || "소식을 등록하지 못했어요.", "error");
+          return;
+        }
+        showToast(data.message || "📢 소식을 등록했어요.", "ok");
+        if (titleEl) { titleEl.value = ""; }
+        if (bodyEl) { bodyEl.value = ""; }
+        if (Array.isArray(data.entries)) {
+          renderNoticeManager(data.entries);
+          if (typeof window.__botuiApplyNews === "function") { window.__botuiApplyNews(data.entries); }
+        }
+      } catch (err) {
+        showToast("서버에 연결하지 못했어요.", "error");
+      } finally {
+        if (submitBtn) { submitBtn.disabled = false; }
+      }
+    });
+    refreshNoticeManager();
+  }
+
   function initAdminParts() {
+    initNoticeManager();
     $("restart-btn").addEventListener("click", function () { openConfirm("restart"); });
     $("update-btn").addEventListener("click", function () { openConfirm("update"); });
     $("confirm-no").addEventListener("click", closeConfirm);

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import types
+import urllib.parse
 from pathlib import Path
 
 import aiohttp
@@ -531,7 +532,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v11.5" in page
+        assert "v12.0" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -584,7 +585,6 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
             "ram-main",
             "disk-main",
             "shutdown-text",
-            "로그아웃",
             "confirm-box",
             "restart-btn",
             "update-btn",
@@ -596,6 +596,8 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
             SECRET_TOKEN_SENTINEL,
         ):
             assert hidden not in page, hidden
+        # Bot UI 12.0: ⚙️ 설정 모달의 로그아웃 버튼은 로그인 전에는 숨겨져 있다
+        assert 'id="settings-logout-btn" hidden' in page
         assert "confirm(" not in page
         assert "<script src" not in page
         assert "http://" not in page and "https://" not in page
@@ -608,7 +610,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 11.5"
+        assert payload["version"] == "Bot UI 12.0"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -754,7 +756,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 11.5"
+        assert payload["version"] == "Bot UI 12.0"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -814,7 +816,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v11.5" in page
+        assert "Bot UI" in page and "v12.0" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -898,7 +900,7 @@ def test_logout_clears_session_cookie(tmp_path, monkeypatch):
         assert home.status == 200
         page = await home.text()
         assert "관리자 비밀번호를 입력하세요" in page
-        assert "로그아웃" not in page
+        assert 'id="settings-logout-btn" hidden' in page
 
     run_with_client(server, scenario)
 
@@ -1002,7 +1004,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
 
     payload = web_dashboard.build_status_payload(bot, authenticated=False)
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 11.5"
+    assert payload["version"] == "Bot UI 12.0"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2192,7 +2194,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 11.5",
+        "Bot UI 12.0",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2211,7 +2213,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 11.5",
+        "Bot UI 12.0",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2232,8 +2234,8 @@ def test_dashboard_documents_env_gitignore_and_readme():
 
 
 def test_rendered_pages_have_responsive_mobile_ui_and_3tab_structure():
-    pub = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False)
-    adm = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=True)
+    pub = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=True)
 
     for page in (pub, adm):
         # 3탭 구조와 반응형 브레이크포인트
@@ -2304,7 +2306,7 @@ def test_search_normalize_and_media_url_helpers():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 11.5 — 실제 봇 이름 표시 · 모바일 탭/오버레이 · 앰비언트 배경 · 빠른 갱신
+# Bot UI 12.0 — 실제 봇 이름 표시 · 모바일 탭/오버레이 · 앰비언트 배경 · 빠른 갱신
 # ---------------------------------------------------------------------------
 def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
     bot, guild, _vc, _state = make_playing_bot(tmp_path)
@@ -2341,11 +2343,11 @@ def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
 
     # 서버 렌더 초기값도 HTML 이스케이프한다
     escaped = web_dashboard.render_dashboard_html(
-        "Bot UI 11.5", authenticated=False, bot_name="<b>x&y</b>"
+        "Bot UI 12.0", authenticated=False, bot_name="<b>x&y</b>"
     )
     assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in escaped
     assert "<b>x&y</b>" not in escaped
-    assert web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
+    assert web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
 
 
 def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
@@ -2353,7 +2355,7 @@ def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 11.5", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.0", authenticated=auth, bot_name="리마인"
         )
         # 모바일 하단 탭 버튼 3개가 모두 유효한 data-tab 을 갖고 JS 가 함께 바인딩한다
         for tab in ("music", "status", "admin"):
@@ -2430,7 +2432,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 11.5"
+        assert body["status"]["version"] == "Bot UI 12.0"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -2441,7 +2443,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
     run_with_client(server, scenario)
 
     assert web_dashboard.AUTO_REFRESH_SECONDS == 1.5
-    page = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False)
+    page = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
     for needle in (
         "POLL_INTERVAL_MS = 1500",
         "new AbortController()",
@@ -2632,7 +2634,7 @@ def test_seek_offset_ffmpeg_before_options():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 11.5 — 가동일수 누적 저장 (KST 달력 날짜 기준) · 누적 가동시간
+# Bot UI 12.0 — 가동일수 누적 저장 (KST 달력 날짜 기준) · 누적 가동시간
 # ---------------------------------------------------------------------------
 KST_TZ = datetime.timezone(datetime.timedelta(hours=9))
 
@@ -2794,7 +2796,7 @@ def test_status_tab_cards_show_cumulative_days_and_session_clock():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 11.5", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.0", authenticated=auth, bot_name="리마인"
         )
         assert 'id="uptime-days"' in page
         assert 'id="uptime-clock"' in page
@@ -2821,26 +2823,28 @@ def test_status_tab_cards_show_cumulative_days_and_session_clock():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 11.5 — 볼륨 실시간 페이더 · 탐색(seek) 잠금 · 재생 아이콘 · 웹 업데이트 상태
+# Bot UI 12.0 — 볼륨 실시간 페이더 · 탐색(seek) 잠금 · 재생 아이콘 · 웹 업데이트 상태
 # ---------------------------------------------------------------------------
 def test_volume_slider_is_live_throttled_with_stale_poll_protection():
     import esprima
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 11.5", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.0", authenticated=auth, bot_name="리마인"
         )
         # 드래그(input) 중에도 조용히 ~80ms 마다 서버 볼륨을 바꾼다
         assert "VOLUME_LIVE_THROTTLE_MS = 80" in page
-        assert "VOLUME_LOCK_MS = 800" in page
+        assert "VOLUME_LOCK_MS = 2500" in page
+        assert "VOLUME_CONFIRM_LOCK_MS = 1800" in page
         assert "queueVolumeSend(value, false)" in page
         assert "function flushVolumeSend()" in page
         assert "state.volumeInFlight" in page
         assert "state.volumePending" in page
         assert "payload.quiet = true" in page
-        # 늦게 도착한 폴링·옛 응답이 슬라이더를 되돌리지 않는다
+        # 늦게 도착한 폴링·옛 응답이 슬라이더를 되돌리지 않는다 (서버가 새 볼륨을 확인할 때까지)
         assert "volumeSeq" in page and "volumeLockUntil" in page
-        assert "if (state.volumeDragging || Date.now() < state.volumeLockUntil) { return; }" in page
+        assert "if (state.volumeDragging) { return; }" in page
+        assert "if (Date.now() < state.volumeLockUntil && value !== target) { return; }" in page
         assert "seq === state.volumeSeq" in page
         assert "var isLatest = (seq === state.volumeSeq) && state.volumePending === null;" in page
         # 포인터를 놓으면 스로틀을 취소하고 최종 값을 즉시 보낸다
@@ -2867,8 +2871,9 @@ def test_volume_slider_is_live_throttled_with_stale_poll_protection():
 def test_seek_slider_has_lock_and_sequence_protection():
     import esprima
 
-    page = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False)
-    assert "SEEK_LOCK_MS = 1500" in page
+    page = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
+    assert "SEEK_LOCK_MS = 2500" in page
+    assert "SEEK_CONFIRM_LOCK_MS = 1800" in page
     assert "seekLockUntil" in page and "seekSeq" in page and "state.seeking" in page
     assert "function seekLocked()" in page
     assert "if (!seekLocked() && (key !== state.playerKey" in page
@@ -2888,6 +2893,59 @@ def test_seek_slider_has_lock_and_sequence_protection():
     assert "state.seeking = false;" in page
     assert "progress.base = freshPos;" in page
     assert "var dragging = !!state.seeking || !!state.seekDragging;" in page
+    scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+    assert scripts
+    for script in scripts:
+        esprima.parseScript(script)
+
+
+def test_volume_lock_is_not_reset_on_success_and_pointer_touchstart_guard_wired():
+    """Bot UI 12.0 — 볼륨 잠금이 성공 응답에서 0 으로 풀리지 않고, 포인터·터치 시작 즉시 잡히는지."""
+    import esprima
+
+    page = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
+
+    # 2.5초 잠금 + 서버 확인 뒤 1.8초 유지
+    assert "VOLUME_LOCK_MS = 2500" in page
+    assert "VOLUME_CONFIRM_LOCK_MS = 1800" in page
+    assert "state.volumeTarget" in page
+
+    # flushVolumeSend() 성공 응답 처리부에서 잠금을 0 으로 지우지 않는다
+    flush_block = page.split("async function flushVolumeSend()", 1)[1].split(
+        "function commitVolume(value)", 1
+    )[0]
+    assert "state.volumeLockUntil = 0;" not in flush_block
+    assert "state.volumeLockUntil = Math.max(state.volumeLockUntil, Date.now() + VOLUME_CONFIRM_LOCK_MS);" in flush_block
+    assert "if (body.status && typeof body.status === \"object\") {" in flush_block
+
+    # syncVolumeUi 는 잠금 창 안에서 서버 볼륨이 target 과 다르면 절대 반영하지 않는다
+    sync_block = page.split("function syncVolumeUi(volume)", 1)[1].split(
+        "function renderPlayer(player)", 1
+    )[0]
+    assert "state.volumeTarget" in sync_block
+    assert "value !== target" in sync_block
+    assert "Date.now() < state.volumeLockUntil" in sync_block
+
+    # pointerdown / touchstart 순간 잠금 + target 기록
+    bind_block = page.split("function bindVolumeSlider(slider)", 1)[1].split(
+        "function toggleMute(btn)", 1
+    )[0]
+    assert 'slider.addEventListener("pointerdown", beginVolumePointer);' in bind_block
+    assert 'slider.addEventListener("touchstart", beginVolumePointer, { passive: true });' in bind_block
+    begin_block = bind_block.split("function beginVolumePointer()", 1)[1].split("function endVolumePointer()", 1)[0]
+    assert "state.volumeDragging = true;" in begin_block
+    assert "state.volumeLockUntil = Date.now() + VOLUME_LOCK_MS;" in begin_block
+    assert "state.volumeTarget = value;" in bind_block
+    assert "state.volumeTarget = num;" in page  # commitVolume · setVolumeUi
+
+    # seek 도 응답이 곧바로 잠금을 0 으로 지우지 않고 서버 확인 시에만 푼다
+    seek_block = page.split("async function sendSeek(guildId, target, seq)", 1)[1].split(
+        "function commitSeek(slider)", 1
+    )[0]
+    assert "state.seekLockUntil = Math.max(state.seekLockUntil, Date.now() + SEEK_CONFIRM_LOCK_MS);" in seek_block
+    assert "if (confirmedSeek) {" in seek_block
+    assert "state.seekLockUntil = Date.now() + SEEK_LOCK_MS;" not in seek_block
+
     scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
     assert scripts
     for script in scripts:
@@ -2935,8 +2993,8 @@ def test_rapid_volume_actions_update_state_and_source_in_order(tmp_path):
 def test_play_pause_svg_icons_toggle_via_attributes_not_hidden_property():
     import esprima
 
-    pub = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False)
-    adm = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=True)
+    pub = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=True)
     for page in (pub, adm):
         # SVGElement 는 el.hidden 프로퍼티가 hidden 속성으로 이어지지 않는다 — 쓰지 않는다
         assert "pauseIcon.hidden" not in page
@@ -3071,7 +3129,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "11.5"
+    assert stages[-1]["version"] == "12.0"
     assert bot.restart_calls == 1
 
 
@@ -3083,13 +3141,13 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
     bot.resolve_startup_greeting_channel_id = lambda: 777000111
 
     saved = web_dashboard.persist_web_update_note(
-        bot, commits=["새 기능"], version="11.5"
+        bot, commits=["새 기능"], version="12.0"
     )
     assert saved is True
     record = json.loads(status_path.read_text(encoding="utf-8"))
     assert record["startup_channel_id"] == 777000111
     assert record["last_web_update"]["commits"] == ["새 기능"]
-    assert record["last_web_update"]["version"] == "11.5"
+    assert record["last_web_update"]["version"] == "12.0"
     assert record["last_web_update"]["status"] == "updated"
 
     # 저장된 메모는 재시작 뒤 새 대시보드 서버의 last_update 로 이어진다
@@ -3097,7 +3155,7 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
     info = server.get_last_update()
     assert info["status"] == "updated"
     assert info["commits"] == ["새 기능"]
-    assert info["version"] == "11.5"
+    assert info["version"] == "12.0"
     assert info["updated_at"] is not None and info["updated_at_text"]
 
     # 채널을 모르면 새 채널을 지어내지 않는다
@@ -3105,7 +3163,7 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
     bot2 = DummyBot(tmp_path)
     bot2.status_file_path = str(status_path2)
     bot2.resolve_startup_greeting_channel_id = lambda: None
-    web_dashboard.persist_web_update_note(bot2, commits=["x"], version="11.5")
+    web_dashboard.persist_web_update_note(bot2, commits=["x"], version="12.0")
     record2 = json.loads(status_path2.read_text(encoding="utf-8"))
     assert "startup_channel_id" not in record2
     # 생존·종료 기록을 다시 써도 시작 채널·업데이트 메모가 유지된다
@@ -3117,3 +3175,370 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
     record3 = json.loads(status_path2.read_text(encoding="utf-8"))
     assert record3["startup_channel_id"] == 777000111
     assert record3["last_web_update"]["commits"] == ["x"]
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 12.0 — 소식(CHANGELOG · 관리자 공지) · 테마/설정 · Discord OAuth2
+# ---------------------------------------------------------------------------
+def test_changelog_api_returns_ordered_entries_starting_with_12_0(tmp_path):
+    bot = DummyBot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        resp = await client.get("/api/changelog")
+        assert resp.status == 200
+        body = await resp.json()
+        assert body["ok"] is True
+        entries = body["entries"]
+        assert entries[0]["version"] == "12.0"
+        assert entries[0]["id"] == "v12.0"
+        assert entries[0]["title"].startswith("[Bot UI 12.0]")
+        assert "배속" in entries[0]["title"]
+        assert entries[0]["date"] == "2026-12-26"
+        assert entries[0]["date_text"] == "12. 26."
+        assert entries[0]["date_full"] == "2026년 12월 26일"
+        assert entries[0]["tag"] == "업데이트"
+        assert entries[0]["custom"] is False
+        assert len(entries[0]["changes"]) >= 4
+        versions = [entry["version"] for entry in entries if entry["version"]]
+        assert versions[:6] == ["12.0", "11.5", "11.4", "11.3", "11.2", "11.1"]
+        for expected in ("11.0", "10.5", "10.4", "10.3", "10.2", "10.1"):
+            assert expected in versions
+        for entry in entries:
+            assert entry["title"] and entry["date_text"] and entry["date_full"]
+            assert isinstance(entry["changes"], list) and entry["changes"]
+        assert body["latest_version"] == "12.0"
+
+    run_with_client(server, scenario)
+
+
+def test_dashboard_12_0_has_news_tab_settings_theme_and_red_dot_ui():
+    import esprima
+
+    pub = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=False, bot_name="리마인")
+    adm = web_dashboard.render_dashboard_html("Bot UI 12.0", authenticated=True, bot_name="리마인")
+    for page in (pub, adm):
+        # 4탭(뮤직 · 소식 · 상태 · 관리) — 데스크톱 사이드바와 모바일 하단 탭 바 모두
+        for tab in ("music", "news", "status", "admin"):
+            assert re.search(r'class="nav-btn[^"]*" data-tab="%s"' % tab, page), tab
+            assert re.search(r'class="mtab[^"]*" data-tab="%s"' % tab, page), tab
+        assert 'data-panel="news"' in page and 'aria-label="소식"' in page
+        # 소식 글자 바로 옆 빨간 점 — 데스크톱(사이드바) + 모바일(하단 탭 바)
+        assert re.search(
+            r'<span class="nav-label">소식<span class="red-dot nav-dot" id="news-dot"[^>]*hidden',
+            page,
+        )
+        assert re.search(
+            r'<span class="mtab-label">소식<span class="red-dot mtab-dot" id="news-dot-m"[^>]*hidden',
+            page,
+        )
+        assert "--notice-red: #ff3b30;" in page
+        assert ".red-dot {" in page and "width: 7px; height: 7px;" in page
+        # 읽음/안 읽음 localStorage + 상세 보기 + 빨간 점 토글
+        for needle in (
+            "botui_seen_updates",
+            "function markNewsSeen(entry)",
+            "function updateNewsDots()",
+            "function openNewsDetail(entry)",
+            "function closeNewsDetail()",
+            "loadChangelog()",
+            "/api/changelog",
+            'id="news-back"',
+            'id="news-detail"',
+            "function renderNewsList()",
+        ):
+            assert needle in page, needle
+        # ⚙️ 설정 버튼(사이드바 + 모바일 헤더) → 설정 모달 · 테마 3-way · 로그아웃
+        for needle in (
+            'id="settings-btn">⚙️ 설정</button>',
+            'id="settings-btn-m"',
+            'id="settings-modal"',
+            'data-theme-option="dark"',
+            'data-theme-option="light"',
+            'data-theme-option="system"',
+            "다크",
+            "라이트",
+            "시스템",
+            "botui_theme",
+            'data-theme="light"',
+            'id="settings-logout-btn"',
+            "/api/logout",
+        ):
+            assert needle in page, needle
+        # 테마 깜빡임 방지: <head> 안 인라인 스크립트가 <style> 보다 먼저 실행된다
+        head = page.split("</head>", 1)[0]
+        assert head.index("botui_theme") < head.index("<style>")
+        assert 'document.documentElement.setAttribute("data-theme", resolved);' in head
+        assert 'setAttribute("data-theme-pref", pref);' in head
+        # 라이트 테마 변수 (배경·표면·글자·강조)
+        assert '[data-theme="light"] {' in page
+        light_block = page.split('[data-theme="light"] {', 1)[1].split("}", 1)[0]
+        for var in ("--bg:", "--surface-card:", "--text:", "--card:", "--border:", "--white:", "--ink:"):
+            assert var in light_block, var
+        # 소식 읽음 처리는 localStorage 의 botui_seen_updates 를 쓰고, 다 읽으면 점을 숨긴다
+        assert 'var SEEN_UPDATES_KEY = "botui_seen_updates";' in page
+        assert "dot.hidden = !hasUnread;" in page
+        assert "window.__botuiApplyNews = function (entries)" in page
+        # JS 문법 검증
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        assert scripts
+        for script in scripts:
+            esprima.parseScript(script)
+    # 관리자 페이지에만 소식 작성 카드 + 삭제 버튼 JS
+    for needle in (
+        'id="notice-form"',
+        'id="notice-title"',
+        'id="notice-body"',
+        'id="notice-tag"',
+        'id="notice-submit"',
+        "소식 작성",
+        'option value="공지"',
+        'option value="업데이트"',
+        "function renderNoticeManager(entries)",
+        "function initNoticeManager()",
+        "/api/notices",
+    ):
+        assert needle in adm, needle
+    assert 'id="notice-form"' not in pub
+    assert "function renderNoticeManager" not in pub
+
+
+def test_admin_notices_crud_persist_to_notices_json_and_appear_in_changelog(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
+    bot = DummyBot(tmp_path)
+    server = make_server(bot, tmp_path)
+    notices_path = tmp_path / ".notices.json"
+
+    async def scenario(client):
+        # 미인증 요청은 401
+        unauth = await client.post("/api/notices", json={"title": "t", "body": "b"})
+        assert unauth.status == 401
+        unauth_del = await client.delete("/api/notices/notice-abc")
+        assert unauth_del.status == 401
+        assert not notices_path.exists()
+
+        assert (await do_login(client)).status == 303
+        # 빈 제목 · 빈 내용은 400
+        assert (await client.post("/api/notices", json={"title": "  ", "body": "내용"})).status == 400
+        assert (await client.post("/api/notices", json={"title": "제목", "body": "  "})).status == 400
+
+        created = await client.post(
+            "/api/notices",
+            json={
+                "title": "서버 점검 안내",
+                "body": "오늘 밤 11시에 점검해요.\n잠시 끊겨요.",
+                "tag": "공지",
+            },
+        )
+        assert created.status == 200
+        body = await created.json()
+        assert body["ok"] is True
+        notice = body["notice"]
+        assert notice["id"].startswith("notice-")
+        assert notice["title"] == "서버 점검 안내"
+        assert notice["tag"] == "공지"
+        assert notice["custom"] is True
+        assert notice["date"] and notice["date_text"]
+        # .notices.json 파일에 원자적으로 저장됐다
+        assert notices_path.exists()
+        stored = json.loads(notices_path.read_text(encoding="utf-8"))
+        assert stored["notices"][0]["id"] == notice["id"]
+        for key in ("id", "title", "body", "date", "created_at", "tag"):
+            assert key in stored["notices"][0], key
+        # entries 맨 위에 사용자 소식이 온다
+        assert body["entries"][0]["id"] == notice["id"]
+        assert body["entries"][0]["custom"] is True
+        assert any(e["version"] == "12.0" for e in body["entries"])
+
+        # 로그아웃해도 공개 /api/changelog 에서 보인다
+        await client.post("/api/logout")
+        public = await (await client.get("/api/changelog")).json()
+        assert public["entries"][0]["id"] == notice["id"]
+        assert public["entries"][0]["body"].startswith("오늘 밤 11시")
+        assert public["entries"][0]["tag"] == "공지"
+
+        # 삭제는 관리자만 — 다시 로그인해서 삭제
+        assert (await client.delete("/api/notices/" + notice["id"])).status == 401
+        assert (await do_login(client)).status == 303
+        wrong = await client.delete("/api/notices/notice-nope")
+        assert wrong.status == 404
+        deleted = await client.delete("/api/notices/" + notice["id"])
+        assert deleted.status == 200
+        del_body = await deleted.json()
+        assert del_body["ok"] is True and del_body["deleted"] == notice["id"]
+        assert not any(e["id"] == notice["id"] for e in del_body["entries"])
+        # CHANGELOG.json 항목은 지워지지 않는다
+        assert any(
+            e["version"] == "12.0" and e["custom"] is False for e in del_body["entries"]
+        )
+        stored_after = json.loads(notices_path.read_text(encoding="utf-8"))
+        assert stored_after["notices"] == []
+        # 공개 목록에서도 사라진다
+        public_after = await (await client.get("/api/changelog")).json()
+        assert not any(e["id"] == notice["id"] for e in public_after["entries"])
+
+    run_with_client(server, scenario)
+
+
+def test_discord_oauth_falls_back_gracefully_when_env_missing(tmp_path):
+    bot = DummyBot(tmp_path)
+    server = make_server(bot, tmp_path)  # DISCORD_CLIENT_ID / SECRET 없음
+
+    async def scenario(client):
+        login = await client.get("/api/auth/login", allow_redirects=False)
+        assert login.status == 503
+        body = await login.json()
+        assert body["ok"] is False
+        assert "DISCORD_CLIENT_ID" in body["error"]
+        callback = await client.get(
+            "/api/auth/callback?code=x&state=y", allow_redirects=False
+        )
+        assert callback.status == 503
+        status = await (await client.get("/api/status")).json()
+        assert status["user"] is None
+        assert status["discord_oauth"]["configured"] is False
+        # 대시보드 HTML 은 기존처럼 공개 모드로 동작한다 (로그인 버튼은 설정 안내만)
+        page = await (await client.get("/")).text()
+        assert 'id="discord-login-btn"' in page
+        assert 'id="settings-login-note"' in page
+        assert "Discord 로그인은 .env 에 DISCORD_CLIENT_ID" in page
+
+    run_with_client(server, scenario)
+
+
+def test_discord_oauth_login_callback_session_guild_filter_requester_and_logout(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
+    guild_a, _ca, _cb, _vca = make_guild_with_channels(
+        guild_id=1111111111111111111, name="춘천 서버"
+    )
+    guild_b, _cb2, _cc2, _vcb = make_guild_with_channels(
+        guild_id=2222222222222222222, name="서울 서버"
+    )
+    bot = DummyBot(tmp_path, guilds=[guild_a, guild_b])
+    bot.next_tracks = [make_track("사용자가 신청한 곡")]
+    env = {
+        "DISCORD_CLIENT_ID": "1555953956918919199",
+        "DISCORD_CLIENT_SECRET": "discord-client-secret-SENTINEL",
+        "DISCORD_REDIRECT_URI": "https://ysb131211.dev/api/auth/callback",
+    }
+    server = make_server(bot, tmp_path, environ=env)
+    calls = []
+    access_token_sentinel = "discord-access-token-SENTINEL-123"
+
+    async def fake_exchange(config, code):
+        calls.append(("exchange", config["client_id"], config["redirect_uri"], code))
+        assert config["client_secret"] == "discord-client-secret-SENTINEL"
+        return {"access_token": access_token_sentinel, "token_type": "Bearer"}
+
+    async def fake_user(access_token):
+        calls.append(("user", access_token))
+        return {
+            "id": "555444333222111000",
+            "username": "seoungbeenyu13",
+            "global_name": "성빈",
+            "avatar": "abc123",
+        }
+
+    async def fake_guilds(access_token):
+        calls.append(("guilds", access_token))
+        return [
+            {"id": str(guild_b.id), "name": "서울 서버"},
+            {"id": "999999999999999999", "name": "남의 서버"},
+        ]
+
+    monkeypatch.setattr(web_dashboard, "exchange_discord_oauth_code", fake_exchange)
+    monkeypatch.setattr(web_dashboard, "fetch_discord_oauth_user", fake_user)
+    monkeypatch.setattr(web_dashboard, "fetch_discord_oauth_guilds", fake_guilds)
+
+    async def scenario(client):
+        # 1) 로그인 시작: Discord 동의 화면으로 302 + CSRF state HttpOnly 쿠키
+        login = await client.get("/api/auth/login", allow_redirects=False)
+        assert login.status == 302
+        location = login.headers["Location"]
+        assert location.startswith("https://discord.com/oauth2/authorize?")
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)
+        assert query["client_id"] == ["1555953956918919199"]
+        assert query["redirect_uri"] == ["https://ysb131211.dev/api/auth/callback"]
+        assert query["response_type"] == ["code"]
+        assert query["scope"] == ["identify guilds"]
+        state = query["state"][0]
+        assert state
+        state_cookie = login.headers.get("Set-Cookie", "")
+        assert "botui_discord_state=" in state_cookie
+        assert "HttpOnly" in state_cookie and "SameSite=Lax" in state_cookie
+
+        # 2) state 가 틀리면 400
+        bad = await client.get(
+            "/api/auth/callback?code=abc&state=wrong-state", allow_redirects=False
+        )
+        assert bad.status == 400
+
+        # 3) 정상 콜백: 토큰 교환 → 프로필·서버 조회 → 세션 쿠키 → / 이동
+        callback = await client.get(
+            "/api/auth/callback?code=good-code&state=" + urllib.parse.quote(state),
+            allow_redirects=False,
+        )
+        assert callback.status == 302 and callback.headers["Location"] == "/"
+        session_cookie = callback.headers.get("Set-Cookie", "")
+        assert "botui_discord_session=" in session_cookie
+        assert "HttpOnly" in session_cookie and "SameSite=Lax" in session_cookie
+        assert access_token_sentinel not in session_cookie
+        assert calls[0][0] == "exchange" and calls[0][3] == "good-code"
+        # 서버 세션에는 access token 을 저장하지 않는다
+        assert server._discord_sessions
+        for session in server._discord_sessions.values():
+            assert "access_token" not in session
+            assert access_token_sentinel not in json.dumps(session, ensure_ascii=False)
+
+        # 4) /api/status: user 최소 정보 + 필터된 길드(내 서버 ∩ 봇 서버) + 토큰 없음
+        resp = await client.get("/api/status")
+        raw = await resp.text()
+        status = json.loads(raw)
+        assert status["user"] == {
+            "id": "555444333222111000",
+            "username": "seoungbeenyu13",
+            "display_name": "성빈",
+            "avatar_url": "https://cdn.discordapp.com/avatars/555444333222111000/abc123.png?size=128",
+        }
+        assert status["discord_oauth"]["configured"] is True
+        assert status["guilds"] == [{"id": str(guild_b.id), "name": "서울 서버"}]
+        assert status["selected_guild_id"] == str(guild_b.id)
+        assert status["guild_count"] == 1
+        assert access_token_sentinel not in raw
+        assert "discord-client-secret-SENTINEL" not in raw
+        # Discord 로그인만으로 관리자 권한이 열리지는 않는다
+        assert status["authenticated"] is False
+        restart = await client.post("/api/action", json={"action": "restart"})
+        assert restart.status == 401
+
+        # 5) 곡 담기 신청자 이름 = Discord 표시 이름
+        add = await client.post(
+            "/api/action",
+            json={
+                "action": "add",
+                "guild_id": str(guild_b.id),
+                "query": "사용자가 신청한 곡",
+            },
+        )
+        assert add.status == 200
+        assert bot.extract_calls[-1] == ("사용자가 신청한 곡", "성빈")
+
+        # 6) 로그아웃: 관리자·Discord 세션 쿠키 모두 삭제
+        logout = await client.post("/api/logout")
+        assert logout.status == 200
+        assert (await logout.json())["ok"] is True
+        joined = "\n".join(logout.headers.getall("Set-Cookie", []))
+        for cookie_name in (
+            "botui_dashboard_session",
+            "botui_discord_session",
+            "botui_discord_state",
+        ):
+            assert cookie_name in joined, cookie_name
+        assert "Max-Age=0" in joined
+        after = await (await client.get("/api/status")).json()
+        assert after["user"] is None
+        assert [g["id"] for g in after["guilds"]] == [str(guild_a.id), str(guild_b.id)]
+
+    run_with_client(server, scenario)

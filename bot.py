@@ -68,7 +68,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "11.5"
+DEFAULT_BOT_UI_VERSION = "12.0"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -101,7 +101,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.5)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(12.0)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -112,19 +112,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 11.5` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 12.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -628,6 +628,14 @@ PIPE_FALLBACK_PLAYER_CLIENTS: Tuple[str, ...] = tuple(
 PIPE_PREBUFFER_FRAMES = 30
 PIPE_PREBUFFER_FRAME_MS = 20
 PIPE_PREBUFFER_FRAME_BYTES = 3840
+# Bot UI 12.0 — 재생 중에도 백그라운드 리더 스레드가 1.5초 앞까지 PCM 프레임을 계속 채워 둔다.
+# (deque maxlen 으로 상한을 두고, 가득 차면 리더가 잠시 기다려 오래된 프레임을 버리지 않는다)
+BACKGROUND_BUFFER_TARGET_FRAMES = 75            # 75프레임 × 20ms = 1.5초
+BACKGROUND_BUFFER_FULL_WAIT_SECONDS = 0.5       # 버퍼가 가득 찼을 때 리더가 기다리는 시간
+BACKGROUND_BUFFER_READ_TIMEOUT_SECONDS = 0.02   # 소비자가 빈 버퍼를 잠깐 기다리는 최대 시간(한 프레임)
+BACKGROUND_BUFFER_MAX_SILENCE_FRAMES = 100      # 버퍼가 2초 넘게 비면 트랙을 끝낸다
+BACKGROUND_BUFFER_SILENCE_FRAME = b"\x00" * PIPE_PREBUFFER_FRAME_BYTES
+BACKGROUND_BUFFER_JOIN_TIMEOUT_SECONDS = 0.5
 # yt-dlp stderr는 계속 읽어 비우되(파이프 막힘 방지) 마지막 일부만 보관한다
 PIPE_STDERR_MAX_BYTES = 4096
 PIPE_STDERR_LOG_LIMIT = 400
@@ -1087,22 +1095,42 @@ class PipeStderrDrain:
 
 
 class PrebufferedAudioSource(discord.AudioSource):
-    """PCM 프레임을 재생 전에 미리 읽어 두는 선버퍼링 공통 래퍼.
+    """PCM 프레임을 재생 전에 미리 읽어 두고, 재생 중에는 백그라운드로 계속 채우는 래퍼.
 
     discord.py AudioPlayer 는 20ms마다 source.read() 를 부르며 벽시계 기준으로 속도를 맞춘다.
     첫 read() 가 스트림 연결로 멈추면 그만큼 뒤처졌다가 한꺼번에 따라잡느라 곡 시작 부분이
     배속처럼 들린다. voice_client.play() 전에 미리 PCM 을 채워 둬서 막는다.
+
+    Bot UI 12.0 부터는 재생 중에도 데몬 리더 스레드(`start_background_reader()`)가
+    PCM 프레임을 최대 1.5초(75프레임) 앞까지 계속 읽어 두는 링 버퍼로 동작한다.
+    네트워크·ffmpeg 가 잠깐 멈춰도 AudioPlayer 의 read() 가 막히지 않아
+    밀린 프레임을 몰아 보내는 '배속' 현상이 생기지 않는다.
+
+    `background_reader` 를 켜지 않으면(기본값 — 기존 단위 테스트 호환) 예전처럼
+    버퍼가 빈 뒤 audio.read() 를 동기 호출한다.
     """
 
-    def __init__(self, audio: Optional[discord.AudioSource] = None) -> None:
+    def __init__(
+        self,
+        audio: Optional[discord.AudioSource] = None,
+        *,
+        background_reader: bool = False,
+    ) -> None:
         self.audio: Optional[discord.AudioSource] = audio
         self._closed = False
-        # 재생 전 선버퍼링으로 미리 읽어 둔 PCM 프레임 (read() 가 먼저 여기서 꺼낸다)
+        # 선버퍼링·백그라운드 리더가 채우는 PCM 프레임 (read() 가 먼저 여기서 꺼낸다)
         self._buffer: Deque[bytes] = deque()
-        self._buffer_lock = threading.Lock()
+        self._buffer_lock = threading.Condition()
+        self._eof = False
+        self._reader_thread: Optional[threading.Thread] = None
+        self._reader_started = False
+        self._reader_busy = False
+        self._background_enabled = bool(background_reader)
+        self._background_target = BACKGROUND_BUFFER_TARGET_FRAMES
+        self._silence_frames = 0
 
     def prebuffer(self, frames: int = PIPE_PREBUFFER_FRAMES) -> int:
-        """재생 시작 전에 PCM 프레임을 미리 읽어 버퍼에 채워 둔다.
+        """재생 시작 전에 PCM 프레임을 미리 읽어 버퍼에 채워 둔다. (동기 · 기존과 동일)
 
         `asyncio.to_thread` 로 실행해 이벤트 루프를 막지 않으며, 채운 프레임 수를
         돌려준다. 0이면 즉시 EOF(스트림 시작 실패)라는 뜻이다.
@@ -1126,6 +1154,8 @@ class PrebufferedAudioSource(discord.AudioSource):
                 logger.debug("선버퍼링 중 read 오류(무시)", exc_info=True)
                 break
             if not chunk:
+                with self._buffer_lock:
+                    self._eof = True
                 break
             with self._buffer_lock:
                 if self._closed:
@@ -1134,11 +1164,125 @@ class PrebufferedAudioSource(discord.AudioSource):
             buffered += 1
         return buffered
 
+    # ----- Bot UI 12.0: 재생 중 연속 백그라운드 리더(링 버퍼) -----
+    def start_background_reader(self, max_frames: Optional[int] = None) -> bool:
+        """재생 중에도 PCM 프레임을 계속 채우는 데몬 리더 스레드를 시작한다.
+
+        버퍼가 `max_frames`(기본 75프레임 = 1.5초)에 도달하면 리더는 소비자가 꺼낼
+        때까지 잠시 기다린다. 이미 시작했거나 닫혔거나 EOF 면 False.
+        """
+        target = BACKGROUND_BUFFER_TARGET_FRAMES
+        if max_frames is not None:
+            try:
+                target = max(1, int(max_frames))
+            except (TypeError, ValueError):
+                target = BACKGROUND_BUFFER_TARGET_FRAMES
+        with self._buffer_lock:
+            if self._closed or self._eof:
+                return False
+            if (
+                self._reader_started
+                and self._reader_thread is not None
+                and self._reader_thread.is_alive()
+            ):
+                return False
+            self._background_enabled = True
+            self._background_target = target
+            # 링 버퍼 상한(maxlen)은 목표 프레임 수와 같게 둔다. 가득 차면 리더가 기다리므로
+            # 정상 동작에서는 오래된 프레임이 버려지지 않는다 (예외적 경합의 안전판).
+            if self._buffer.maxlen != target:
+                self._buffer = deque(self._buffer, maxlen=target)
+            self._reader_started = True
+            thread = threading.Thread(
+                target=self._background_read_loop,
+                name="botui-audio-reader",
+                daemon=True,
+            )
+            self._reader_thread = thread
+        thread.start()
+        return True
+
+    def _background_read_loop(self) -> None:
+        """빈 자리가 있으면 audio.read() 를 읽어 버퍼에 채운다 (락을 잡은 채 읽지 않는다)."""
+        try:
+            while True:
+                with self._buffer_lock:
+                    while (
+                        not self._closed
+                        and not self._eof
+                        and len(self._buffer) >= self._background_target
+                    ):
+                        self._buffer_lock.wait(timeout=BACKGROUND_BUFFER_FULL_WAIT_SECONDS)
+                    if self._closed or self._eof:
+                        return
+                    audio = self.audio
+                    self._reader_busy = True
+                if audio is None:
+                    with self._buffer_lock:
+                        self._reader_busy = False
+                        self._eof = True
+                        self._buffer_lock.notify_all()
+                    return
+                try:
+                    chunk = audio.read()
+                except Exception:
+                    logger.debug(
+                        "백그라운드 버퍼 읽기 오류 — 스트림 종료로 처리", exc_info=True
+                    )
+                    chunk = b""
+                with self._buffer_lock:
+                    self._reader_busy = False
+                    if self._closed:
+                        return
+                    if not chunk:
+                        self._eof = True
+                        self._buffer_lock.notify_all()
+                        return
+                    self._buffer.append(chunk)
+                    self._buffer_lock.notify_all()
+        except Exception:
+            logger.debug("백그라운드 오디오 리더 스레드 종료", exc_info=True)
+            with self._buffer_lock:
+                self._reader_busy = False
+                self._eof = True
+                self._buffer_lock.notify_all()
+
+    def _read_from_ring_buffer(self) -> bytes:
+        """링 버퍼에서 프레임을 꺼낸다. 잠깐 비면 Condition 으로 짧게 기다린다."""
+        deadline = time.monotonic() + BACKGROUND_BUFFER_READ_TIMEOUT_SECONDS
+        with self._buffer_lock:
+            while True:
+                if self._buffer:
+                    chunk = self._buffer.popleft()
+                    self._silence_frames = 0
+                    self._buffer_lock.notify_all()
+                    return chunk
+                if self._closed or self._eof:
+                    return b""
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._buffer_lock.wait(timeout=min(remaining, 0.01))
+            # 잠깐 기다려도 비어 있고 EOF 도 아니다. 여기서 길게 막으면 AudioPlayer 가
+            # 뒤처졌다가 한꺼번에 따라잡으며 '배속'이 되므로, 짧은 무음 프레임으로 박자를
+            # 맞춰 두고 리더가 데이터를 넣는 대로 이어 재생한다.
+            if self._closed or self._eof:
+                return b""
+            self._silence_frames += 1
+            if self._silence_frames > BACKGROUND_BUFFER_MAX_SILENCE_FRAMES:
+                return b""
+        return BACKGROUND_BUFFER_SILENCE_FRAME
+
     def read(self) -> bytes:
+        if self._background_enabled:
+            if not self._reader_started:
+                self.start_background_reader()
+            if self._reader_started:
+                return self._read_from_ring_buffer()
         with self._buffer_lock:
             if self._buffer:
                 return self._buffer.popleft()
-            if self._closed:
+            if self._closed or self._eof:
                 return b""
             audio = self.audio
         if audio is None:
@@ -1148,13 +1292,32 @@ class PrebufferedAudioSource(discord.AudioSource):
     def is_opus(self) -> bool:
         return bool(self.audio is not None and self.audio.is_opus())
 
-    def cleanup(self) -> None:
-        """오디오 소스를 정리한다. 여러 번 불려도 안전하다."""
+    def _mark_closed(self) -> bool:
+        """닫힘 표시를 하고 버퍼를 비운다(처음 한 번만 True)."""
         with self._buffer_lock:
             if self._closed:
-                return
+                return False
             self._closed = True
+            self._eof = True
             self._buffer.clear()
+            self._silence_frames = 0
+            self._buffer_lock.notify_all()
+            return True
+
+    def _join_background_reader(self) -> None:
+        thread = self._reader_thread
+        if thread is None or thread is threading.current_thread():
+            return
+        try:
+            if thread.is_alive():
+                thread.join(timeout=BACKGROUND_BUFFER_JOIN_TIMEOUT_SECONDS)
+        except RuntimeError:
+            pass
+
+    def cleanup(self) -> None:
+        """오디오 소스를 정리한다. 여러 번 불려도 안전하다."""
+        if not self._mark_closed():
+            return
         audio = self.audio
         cleanup = getattr(audio, "cleanup", None)
         if callable(cleanup):
@@ -1162,6 +1325,8 @@ class PrebufferedAudioSource(discord.AudioSource):
                 cleanup()
             except Exception:
                 logger.debug("오디오 소스 정리 중 오류(무시)", exc_info=True)
+        # audio.cleanup() 이 스트림을 닫아 리더 스레드의 read() 를 깨운 뒤 합류한다
+        self._join_background_reader()
 
 
 class DirectStreamAudioSource(PrebufferedAudioSource):
@@ -1286,11 +1451,8 @@ class PipedYTDLSource(PrebufferedAudioSource):
 
     def cleanup(self) -> None:
         """ffmpeg 와 yt-dlp 프로세스를 모두 정리한다. 여러 번 불려도 안전하다."""
-        with self._buffer_lock:
-            if self._closed:
-                return
-            self._closed = True
-            self._buffer.clear()
+        if not self._mark_closed():
+            return
         # yt-dlp 를 먼저 끝내서 ffmpeg 표준입력 파이프가 EOF 되게 한 뒤,
         # discord.py 의 파이프 writer 스레드가 끝나길 기다렸다가 ffmpeg 를 정리한다.
         # (cleanup 뒤 _stdin 이 MISSING 이 된 상태를 writer 스레드가 만지지 않도록)
@@ -1309,6 +1471,8 @@ class PipedYTDLSource(PrebufferedAudioSource):
                 cleanup()
             except Exception:
                 logger.debug("ffmpeg 파이프 정리 중 오류(무시)", exc_info=True)
+        # 백그라운드 리더 스레드가 ffmpeg 표준출력 read() 에서 빠져나오길 잠깐 기다린다
+        self._join_background_reader()
 
     def _terminate_process(self) -> None:
         proc = self.process
@@ -8988,6 +9152,11 @@ class MusicBot(commands.Bot):
                         source,
                         after=lambda e, gid=guild.id, tkn=token: self._after_callback(gid, tkn, e),
                     )
+                    # Bot UI 12.0: play() 직후부터 백그라운드 리더가 1.5초치 PCM 을 계속 채워
+                    # 링 버퍼를 유지한다 (선버퍼 30프레임을 먼저 꺼내는 동안 벌써 채워진다)
+                    start_reader = getattr(raw_source, "start_background_reader", None)
+                    if callable(start_reader):
+                        start_reader()
                     state.current_started_at = time.monotonic()
                     # 단계별 소요 시간을 Termux 로그 한 줄로 남긴다 (다음 ?재생 때 병목 진단용)
                     logger.info(
@@ -9145,6 +9314,10 @@ class MusicBot(commands.Bot):
                     gid, tkn, e
                 ),
             )
+            # Bot UI 12.0: 탐색 후 재생에서도 백그라운드 리더가 1.5초치 PCM 을 계속 채운다
+            start_reader = getattr(raw_source, "start_background_reader", None)
+            if callable(start_reader):
+                start_reader()
             state.current_started_at = time.monotonic() - offset
             if was_paused:
                 vc.pause()
@@ -9885,7 +10058,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:

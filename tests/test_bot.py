@@ -2661,6 +2661,190 @@ def test_piped_ytdl_source_prebuffer_stops_when_cleanup_runs_midway(
     assert source.audio.cleanup_calls == 1
 
 
+class GatedAudioSource(discord.AudioSource):
+    """백그라운드 리더 테스트용 가짜 오디오 소스.
+
+    `stall_at` 번째 read() 에서 이벤트가 풀릴 때까지 멈춰 스트림 지연을 흉내 낸다.
+    """
+
+    def __init__(self, frames, *, stall_at=None) -> None:
+        self.frames = deque(frames)
+        self.read_calls = 0
+        self.stall_at = stall_at
+        self.stall_entered = threading.Event()
+        self.stall_release = threading.Event()
+        self.cleanup_calls = 0
+        self._stalled = False
+
+    def read(self) -> bytes:
+        self.read_calls += 1
+        if self.stall_at is not None and not self._stalled and self.read_calls == self.stall_at:
+            self._stalled = True
+            self.stall_entered.set()
+            self.stall_release.wait(timeout=5)
+        if self.frames:
+            return self.frames.popleft()
+        return b""
+
+    def is_opus(self) -> bool:
+        return False
+
+    def cleanup(self) -> None:
+        self.cleanup_calls += 1
+        self.stall_release.set()
+
+
+def test_background_buffer_constants_are_1_5_seconds_of_pcm_frames():
+    # 75프레임 × 20ms = 1.5초, 무음 프레임 = 3840바이트
+    assert bot_module.BACKGROUND_BUFFER_TARGET_FRAMES == 75
+    assert bot_module.BACKGROUND_BUFFER_TARGET_FRAMES * bot_module.PIPE_PREBUFFER_FRAME_MS == 1500
+    assert len(bot_module.BACKGROUND_BUFFER_SILENCE_FRAME) == bot_module.PIPE_PREBUFFER_FRAME_BYTES == 3840
+    assert bot_module.BACKGROUND_BUFFER_READ_TIMEOUT_SECONDS <= 0.05
+
+
+def test_background_reader_continuously_fills_ring_buffer_without_losing_frames():
+    frames = [("frame-%03d" % index).encode() for index in range(120)]
+    audio = GatedAudioSource(frames)
+    source = bot_module.PrebufferedAudioSource(audio)
+
+    # prebuffer() 는 예전처럼 동기적으로 정확히 요청한 프레임만 채운다
+    assert source.prebuffer(frames=5) == 5
+    assert audio.read_calls == 5
+    assert source._reader_thread is None  # start_background_reader 전에는 스레드가 없다
+
+    assert source.start_background_reader(max_frames=10) is True
+    assert source.start_background_reader(max_frames=10) is False  # 멱등
+
+    # 리더가 상한(10프레임)까지 미리 채워 둔다
+    deadline = time.monotonic() + 2.0
+    while len(source._buffer) < 10 and time.monotonic() < deadline:
+        time.sleep(0.002)
+    assert len(source._buffer) == 10
+    assert source._buffer.maxlen == 10
+    assert audio.read_calls == 5 + 5  # 선버퍼 5프레임 + 리더가 채운 5프레임
+    # 잠시 더 기다려도 상한을 넘지 않고 오래된 프레임을 버리지도 않는다
+    time.sleep(0.03)
+    assert len(source._buffer) == 10
+    assert audio.read_calls == 10
+
+    # 꺼내는 대로 이어서 채워 120프레임 전부를 순서대로, 빠짐없이 받는다
+    drained = []
+    while True:
+        chunk = source.read()
+        if not chunk:
+            break
+        drained.append(chunk)
+        time.sleep(0.001)  # 리더 스레드가 채울 틈을 살짝 준다
+    assert drained == frames
+    # EOF 뒤에는 리더 스레드가 스스로 끝난다
+    thread = source._reader_thread
+    assert thread is not None
+    thread.join(timeout=2.0)
+    assert not thread.is_alive()
+    assert source.read() == b""
+    source.cleanup()
+
+
+def test_background_reader_blocks_in_audio_read_without_holding_lock_and_stops_on_cleanup():
+    frames = [b"f1", b"f2", b"f3", b"f4", b"f5", b"f6"]
+    audio = GatedAudioSource(frames, stall_at=5)
+    source = bot_module.PrebufferedAudioSource(audio)
+
+    assert source.prebuffer(frames=2) == 2  # f1, f2
+    assert source.start_background_reader(max_frames=4) is True
+    deadline = time.monotonic() + 2.0
+    while len(source._buffer) < 4 and time.monotonic() < deadline:
+        time.sleep(0.002)
+    assert list(source._buffer) == [b"f1", b"f2", b"f3", b"f4"]
+
+    # 소비자가 한 프레임을 꺼내면 리더가 다시 읽다가 5번째 read() 에서 멈춰 선다
+    assert source.read() == b"f1"
+    assert audio.stall_entered.wait(timeout=2.0)
+    assert source._reader_busy is True
+    thread = source._reader_thread
+    assert thread is not None and thread.is_alive()
+
+    # 리더가 audio.read() 안에서 멈춰 있어도 락을 잡고 있지 않아 cleanup() 이 곧바로 돌아온다
+    started = time.monotonic()
+    source.cleanup()
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.0
+    assert source._closed is True
+    assert list(source._buffer) == []
+    assert source.read() == b""
+    assert audio.cleanup_calls == 1
+    # audio.cleanup() 이 멈춰 있던 read() 를 깨우면 리더 스레드가 끝난다 (스레드 누수 없음)
+    thread.join(timeout=2.0)
+    assert not thread.is_alive()
+    # cleanup() 을 여러 번 불러도 안전하다
+    source.cleanup()
+    assert audio.cleanup_calls == 1
+
+
+def test_background_reader_read_returns_quickly_with_silence_when_stream_stalls_then_resumes():
+    frames = [b"a1", b"a2", b"a3", b"a4", b"a5"]
+    audio = GatedAudioSource(frames, stall_at=3)
+    source = bot_module.PrebufferedAudioSource(audio)
+
+    assert source.prebuffer(frames=2) == 2  # a1, a2
+    assert source.start_background_reader(max_frames=2) is True
+    assert source.read() == b"a1"  # 공간이 나 리더가 3번째 read() 에서 멈춘다
+    assert audio.stall_entered.wait(timeout=2.0)
+    assert source.read() == b"a2"  # 버퍼에 남은 마지막 프레임
+
+    # 버퍼가 비었고 리더가 멈춰 있어도 read() 는 길게 막히지 않고 무음 프레임으로 박자를 지킨다
+    started = time.monotonic()
+    chunk = source.read()
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.5
+    assert chunk == bot_module.BACKGROUND_BUFFER_SILENCE_FRAME
+    assert len(chunk) == bot_module.PIPE_PREBUFFER_FRAME_BYTES == 3840
+
+    # 스트림이 다시 살아나면 실제 프레임으로 이어서 재생한다
+    audio.stall_release.set()
+    got = []
+    deadline = time.monotonic() + 2.0
+    while len(got) < 3 and time.monotonic() < deadline:
+        piece = source.read()
+        if piece == b"":
+            break
+        if piece != bot_module.BACKGROUND_BUFFER_SILENCE_FRAME:
+            got.append(piece)
+        else:
+            time.sleep(0.002)
+    assert got == [b"a3", b"a4", b"a5"]
+
+    # EOF 뒤에는 b"" 를 돌려주고 리더 스레드는 끝난다
+    deadline = time.monotonic() + 2.0
+    while not source._eof and time.monotonic() < deadline:
+        time.sleep(0.002)
+    assert source.read() == b""
+    thread = source._reader_thread
+    assert thread is not None
+    thread.join(timeout=2.0)
+    assert not thread.is_alive()
+    source.cleanup()
+
+
+def test_background_reader_flag_starts_lazily_on_first_read_after_prebuffer():
+    frames = [("x%03d" % index).encode() for index in range(100)]
+    audio = GatedAudioSource(frames)
+    source = bot_module.PrebufferedAudioSource(audio, background_reader=True)
+
+    assert source.prebuffer(frames=3) == 3
+    assert source._reader_thread is None  # prebuffer 는 동기만 하고 스레드를 켜지 않는다
+    assert source.read() == b"x000"     # 첫 read() 에서 백그라운드 리더가 시작된다
+    assert source._reader_thread is not None
+    deadline = time.monotonic() + 2.0
+    while len(source._buffer) < source._background_target and time.monotonic() < deadline:
+        time.sleep(0.002)
+    assert len(source._buffer) == source._background_target == bot_module.BACKGROUND_BUFFER_TARGET_FRAMES == 75
+    source.cleanup()
+    assert source._reader_thread is not None
+    source._reader_thread.join(timeout=2.0)
+    assert not source._reader_thread.is_alive()
+
+
 def test_piped_ytdl_source_does_not_pass_aresample_or_thread_queue_size_to_ffmpeg(
     monkeypatch, fake_ytdlp_pipe_process
 ):
@@ -3033,10 +3217,25 @@ def test_advance_plays_stream_track_through_ytdlp_pipe_without_temp_file(
     assert played.original.audio.options == bot_module.PIPE_FFMPEG_OPTIONS
     assert not any("임시로 내려받아" in str(m.get("content")) for m in channel.sent)
     assert not any("스트리밍 재생에 실패" in str(m.get("content")) for m in channel.sent)
-    # 재생을 시작하기 전에 0.6초(30프레임)를 미리 채워 두었다
-    assert played.original.audio.read_calls == bot_module.PIPE_PREBUFFER_FRAMES == 30
-    assert played.original.read() == FAKE_PCM_FRAME
-    assert played.original.audio.read_calls == bot_module.PIPE_PREBUFFER_FRAMES
+    # 재생을 시작하기 전에 0.6초(30프레임)를 미리 채워 두었고, Bot UI 12.0 부터는
+    # 재생 중 백그라운드 리더가 링 버퍼(최대 75프레임 = 1.5초)로 남은 프레임을 계속 채운다
+    original = played.original
+    assert original._background_enabled is True
+    assert original.audio.read_calls >= bot_module.PIPE_PREBUFFER_FRAMES == 30
+    deadline = time.monotonic() + 2.0
+    while not original._eof and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert original._eof is True
+    drained = []
+    while True:
+        chunk = original.read()
+        if not chunk:
+            break
+        drained.append(chunk)
+    # 선버퍼 30프레임 + 백그라운드 리더가 채운 34프레임 = 64프레임이 빠짐없이 나온다
+    assert len(drained) == 64
+    assert drained[0] == FAKE_PCM_FRAME
+    original.cleanup()
 
 
 def test_advance_finishes_prebuffer_before_calling_voice_client_play(
@@ -3078,10 +3277,11 @@ def test_advance_finishes_prebuffer_before_calling_voice_client_play(
     assert len(vc.played) == 1
     source = vc.played[0]["source"].original
     assert isinstance(source, bot_module.PipedYTDLSource)
-    assert source.audio.read_calls == 30
+    # 선버퍼링 30프레임이 끝난 상태이고, play() 뒤 백그라운드 리더가 이어서 채운다
+    assert source.audio.read_calls >= bot_module.PIPE_PREBUFFER_FRAMES == 30
     # play() 직후 첫 read() 는 버퍼에서 바로 나와 멈추지 않는다
     assert source.read() == FAKE_PCM_FRAME
-    assert source.audio.read_calls == 30
+    source.cleanup()
 
 
 def test_advance_prebuffer_zero_frame_eof_logs_failure_and_retries_next_client_without_playing(
@@ -3550,7 +3750,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 11.5"
+    assert lines[1] == "음악 명령어 · Bot UI 12.0"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3644,7 +3844,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 11.5"
+    assert embed.title == "음악 명령어 · Bot UI 12.0"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3693,21 +3893,21 @@ HELP_FEATURE_FIELDS = {
 
 
 def test_bot_ui_10_0_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "11.5"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "11.5"
-    assert bot_module.load_bot_ui_version() == "11.5"
-    assert bot_module.format_bot_ui_version() == "Bot UI 11.5"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*"
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "12.0"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.0"
+    assert bot_module.load_bot_ui_version() == "12.0"
+    assert bot_module.format_bot_ui_version() == "Bot UI 12.0"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 11.5"
+    assert embed.title == "음악 명령어 · Bot UI 12.0"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3731,7 +3931,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 11.5"
+    assert embed.title == "기능 명령어 · Bot UI 12.0"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3765,7 +3965,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 11.5"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 12.0"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3776,24 +3976,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 11.5"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 12.0"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 11.5", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 11.5", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 11.5", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 11.5", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 11.5", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 11.5", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 11.5", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 11.5", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 11.5", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 11.5", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 11.5", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 12.0", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 12.0", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 12.0", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 12.0", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 12.0", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 12.0", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 12.0", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 12.0", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 12.0", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 12.0", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 12.0", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -13161,10 +13361,10 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
 
 def test_version_file_exists_with_10_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "11.5\n"
-    assert bot_module.load_bot_ui_version() == "11.5"
-    assert bot_module.format_bot_ui_version() == "Bot UI 11.5"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "11.5"
+    assert version_path.read_text(encoding="utf-8") == "12.0\n"
+    assert bot_module.load_bot_ui_version() == "12.0"
+    assert bot_module.format_bot_ui_version() == "Bot UI 12.0"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.0"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -13172,17 +13372,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  11.5  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "11.5"
+    version_file.write_text("  12.0  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "12.0"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "11.5"
+    assert bot_module.load_bot_ui_version() == "12.0"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "11.5"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "12.0"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "11.5"
+    assert bot_module.load_bot_ui_version(str(missing)) == "12.0"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -13194,13 +13394,13 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(11.5)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*"
+    # version 생략 시 VERSION 파일(12.0)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -13253,7 +13453,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -13292,7 +13492,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -13338,8 +13538,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*"
     assert bot._startup_greeting_sent is True
 
 
@@ -13390,7 +13590,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟎*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -13461,7 +13661,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 11.5"
+    assert _embed_fields(embed)["버전"] == "Bot UI 12.0"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -13480,7 +13680,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "11.5" in readme
+    assert "12.0" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -13494,7 +13694,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟏𝟏.𝟓*" in env_example
+    assert "*𝟏𝟐.𝟎*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -14725,14 +14925,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 11.5)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 12.0)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 11.5)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 12.0)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -14778,7 +14978,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 11.5)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 12.0)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -14824,7 +15024,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 11.5)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 12.0)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -17155,7 +17355,8 @@ def test_advance_direct_stream_plays_without_pipe_subprocess_and_logs_timing(
         track.http_headers
     )
     assert original.audio.options == bot_module.FFMPEG_OPTIONS
-    assert original.audio.read_calls == bot_module.PIPE_PREBUFFER_FRAMES == 30
+    assert original._background_enabled is True
+    assert original.audio.read_calls >= bot_module.PIPE_PREBUFFER_FRAMES == 30
     assert played.volume == pytest.approx(1.0)
     # 기본 클라이언트(None)가 성공했으므로 기억은 비어 있는 기본 상태다
     assert bot_module.get_last_working_player_client() is None

@@ -10,3 +10,4 @@ cookies.txt
 .shortcuts.json
 .update_allowed_users.json
 .dashboard_secret
+.notices.json
