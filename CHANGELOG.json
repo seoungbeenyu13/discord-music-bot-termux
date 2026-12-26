@@ -2,6 +2,26 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v13.2",
+      "version": "13.2",
+      "tag": "업데이트",
+      "title": "[Bot UI 13.2] ✨ iOS 슬라이딩 세그먼트 Liquid Glass 캡슐 · 1.5초 폴링 무DOM 최적화",
+      "date": "2026-12-26",
+      "summary": "⚙️ 설정의 테마·애니메이션 느낌 세그먼트를 iOS식 단일 슬라이딩 Liquid Glass 캡슐로 정리하고, 별도 ✨ 미리보기 트랙과 경쟁하는 활성·호버 상자를 없앴어요. 프리셋을 누르면 캡슐 자체가 그 속도와 스프링 반동으로 미끄러져요. 1.5초 상태 폴링은 바뀐 게 없으면 DOM을 전혀 건드리지 않도록 가드를 넣어 Chrome CPU·RAM 점유를 줄였어요.",
+      "changes": [
+        "설정 › 애니메이션 느낌 — 별도 #motion-preview ✨ 미리보기 트랙과 motion-preview-dot·@keyframes motionPreviewSlide·@keyframes motionOptPop·.motion-opt.is-preview·playMotionPreview 를 통째로 제거하고, 짧은 한 줄 안내(.motion-hint: 차분한(빠르고 담백) · 컴포트(부드러운 글라이드) · 활발한(통통 스프링))로 교체",
+        "iOS식 슬라이딩 세그먼트 Liquid Glass 캡슐 — 테마(#theme-seg)와 애니메이션 느낌(#motion-seg) 트랙 안에 .seg-glass-pill 하나씩 두고, positionSegGlassPills·scheduleSegGlassPills 가 활성 옵션의 offsetLeft·offsetWidth 로 transform: translate3d(Xpx, 0, 0) + width 를 맞춘다. applyTheme · applyMotionPreset · openSettings · resize · 폰트 로드 때 재배치",
+        "프리셋을 누르면 세그먼트 캡슐 자체가 그 속도·스프링으로 미끄러진다 — transition: transform var(--motion-dur, 300ms) var(--ease-spring): 차분한 160ms cubic-bezier(0.25,0.1,0.25,1) · 컴포트 300ms cubic-bezier(0.22,1,0.36,1) · 활발한 520ms cubic-bezier(0.34,1.9,0.5,1) 오버슈트",
+        "테마 세그먼트(다크 · 라이트 · 시스템)도 같은 슬라이딩 캡슐로 전환 — 옵션 버튼의 경쟁하는 활성 배경·테두리·그림자와 호버 Liquid Glass 박스·라이트 2차 컨트롤 박스 스타일을 제거해 활성 표시는 글씨 색(--lg-ink)·굵기만 남기고 :focus-visible 링 추가",
+        "다크·라이트 캡슐 마감 — 다크는 오목한 트랙(inset 그림자) 위 반투명 Liquid Glass 캡슐, 라이트는 rgba(15,23,42,0.055) 쿨톤 트랙 위 순백 프로스트 유리 캡슐([data-theme=\"light\"] .seg-glass-pill) + 스페큘러 림·소프트 섀도우",
+        "applyStatus 무DOM 가드 — 아바타는 avatarImg.getAttribute(\"data-src\") !== data.bot.avatar_url 일 때만 onload/onerror 를 붙이고 src 를 바꾸며, document.title 은 if (document.title !== nextTitle) 일 때만, bot-name·mh-title·setText 는 값이 다를 때만 쓴다 (idempotent setText)",
+        "렌더 함수 핑거프린트 가드 — renderAccount(계정 ID·이름·역할·아바타·OAuth) · applyPublicStatus(가동 시간대·72시간 기록·핑·uptime 버킷) · renderGuildSelect · renderVoiceSelect · renderPlayer(트랙·재생/일시정지·대기열·반복·셔플·볼륨) · applyAdminParts(배터리·RAM·디스크·업데이트·허용 사용자)가 값이 그대로면 즉시 반환해 유휴 1.5초 폴링에서 DOM 변형 0. 재생 시계는 1000ms renderProgress() 가 맡고, 다른 기기 탐색으로 위치가 2.5초 넘게 어긋날 때만 applyProgress 로 재동기화",
+        "syncSearchAddButtons — search-results-card.hidden 이면 바로 반환하고, openSearchDropdown 으로 드롭다운을 열 때와 renderSearchResults 직후에만 버튼 클래스를 비교해 is-blocked·aria-disabled·title 을 바꾼다 (중복 클래스 변경 제거)",
+        "소식 상세의 ← 소식 목록 캡슐(.news-back) 패딩을 padding: 8px 18px; white-space: nowrap; 로 넓혀 ← 와 글자가 둥근 Liquid Glass 곡선에 붙지 않게 수정",
+        "버전 13.2 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟑.𝟐) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신"
+      ]
+    },
+    {
       "id": "v13.1",
       "version": "13.1",
       "tag": "업데이트",

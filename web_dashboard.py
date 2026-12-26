@@ -5557,7 +5557,7 @@ __ADMIN_STYLE__
 .news-row .row-dot { margin-left: 0; }
 .news-empty { padding: 28px 20px; text-align: center; color: var(--muted); font-size: 0.86rem; }
 .news-detail { display: flex; flex-direction: column; gap: 12px; background: var(--glass-sheen), var(--surface-card); border: 1px solid var(--glass-edge); border-radius: 18px; padding: 18px 20px 22px; box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.24); }
-.news-back { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; cursor: pointer; padding: 4px 0; align-self: flex-start; }
+.news-back { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; cursor: pointer; padding: 8px 18px; white-space: nowrap; align-self: flex-start; }
 .news-back:hover { color: var(--text); }
 .news-detail-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .news-detail-badge { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--surface-tint); border: 1px solid var(--border); font-size: 0.72rem; font-weight: 800; color: var(--text); }
@@ -5589,12 +5589,24 @@ __ADMIN_STYLE__
 .settings-close:hover { color: var(--text); background: var(--surface-hover-2); }
 .settings-section { padding: 12px 0 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
 .settings-section h3 { font-size: 0.76rem; font-weight: 800; color: var(--muted); letter-spacing: 0.02em; }
-.theme-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 4px; }
-.theme-opt, .motion-opt { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; padding: 9px 6px; border-radius: 9px; cursor: pointer; white-space: nowrap; transition: transform var(--motion-dur, 300ms) var(--ease-spring), background-color 0.2s ease, color 0.2s ease; }
+/* Bot UI 13.2: iOS식 슬라이딩 세그먼트 — 트랙 위를 미끄러지는 Liquid Glass 캡슐 하나 (테마 · 애니메이션 느낌) */
+.theme-seg {
+  position: relative; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+  background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 4px;
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.04);
+}
+.seg-glass-pill {
+  position: absolute; left: 0; top: 4px; bottom: 4px; z-index: 0; width: 0; pointer-events: none;
+  border-radius: 9px; background: var(--lg-bg); border: 1px solid var(--lg-border);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), inset 0 -1px 0 rgba(255,255,255,0.07), 0 4px 12px rgba(0,0,0,0.18);
+  opacity: 0; transform: translate3d(0, 0, 0);
+  transition: transform var(--motion-dur, 300ms) var(--ease-spring), opacity 0.18s ease;
+}
+.seg-glass-pill.is-ready { opacity: 1; }
+.theme-opt, .motion-opt { position: relative; z-index: 1; appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; padding: 9px 6px; border-radius: 9px; cursor: pointer; white-space: nowrap; transition: color 0.2s ease; }
 .theme-opt:hover, .motion-opt:hover { color: var(--text); }
-.theme-opt.active, .motion-opt.active { background: var(--lg-bg); color: var(--lg-ink); border: 1px solid var(--lg-border); box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), inset 0 -1px 0 rgba(255,255,255,0.07), 0 4px 12px rgba(0,0,0,0.18); }
-.theme-opt, .motion-opt { border: 1px solid transparent; }
-.theme-opt:active, .motion-opt:active { transform: scale(0.97); }
+.theme-opt.active, .motion-opt.active { color: var(--lg-ink); font-weight: 800; }
+.theme-opt:focus-visible, .motion-opt:focus-visible { outline: 2px solid rgba(255,255,255,0.45); outline-offset: 2px; }
 /* Bot UI 12.5: 설정 모달의 배경 효과(블러 강도 · 배경 진하기) 슬라이더 */
 .ambient-control { display: flex; flex-direction: column; gap: 6px; }
 .ambient-control-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.8rem; font-weight: 700; color: var(--text); }
@@ -5661,18 +5673,8 @@ __ADMIN_STYLE__
   color: var(--lg-primary-ink); border-color: var(--lg-primary-border);
   box-shadow: var(--lg-primary-rim);
 }
-/* 설정 › 애니메이션 느낌: 탭하면 바로 느낄 수 있는 미리보기 스와치 (✨ 가 스프링으로 미끄러진다) */
-.motion-preview { position: relative; height: 34px; border-radius: 12px; overflow: hidden; background: var(--card-2); border: 1px solid var(--glass-edge); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10); }
-.motion-preview-dot { position: absolute; left: 5px; top: 50%; width: 34px; height: 24px; margin-top: -12px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 0.78rem; background: var(--lg-bg); border: 1px solid var(--lg-border); box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), 0 4px 10px rgba(0,0,0,0.22); transform: translate3d(0, 0, 0); }
-.motion-preview.is-playing .motion-preview-dot { animation: motionPreviewSlide var(--motion-dur, 300ms) var(--ease-spring) both; }
-@keyframes motionPreviewSlide {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  42% { transform: translate3d(calc(var(--preview-travel, 120px) * 0.5), calc(var(--motion-dist, 10px) * -0.45), 0) scale(var(--motion-hover-scale, 1.015)); }
-  100% { transform: translate3d(var(--preview-travel, 120px), 0, 0) scale(1); }
-}
-.motion-opt.is-preview { animation: motionOptPop var(--motion-dur, 300ms) var(--ease-spring) both; }
-@keyframes motionOptPop { 0% { transform: scale(1); } 45% { transform: scale(var(--motion-hover-scale, 1.015)); } 100% { transform: scale(1); } }
-.motion-preview-hint { font-size: 0.72rem; color: var(--muted); line-height: 1.4; word-break: keep-all; }
+/* Bot UI 13.2: 애니메이션 느낌 아래 짧은 한 줄 안내 (별도 미리보기 트랙 없음 — 세그먼트 캡슐 자체가 그 속도로 미끄러진다) */
+.motion-hint { font-size: clamp(0.58rem, 2.55vw, 0.67rem); color: var(--muted); line-height: 1.35; word-break: keep-all; text-align: center; }
 /* 설정 › 성능: 저사양 그래픽 모드 스위치 */
 .perf-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--glass-edge); background: var(--glass-sheen), var(--card-2); box-shadow: var(--glass-rim); cursor: pointer; }
 .perf-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -5698,11 +5700,11 @@ html[data-perf="lite"] .ambient-layer {
 html[data-perf="lite"] .search-results-panel { background: var(--surface-topbar-solid); }
 html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid); }
 /* 버튼·카드: 닿으면 살짝 들리고 누르면 짧게 눌리는 촉감 — 애니메이션 느낌(--motion-*)에 따라 확실히 달라진다 */
-.btn-white, .btn-ghost, .btn-add, .btn-text, .btn-x, .nav-btn, .side-settings-btn, .settings-close, .play-btn, .pb-icon, .mini-btn, .mtab, .st-refresh, .news-row, .news-back, .mh-settings, .theme-opt, .motion-opt {
+.btn-white, .btn-ghost, .btn-add, .btn-text, .btn-x, .nav-btn, .side-settings-btn, .settings-close, .play-btn, .pb-icon, .mini-btn, .mtab, .st-refresh, .news-row, .news-back, .mh-settings {
   transition: transform var(--motion-dur, 300ms) var(--ease-spring), background-color 0.2s ease, background-position 0.4s var(--ease-spring), color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
 }
 @media (hover: hover) {
-  .btn-white:hover:not(:disabled), .btn-ghost:hover:not(:disabled), .btn-add:hover:not(:disabled):not(.is-added), .st-refresh:hover, .news-row:hover, .news-back:hover, .btn-text:hover:not(:disabled), .side-settings-btn:hover, .settings-close:hover, .mh-settings:hover, .theme-opt:hover, .motion-opt:hover, .pb-icon:hover:not(:disabled), .mini-btn:hover:not(:disabled) {
+  .btn-white:hover:not(:disabled), .btn-ghost:hover:not(:disabled), .btn-add:hover:not(:disabled):not(.is-added), .st-refresh:hover, .news-row:hover, .news-back:hover, .btn-text:hover:not(:disabled), .side-settings-btn:hover, .settings-close:hover, .mh-settings:hover, .pb-icon:hover:not(:disabled), .mini-btn:hover:not(:disabled) {
     background-image: var(--lg-bg-hover);
     transform: translateY(calc(-1px * var(--motion-scale, 1))) scale(var(--motion-hover-scale, 1.015));
   }
@@ -5710,7 +5712,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   .play-btn:hover:not(:disabled) { background-image: var(--lg-bg-hover); transform: scale(var(--motion-hover-scale, 1.015)); }
   .card:hover, .stat-card:hover, .st-metric:hover { transform: translateY(calc(-2px * var(--motion-scale, 1))) scale(var(--motion-hover-scale, 1.015)); }
 }
-.btn-white:active:not(:disabled), .btn-add:active:not(:disabled), .btn-ghost:active:not(:disabled), .st-refresh:active, .settings-close:active, .side-settings-btn:active, .btn-text:active:not(:disabled), .btn-x:active:not(:disabled), .mh-settings:active, .news-back:active, .theme-opt:active, .motion-opt:active {
+.btn-white:active:not(:disabled), .btn-add:active:not(:disabled), .btn-ghost:active:not(:disabled), .st-refresh:active, .settings-close:active, .side-settings-btn:active, .btn-text:active:not(:disabled), .btn-x:active:not(:disabled), .mh-settings:active, .news-back:active {
   transform: scale(var(--motion-scale-from, 0.98));
 }
 .play-btn:active:not(:disabled), .pb-icon:active:not(:disabled), .mini-btn:active:not(:disabled), .mtab:active { transform: scale(var(--motion-scale-from, 0.98)); }
@@ -5720,7 +5722,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   .panel:not([hidden]), .search-results-panel:not([hidden]), .track-row, .toast:not([hidden]) { animation: none !important; }
   .card:hover, .stat-card:hover, .st-metric:hover, .btn-white:hover:not(:disabled), .btn-add:hover:not(:disabled), .btn-ghost:hover:not(:disabled), .st-refresh:hover, .news-row:hover, .play-btn:hover:not(:disabled) { transform: none !important; }
   .ambient-layer { transition: opacity 0.2s ease; }
-  .nav-glass-pill { transition: none; }
+  .nav-glass-pill, .seg-glass-pill { transition: none; }
 }
 
 /* ── Bot UI 13.1: Apple Light Liquid Glass — 라이트 모드 전면 개편 (GPU 블러 0 · 순수 CSS 그라데이션·테두리·그림자) ── */
@@ -5764,9 +5766,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
 [data-theme="light"] .st-refresh,
 [data-theme="light"] .news-back,
 [data-theme="light"] .settings-close,
-[data-theme="light"] .mh-settings,
-[data-theme="light"] .theme-opt,
-[data-theme="light"] .motion-opt {
+[data-theme="light"] .mh-settings {
   background-color: rgba(255,255,255,0.82);
   background-image: none;
   color: #0f172a;
@@ -5786,6 +5786,17 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.98), 0 4px 12px rgba(15,23,42,0.10);
 }
 [data-theme="light"] .select option { background: #ffffff; color: #0f172a; }
+/* Bot UI 13.2: 라이트 모드 세그먼트 캡슐 — 쿨톤 트랙 위에 순백 프로스트 유리 알약 */
+[data-theme="light"] .theme-seg {
+  background: rgba(15,23,42,0.055); border-color: rgba(15,23,42,0.08);
+  box-shadow: inset 0 1px 2px rgba(15,23,42,0.08), inset 0 1px 0 rgba(255,255,255,0.55);
+}
+[data-theme="light"] .seg-glass-pill {
+  background: linear-gradient(135deg, #ffffff 0%, rgba(255,255,255,0.86) 48%, #ffffff 100%);
+  border-color: rgba(15,23,42,0.12);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.98), inset 0 -1px 0 rgba(15,23,42,0.05), 0 3px 10px rgba(15,23,42,0.12);
+}
+[data-theme="light"] .theme-opt:focus-visible, [data-theme="light"] .motion-opt:focus-visible { outline-color: rgba(15,23,42,0.35); }
 
 </style>
 </head>
@@ -6097,7 +6108,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   </div>
   <div class="settings-section">
     <h3>테마</h3>
-    <div class="theme-seg" role="radiogroup" aria-label="테마">
+    <div class="theme-seg" id="theme-seg" role="radiogroup" aria-label="테마">
+      <span class="seg-glass-pill" id="theme-glass-pill" aria-hidden="true"></span>
       <button type="button" class="theme-opt" data-theme-option="dark" role="radio" aria-checked="false">🌙 다크</button>
       <button type="button" class="theme-opt" data-theme-option="light" role="radio" aria-checked="false">☀️ 라이트</button>
       <button type="button" class="theme-opt" data-theme-option="system" role="radio" aria-checked="false">🖥️ 시스템</button>
@@ -6117,13 +6129,13 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   </div>
   <div class="settings-section">
     <h3>애니메이션 느낌</h3>
-    <div class="theme-seg" role="radiogroup" aria-label="애니메이션 느낌">
+    <div class="theme-seg" id="motion-seg" role="radiogroup" aria-label="애니메이션 느낌">
+      <span class="seg-glass-pill" id="motion-glass-pill" aria-hidden="true"></span>
       <button type="button" class="motion-opt" data-motion-option="calm" role="radio" aria-checked="false">차분한</button>
       <button type="button" class="motion-opt" data-motion-option="comfort" role="radio" aria-checked="true">컴포트</button>
       <button type="button" class="motion-opt" data-motion-option="lively" role="radio" aria-checked="false">활발한</button>
     </div>
-    <div class="motion-preview" id="motion-preview" aria-hidden="true"><span class="motion-preview-dot" id="motion-preview-dot">✨</span></div>
-    <p class="motion-preview-hint">느낌을 고르면 ✨ 가 그 속도·반동으로 바로 미리 움직여요 — 차분한(빠르고 담백) · 컴포트(부드러운 글라이드) · 활발한(큼지막한 스프링 튕김)</p>
+    <p class="motion-hint">차분한(빠르고 담백) · 컴포트(부드러운 글라이드) · 활발한(통통 스프링)</p>
   </div>
   <div class="settings-section">
     <h3>성능</h3>
@@ -6212,7 +6224,9 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   }
   function setText(id, value) {
     var el = $(id);
-    if (el) { el.textContent = fmtText(value); }
+    if (!el) { return; }
+    var next = fmtText(value);
+    if (el.textContent !== next) { el.textContent = next; }
   }
   // SVGElement 는 el.hidden 프로퍼티가 hidden 속성으로 이어지지 않는다(재생/일시정지
   // 아이콘이 영원히 바뀌지 않던 원인). 모든 아이콘 표시 전환은 속성+style 로 확실히 한다.
@@ -6450,6 +6464,36 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   }
   activateTab(initialTab);
 
+  // ----- Bot UI 13.2: iOS식 슬라이딩 세그먼트 Liquid Glass 캡슐 (테마 · 애니메이션 느낌) -----
+  var segGroups = Array.prototype.slice.call(document.querySelectorAll(".theme-seg"));
+  var segPillRaf = 0;
+  function positionSegGlassPills() {
+    segPillRaf = 0;
+    segGroups.forEach(function (seg) {
+      var pill = seg.querySelector(".seg-glass-pill");
+      var active = seg.querySelector(".active");
+      if (!pill) { return; }
+      if (!active || !active.offsetWidth || !seg.offsetWidth) {
+        pill.classList.remove("is-ready");
+        return;
+      }
+      pill.style.width = active.offsetWidth + "px";
+      pill.style.transform = "translate3d(" + active.offsetLeft + "px, 0, 0)";
+      pill.classList.add("is-ready");
+    });
+  }
+  function scheduleSegGlassPills() {
+    if (!segGroups.length || segPillRaf) { return; }
+    segPillRaf = window.requestAnimationFrame(positionSegGlassPills);
+  }
+  if (segGroups.length) {
+    window.addEventListener("resize", scheduleSegGlassPills);
+    window.addEventListener("load", scheduleSegGlassPills);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(scheduleSegGlassPills).catch(function () {});
+    }
+  }
+
   // ----- Bot UI 12.0: 테마 (다크 · 라이트 · 시스템) -----
   var THEME_KEY = "botui_theme";
   var themeButtons = Array.prototype.slice.call(document.querySelectorAll(".theme-opt[data-theme-option]"));
@@ -6476,6 +6520,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       btn.classList.toggle("active", on);
       btn.setAttribute("aria-checked", on ? "true" : "false");
     });
+    // Bot UI 13.2: 선택한 테마 옵션으로 Liquid Glass 캡슐을 미끄러뜨린다
+    scheduleSegGlassPills();
     // Bot UI 12.5: 배경 진하기를 직접 맞춤하지 않았으면 테마 기본값(다크 60% · 라이트 32%)을 따른다
     syncAmbientOpacityForTheme();
     // Bot UI 13.1: 저사양 그래픽 모드의 정적 그라데이션도 테마를 따라간다
@@ -6511,26 +6557,12 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       btn.classList.toggle("active", on);
       btn.setAttribute("aria-checked", on ? "true" : "false");
     });
-  }
-  // Bot UI 13.0: 프리셋을 누르면 설정 안의 미리보기 스와치(✨)가 그 느낌으로 바로 움직여 차이를 몸으로 느낀다
-  function playMotionPreview(btn) {
-    var preview = $("motion-preview");
-    motionButtons.forEach(function (b) { b.classList.remove("is-preview"); });
-    if (preview) {
-      preview.style.setProperty("--preview-travel", Math.max(0, preview.clientWidth - 46) + "px");
-      preview.classList.remove("is-playing");
-      void preview.offsetWidth;
-      preview.classList.add("is-playing");
-    }
-    if (btn) {
-      void btn.offsetWidth;
-      btn.classList.add("is-preview");
-    }
+    // Bot UI 13.2: 선택한 프리셋의 속도·스프링(--motion-dur · --ease-spring)으로 세그먼트 캡슐 자체가 미끄러진다
+    scheduleSegGlassPills();
   }
   motionButtons.forEach(function (btn) {
     btn.addEventListener("click", function () {
       applyMotionPreset(btn.getAttribute("data-motion-option"), true);
-      playMotionPreview(btn);
     });
   });
   applyMotionPreset(currentMotionValue(), false);
@@ -6649,6 +6681,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     settingsModal.classList.add("open");
     settingsModal.setAttribute("aria-hidden", "false");
     if (settingsBackdrop) { settingsBackdrop.classList.add("open"); }
+    // Bot UI 13.2: 설정을 열 때 세그먼트 캡슐 위치를 한 번 맞춘다
+    scheduleSegGlassPills();
   }
   function closeSettings() {
     if (!settingsModal) { return; }
@@ -6706,10 +6740,23 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     fb.textContent = fallbackText || "👤";
     box.appendChild(fb);
   }
+  var accountRenderKey = "";
   function renderAccount(data) {
     var user = data.user || null;
     var oauth = data.discord_oauth || {};
     var isAdmin = data.authenticated === true;
+    // Bot UI 13.2: 계정 표시가 그대로면 DOM·아바타를 다시 그리지 않는다
+    var accountKey = [
+      user ? (user.id || "") : "",
+      user ? (user.display_name || "") : "",
+      user ? (user.username || "") : "",
+      user ? (user.avatar_url || "") : "",
+      isAdmin ? "1" : "0",
+      oauth.configured ? "1" : "0",
+      oauth.login_url || ""
+    ].join("|");
+    if (accountKey === accountRenderKey) { return; }
+    accountRenderKey = accountKey;
     var displayName = user ? (user.display_name || user.username || "Discord 사용자") : "";
     var subParts = [];
     if (user) { subParts.push(user.username ? "@" + user.username : "Discord 로그인"); }
@@ -6969,6 +7016,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     searchCard.classList.remove("is-closing");
     searchCard.hidden = false;
     if (searchShell) { searchShell.classList.add("is-open"); }
+    // Bot UI 13.2: 닫혀 있는 동안 건너뛴 `+ 추가` 음성 채널 잠금 표시를 열 때 한 번 맞춘다
+    syncSearchAddButtons();
   }
   function closeSearchDropdown(clearResults) {
     if (searchShell) { searchShell.classList.remove("is-open"); }
@@ -7141,15 +7190,19 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   }
   function syncSearchAddButtons() {
     if (!searchList) { return; }
+    // Bot UI 13.2: 검색 드롭다운이 닫혀 있으면 버튼을 건드리지 않는다
+    if (searchCard && searchCard.hidden) { return; }
     var blocked = isAddBlockedByVoice();
     var buttons = searchList.querySelectorAll(".btn-add");
     for (var i = 0; i < buttons.length; i++) {
       var btn = buttons[i];
       if (blocked) {
-        btn.classList.add("is-blocked");
-        btn.setAttribute("aria-disabled", "true");
-        btn.title = "먼저 음성 채널에 들어가 주세요!";
-      } else {
+        if (!btn.classList.contains("is-blocked")) {
+          btn.classList.add("is-blocked");
+          btn.setAttribute("aria-disabled", "true");
+          btn.title = "먼저 음성 채널에 들어가 주세요!";
+        }
+      } else if (btn.classList.contains("is-blocked")) {
         btn.classList.remove("is-blocked");
         btn.removeAttribute("aria-disabled");
         btn.removeAttribute("title");
@@ -7310,12 +7363,18 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     });
   }
 
+  var guildSelectRenderKey = "";
   function renderGuildSelect(data) {
     if (!guildSelects.length) { return; }
     var guilds = data.guilds || [];
-    var key = guilds.map(function (g) { return g.id + ":" + g.name; }).join("|");
+    var listKey = guilds.map(function (g) { return g.id + ":" + g.name; }).join("|");
+    var want = state.selectedGuildId || data.selected_guild_id || "";
+    // Bot UI 13.2: 서버 목록·선택이 그대로면 option 을 다시 만들지 않는다
+    var renderKey = listKey + "|sel:" + String(want);
+    if (renderKey === guildSelectRenderKey) { return; }
+    guildSelectRenderKey = renderKey;
     guildSelects.forEach(function (sel) {
-      if (sel.getAttribute("data-key") !== key) {
+      if (sel.getAttribute("data-key") !== listKey) {
         sel.replaceChildren();
         if (!guilds.length) {
           var none = document.createElement("option");
@@ -7329,10 +7388,9 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
           opt.textContent = g.name;
           sel.appendChild(opt);
         });
-        sel.setAttribute("data-key", key);
+        sel.setAttribute("data-key", listKey);
       }
     });
-    var want = state.selectedGuildId || data.selected_guild_id || "";
     if (want) {
       guildSelects.forEach(function (sel) {
         var exists = false;
@@ -7362,12 +7420,17 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     }
     return "";
   }
+  var voiceSelectRenderKey = "";
   function renderVoiceSelect(data) {
     if (!voiceSelect) { return; }
     var channels = data.voice_channels || [];
     var userVoiceId = data.user_voice_channel_id ? String(data.user_voice_channel_id) : "";
-    var key = channels.map(function (c) { return c.id + ":" + c.name; }).join("|") + "|uv:" + userVoiceId;
-    if (voiceSelect.getAttribute("data-key") !== key) {
+    var listKey = channels.map(function (c) { return c.id + ":" + c.name; }).join("|") + "|uv:" + userVoiceId;
+    var wanted = preferredVoiceChannelId(data, channels);
+    // Bot UI 13.2: 채널 목록·선택이 그대로면 option 을 다시 만들거나 value 를 다시 쓰지 않는다
+    var renderKey = listKey + "|w:" + wanted + "|v:" + voiceSelect.value;
+    if (renderKey === voiceSelectRenderKey) { return; }
+    if (voiceSelect.getAttribute("data-key") !== listKey) {
       voiceSelect.replaceChildren();
       var def = document.createElement("option");
       def.value = "";
@@ -7379,11 +7442,11 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
         opt.textContent = c.name + (userVoiceId && userVoiceId === String(c.id) ? " (내 음성 채널)" : "");
         voiceSelect.appendChild(opt);
       });
-      voiceSelect.setAttribute("data-key", key);
+      voiceSelect.setAttribute("data-key", listKey);
     }
-    var wanted = preferredVoiceChannelId(data, channels);
     if (voiceSelect.value !== wanted) { voiceSelect.value = wanted; }
     state.selectedChannelId = voiceSelect.value;
+    voiceSelectRenderKey = listKey + "|w:" + wanted + "|v:" + voiceSelect.value;
   }
 
   // ----- 재생 UI -----
@@ -7744,6 +7807,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     }
   }
 
+  var publicStatusRenderKey = "";
   function applyPublicStatus(data) {
     var uptime = Number(data.uptime_seconds);
     if (!isFinite(uptime) || uptime < 0) { uptime = 0; }
@@ -7757,17 +7821,31 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     state.cumulativeBaseAt = perfNow;
     if (Number(data.first_started_at) > 0) { state.firstStartedAt = Number(data.first_started_at); }
     state.firstStartedAtText = data.first_started_at_text || data.started_at_text || "";
-    renderUptime();
-    // 최근 72시간 가동률 — 기록이 하나도 없으면 "-"
+    // Bot UI 13.2: 공개 상태 표시가 그대로면 DOM 을 건드리지 않는다 (가동 시계는 1초 renderUptime 이 담당)
     var percent = data.uptime_72h_percent;
-    if (percent === null || percent === undefined || !isFinite(Number(percent))) {
-      setText("uptime-72h-percent", "-");
-    } else {
-      setText("uptime-72h-percent", Number(percent).toFixed(1) + "%");
-    }
-    renderUptimeHistory(data.uptime_history_72h || []);
-    setText("ping-main", (data.ping_ms === null || data.ping_ms === undefined) ? "-" : data.ping_ms + " ms");
+    var percentText = (percent === null || percent === undefined || !isFinite(Number(percent)))
+      ? "-" : Number(percent).toFixed(1) + "%";
+    var pingText = (data.ping_ms === null || data.ping_ms === undefined) ? "-" : data.ping_ms + " ms";
     var online = data.ping_ms !== null && data.ping_ms !== undefined;
+    var history = data.uptime_history_72h || [];
+    var historyKey = "";
+    if (Object.prototype.toString.call(history) === "[object Array]") {
+      for (var hi = 0; hi < history.length && hi < 72; hi++) {
+        var hb = history[hi] || {};
+        historyKey += String(hb.hour_label || "") + ":" + String(hb.state || "unknown") + ",";
+      }
+    }
+    var publicKey = [
+      data.version || "", percentText, pingText, online ? "1" : "0",
+      String(state.firstStartedAt), state.firstStartedAtText,
+      String(Math.floor(uptime / 3600)), historyKey
+    ].join("|");
+    if (publicKey === publicStatusRenderKey) { return; }
+    publicStatusRenderKey = publicKey;
+    renderUptime();
+    setText("uptime-72h-percent", percentText);
+    renderUptimeHistory(history);
+    setText("ping-main", pingText);
     var dot = $("status-dot");
     if (dot) { dot.classList.toggle("offline", !online); }
     setText("status-title", online ? "정상 가동 중" : "봇 연결 대기 중");
@@ -7819,8 +7897,41 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     if (volume > 0) { state.lastVolume = volume; }
   }
 
+  var playerRenderKey = "";
   function renderPlayer(player) {
     var cur = player.current;
+    var queue = player.queue || [];
+    // Bot UI 13.2: 트랙·재생 상태·대기열·반복·셔플·볼륨이 그대로면 DOM·앰비언트를 다시 그리지 않는다
+    // (재생 시계는 1000ms renderProgress() 가 담당 — 다른 기기 탐색처럼 위치가 크게 어긋날 때만 다시 맞춘다)
+    var queueKey = queue.map(function (it) {
+      return [it.title || "", it.uploader || "", it.duration_text || "", it.requester || "", it.thumbnail || ""].join("\u0001");
+    }).join("\u0002");
+    var playerKey = [
+      player.connected ? "1" : "0",
+      player.channel_id || "",
+      player.channel_name || "",
+      player.is_playing ? "1" : "0",
+      player.is_paused ? "1" : "0",
+      player.loading ? "1" : "0",
+      player.repeat || "off",
+      player.repeat_label || "",
+      player.shuffle ? "1" : "0",
+      String(player.queue_count || 0),
+      String(player.volume),
+      cur ? [cur.title || "", cur.uploader || "", cur.duration_seconds === null || cur.duration_seconds === undefined ? "" : String(cur.duration_seconds), cur.duration_text || "", cur.thumbnail || "", cur.requester || "", cur.is_live ? "1" : "0"].join("\u0001") : "",
+      queueKey
+    ].join("\u0003");
+    if (playerKey === playerRenderKey) {
+      if (cur) {
+        var posNow = Number(player.position_seconds);
+        if (isFinite(posNow) && posNow >= 0) {
+          var liveNow = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
+          if (!seekLocked() && Math.abs(posNow - liveNow) > 2.5) { applyProgress(player); }
+        }
+      }
+      return;
+    }
+    playerRenderKey = playerKey;
     var nowBody = $("now-body");
     var nowIdle = $("now-idle");
     var nowArtFallback = $("now-art-fallback");
@@ -8750,23 +8861,28 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     if (botName) {
       ["bot-name", "mh-title"].forEach(function (id) {
         var nameEl = $(id);
-        if (nameEl) { nameEl.textContent = botName; }
+        if (nameEl && nameEl.textContent !== botName) { nameEl.textContent = botName; }
       });
-      document.title = botName + " 대시보드";
+      var nextTitle = botName + " 대시보드";
+      if (document.title !== nextTitle) { document.title = nextTitle; }
     }
     if (data.authenticated === false && IS_ADMIN_PAGE) {
       // 관리자 화면을 열어 둔 사이 세션이 끝났으면 공개 화면으로 다시 그린다
       window.location.reload();
       return;
     }
+    // Bot UI 13.2: 아바타 URL 이 그대로면 img.src·onload/onerror 를 다시 붙이지 않는다 (1.5초 폴링 무DOM)
     if (data.bot && data.bot.avatar_url) {
       [["bot-avatar-img", "bot-avatar-fallback"], ["bot-avatar-img-m", "bot-avatar-fallback-m"]].forEach(function (pair) {
         var avatarImg = $(pair[0]);
         var avatarFallback = $(pair[1]);
         if (!avatarImg) { return; }
-        avatarImg.onload = function () { avatarImg.hidden = false; if (avatarFallback) { avatarFallback.hidden = true; } };
-        avatarImg.onerror = function () { avatarImg.hidden = true; if (avatarFallback) { avatarFallback.hidden = false; } };
-        avatarImg.src = data.bot.avatar_url;
+        if (avatarImg.getAttribute("data-src") !== data.bot.avatar_url) {
+          avatarImg.setAttribute("data-src", data.bot.avatar_url);
+          avatarImg.onload = function () { avatarImg.hidden = false; if (avatarFallback) { avatarFallback.hidden = true; } };
+          avatarImg.onerror = function () { avatarImg.hidden = true; if (avatarFallback) { avatarFallback.hidden = false; } };
+          avatarImg.src = data.bot.avatar_url;
+        }
       });
     }
     renderAccount(data);
@@ -9147,12 +9263,26 @@ ADMIN_SCRIPT_JS = """
 
   var pendingConfirm = null;
 
+  var adminPartsRenderKey = "";
   function applyAdminParts(data) {
     if (data.authenticated !== true) { return; }
+    var bat = data.battery || {};
+    var ram = data.ram || {};
+    var disk = data.disk || {};
+    // Bot UI 13.2: 관리 카드 값이 그대로면 DOM(허용 사용자 칩·바·업데이트 목록)을 다시 그리지 않는다
+    var adminPartsKey = [
+      JSON.stringify(data.last_update || null),
+      data.last_shutdown_text || "",
+      bat.available ? "1" : "0", bat.low ? "1" : "0", String(bat.capacity), bat.status_label || "", String(bat.temp_c), bat.text || "",
+      ram.available ? "1" : "0", String(ram.percent), ram.text || "",
+      disk.available ? "1" : "0", String(disk.free_gb), String(disk.used_percent), String(disk.total_gb),
+      (data.allowed_users || []).join(",")
+    ].join("|");
+    if (adminPartsKey === adminPartsRenderKey) { return; }
+    adminPartsRenderKey = adminPartsKey;
     renderLastUpdate(data.last_update);
     setText("shutdown-text", data.last_shutdown_text);
 
-    var bat = data.battery || {};
     var batteryCard = $("battery-card");
     if (batteryCard) {
       if (bat.available) {
@@ -9177,7 +9307,6 @@ ADMIN_SCRIPT_JS = """
       }
     }
 
-    var ram = data.ram || {};
     if (ram.available) {
       setText("ram-main", (ram.percent === null || ram.percent === undefined) ? "—" : ram.percent + "%");
       setBar("ram-bar", ram.percent);
@@ -9188,7 +9317,6 @@ ADMIN_SCRIPT_JS = """
       setText("ram-sub", "메모리 정보를 읽지 못했어요");
     }
 
-    var disk = data.disk || {};
     if (disk.available) {
       setText("disk-main", (disk.free_gb === null || disk.free_gb === undefined) ? "—" : "여유 " + disk.free_gb + " GB");
       setBar("disk-bar", disk.used_percent);
