@@ -69,7 +69,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "14.2"
+DEFAULT_BOT_UI_VERSION = "14.3"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -102,7 +102,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(14.2)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(14.3)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -113,13 +113,13 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 14.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 14.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
@@ -9805,10 +9805,20 @@ class MusicBot(commands.Bot):
                         self._cleanup_track(finished)
                 elif skip_requested:
                     self._cleanup_track(finished)
-                elif state.repeat == RepeatMode.ONE:
-                    state.queue.appendleft(finished)
-                elif state.repeat == RepeatMode.ALL:
-                    state.queue.append(finished)
+                elif state.repeat in (RepeatMode.ONE, RepeatMode.ALL):
+                    # Bot UI 14.3: 반복 재생은 곡이 끝난 직후 0.3초 직통 스트림으로 바로 다시 시작해야 한다.
+                    # 1회차에 direct_attempted=True 가 남으면 2회차부터 느린 yt-dlp 파이프(10~15초)로
+                    # 떨어지므로, 다시 대기열에 넣기 전에 직통 스트림 재시도 상태를 초기화한다.
+                    # stream_url 은 그대로 둔다 — 실제로 403 이 나면 기존 재시도 로직이 새 URL 로 갱신한다.
+                    finished.direct_attempted = False
+                    finished.direct_retry_count = 0
+                    finished.direct_failed_clients.clear()
+                    if getattr(finished, "seek_seconds", 0):
+                        finished.seek_seconds = 0
+                    if state.repeat == RepeatMode.ONE:
+                        state.queue.appendleft(finished)
+                    else:
+                        state.queue.append(finished)
                 else:
                     self._cleanup_track(finished)
             state.current_started_at = None
@@ -11067,7 +11077,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟐*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:

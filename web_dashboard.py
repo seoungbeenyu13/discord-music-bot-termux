@@ -6156,6 +6156,92 @@ __ADMIN_STYLE__
   .st-bar { min-width: 1px; }
 }
 
+/* ── Bot UI 14.3: 갤럭시 Z 폴드 펼침 · 태블릿 전용 UI (641px ~ 1024px) ──
+   PC(≥1025px) 와 휴대폰(≤640px) 레이아웃은 그대로 두고, 정사각형에 가까운
+   폴드 펼침 화면에서만 이 규칙들이 적용된다. (바로 위 @media (max-width: 1024px)
+   태블릿 규칙 뒤에 와서 같은 구간에서 이 블록이 덮어쓴다.) */
+@media (min-width: 641px) and (max-width: 1024px) {
+  :root { --side-w: 184px; }
+
+  /* 1) 슬림 폴드 사이드바 — 184px 안에서 탭 설명은 한 줄, 설정·계정 카드는 플레이어 바 위에 항상 보인다 */
+  .sidebar { padding: 10px 9px 12px; gap: 7px; }
+  .brand { gap: 6px; padding: 1px 2px 2px; }
+  .brand .avatar { width: 28px; height: 28px; flex-basis: 28px; font-size: 13px; }
+  .brand-title { font-size: 0.88rem; }
+  .brand-sub { font-size: 0.64rem; }
+  .ver-badge { font-size: 0.56rem; padding: 1px 5px; }
+  .side-label { font-size: 0.62rem; padding: 0 5px; }
+  .guild-wrap .select { padding: 7px 8px; font-size: 0.8rem; }
+  .nav { gap: 3px; }
+  .nav-btn { padding: 6px 8px; gap: 6px; font-size: 0.8rem; }
+  .nav-btn svg { width: 15px; height: 15px; flex: 0 0 15px; }
+  .nav-btn .nav-text { gap: 0; }
+  .nav-btn .nav-label { font-size: 0.8rem; }
+  .nav-desc { font-size: 0.61rem; line-height: 1.22; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .side-guide-btn { padding: 4px 7px; gap: 4px; font-size: 0.63rem; line-height: 1.2; }
+  .side-guide-icon { font-size: 0.68rem; }
+  .side-guide-pop { margin-top: 4px; padding: 6px 8px; max-height: 132px; font-size: 0.63rem; }
+  .side-foot { padding: 5px 2px 0; }
+  .side-account { padding: 3px 2px 6px; gap: 6px; }
+  .side-account .avatar { width: 24px; height: 24px; flex-basis: 24px; font-size: 12px; }
+  .side-account-name { font-size: 0.74rem; }
+  .side-account-sub { font-size: 0.6rem; }
+  .side-settings-btn { padding: 7px 9px; margin-bottom: 5px; font-size: 0.78rem; }
+  .sync { font-size: 0.6rem; }
+
+  /* 2) 한 줄 상단 바 — 검색창 placeholder 가 잘리지 않게 음성 컨트롤을 슬림하게, 스크롤 내용이 비쳐 보이지 않게 불투명 배경 */
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+    padding: 7px 12px;
+    background: var(--glass-sheen), var(--surface-topbar-solid);
+  }
+  .search-shell { flex: 1 1 260px; min-width: 0; }
+  .search-form { flex: 1 1 auto; gap: 5px; min-width: 0; }
+  .search-input { height: 36px; padding: 0 11px; font-size: clamp(0.76rem, 1.55vw, 0.86rem); }
+  .search-form .btn-white { height: 36px; padding: 0 11px; font-size: clamp(0.72rem, 1.5vw, 0.82rem); flex: 0 0 auto; }
+  .voice-controls { flex: 0 0 auto; gap: 5px; margin-left: auto; min-width: 0; }
+  .voice-controls .select {
+    width: clamp(94px, 16vw, 146px); min-width: 0; max-width: 146px; height: 34px; padding: 5px 8px;
+    font-size: clamp(0.68rem, 1.5vw, 0.78rem); text-overflow: ellipsis;
+  }
+  .voice-controls .btn-ghost { height: 34px; padding: 0 9px; font-size: clamp(0.68rem, 1.5vw, 0.78rem); }
+
+  /* 3) 여유 있는 콘텐츠 여백 + 플레이어 바에 마지막 항목이 절대 가리지 않도록 충분한 하단 스크롤 여백 */
+  .content { padding: 12px 14px 24px; gap: 11px; scroll-padding-bottom: calc(var(--player-h, 72px) + 24px); }
+  .main-col { padding-bottom: calc(var(--player-h, 72px) + 48px); }
+  .card { padding: 11px 13px; }
+
+  /* 4) 관리 페이지 통계 2×2 — '여유 169.4 GB' · '12/27 00:22:52' 이 3줄로 찢어지지 않는다 */
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat-card { padding: 11px 13px; border-radius: 13px; }
+  .stat-card h3 { font-size: 0.73rem; margin-bottom: 4px; }
+  .stat-card .big { font-size: clamp(17px, 2.4vw, 21px); line-height: 1.25; }
+  .stat-card .sub { font-size: 0.72rem; line-height: 1.35; }
+
+  /* 5) 폴드 전용 컴팩트 하단 플레이어 바 */
+  .player-bar {
+    grid-template-columns: minmax(0, 1fr) minmax(250px, 1.45fr) minmax(0, 0.85fr);
+    gap: 8px; padding: 5px 10px 7px;
+  }
+  .pb-left { gap: 8px; }
+  .pb-thumb { width: 36px; height: 36px; flex-basis: 36px; }
+  .pb-title { font-size: 0.78rem; }
+  .pb-uploader { font-size: 0.66rem; }
+  .pb-center { gap: 2px; }
+  .pb-controls { gap: 2px; }
+  .pb-icon { width: 27px; height: 27px; }
+  .pb-icon svg { width: 15px; height: 15px; }
+  .play-btn { width: 31px; height: 31px; flex-basis: 31px; }
+  .play-btn svg { width: 15px; height: 15px; }
+  .pb-progress { gap: 6px; }
+  .pb-time { font-size: 0.62rem; min-width: 24px; }
+  .pb-right { gap: 2px; }
+  .pb-right-row { gap: 5px; }
+  .pb-right input[type="range"] { width: 64px; }
+  .pb-vol { font-size: 0.66rem; min-width: 28px; }
+  .battery-warning { font-size: 0.6rem; padding: 1px 7px; }
+}
+
 /* ── 휴대폰 (≤ 640px): 전용 모바일 UI ── */
 @media (max-width: 640px) {
   :root { --player-h: 0px; }
@@ -7490,6 +7576,20 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
       panel.hidden = panel.getAttribute("data-panel") !== name;
     });
     storeSession("botui_tab", name);
+    // Bot UI 14.3: 탭을 바꾸면 이전 탭에서 내려 둔 스크롤 위치가 남지 않게 항상 맨 위에서 시작한다
+    // (폴드·태블릿에서 페이지 헤더가 상단 바 뒤에 파묻히던 문제 해결 · 모든 화면 폭에서 안전)
+    try {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    } catch (err) {
+      try { window.scrollTo(0, 0); } catch (err2) {}
+    }
+    try {
+      if (document.scrollingElement) { document.scrollingElement.scrollTop = 0; }
+      var mainScroll = document.querySelector(".main-col");
+      if (mainScroll) { mainScroll.scrollTop = 0; }
+      var contentScroll = document.querySelector(".content");
+      if (contentScroll) { contentScroll.scrollTop = 0; }
+    } catch (err3) {}
     scheduleNavGlassPill();
     scheduleMtabGlassPill();
     // 탭을 바꾸면 그 탭의 시계를 즉시 한 번 그린다 (1000ms 틱은 그동안 쉬고 있었음)

@@ -2,6 +2,26 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v14.3",
+      "version": "14.3",
+      "tag": "업데이트",
+      "title": "[Bot UI 14.3] 📱 갤럭시 Z 폴드 펼침 전용 UI · 🔁 반복 재생 0.3초 즉시 시작 — 184px 슬림 사이드바 · 한 줄 상단 바 · 하단 여백 · 2×2 통계 · 탭 스크롤 초기화",
+      "date": "2026-12-27",
+      "summary": "갤럭시 Z 폴드 펼침·태블릿(641~1024px)만의 전용 UI를 새로 만들었어요. PC(≥1025px)와 휴대폰(≤640px) 레이아웃은 한 줄도 바꾸지 않고, @media (min-width: 641px) and (max-width: 1024px) 블록 안에만 모든 폴드 규칙을 넣었어요. 폴드에서는 184px 슬림 사이드바와 한 줄 상단 바(검색창 placeholder 가 잘리지 않게 슬림한 음성 컨트롤 · 불투명 표면)를 쓰고, 관리 페이지 통계는 2×2 그리드로 배치해 '여유 169.4 GB' · '12/27 00:22:52' 같은 값이 3줄로 찢어지지 않아요. 하단 스크롤 여백을 넉넉히 줘서 소식 작성 '등록' 버튼 · 봇 제어 · 소식 목록 마지막 항목이 고정 플레이어 바에 절대 가리지 않고, 탭을 바꾸면 스크롤이 항상 맨 위로 초기화돼 새 탭 헤더가 상단 바 뒤에 파묻히지 않아요. 함께, '반복 재생 너무 느림(노래 끝나고 10~15초)' 문제도 고쳤어요. 한 곡 반복·전체 반복으로 곡을 다시 대기열에 넣을 때 1회차에 남은 직통 스트림 실패 흔적(direct_attempted·direct_retry_count·direct_failed_clients)을 초기화해, 반복 재생도 yt-dlp 파이프(10~15초) 대신 0.3초 직통 스트림(DirectStreamAudioSource)으로 바로 다시 시작해요.",
+      "changes": [
+        "PC·휴대폰 레이아웃 완전 분리 — 새 폴드 규칙 전부를 `@media (min-width: 641px) and (max-width: 1024px)` 전용 블록 하나에 넣어 데스크톱(≥1025px)과 휴대폰(≤640px) CSS·레이아웃은 그대로 둔다. 기존 태블릿 `@media (max-width: 1024px)` 블록 바로 뒤·휴대폰 `@media (max-width: 640px)` 블록 앞에 두어 641~1024px 구간에서만 위 규칙을 덮어쓴다",
+        "184px 슬림 폴드 사이드바 — `:root { --side-w: 184px; }` · `.sidebar { padding: 10px 9px 12px; gap: 7px; }` · 브랜드 28px 아바타 · `.nav-btn { padding: 6px 8px; gap: 6px; }` · `.nav-desc { font-size: 0.61rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }` 로 탭 설명이 줄바꿈 없이 한 줄로 유지되고, `.side-foot` 는 `flex: 0 0 auto` 로 계정 카드와 `⚙️ 설정` 버튼이 플레이어 바 위에 항상 보인다",
+        "한 줄 상단 바 — `.topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 7px 12px; background: var(--glass-sheen), var(--surface-topbar-solid); }` · `.search-shell { flex: 1 1 260px; }` · `.search-input { height: 36px; padding: 0 11px; font-size: clamp(0.76rem, 1.55vw, 0.86rem); }` · `.voice-controls .select { width: clamp(94px, 16vw, 146px); min-width: 0; max-width: 146px; height: 34px; font-size: clamp(0.68rem, 1.5vw, 0.78rem); }` 로 검색창 placeholder `노래 제목, 아티스트 또는 YouTube URL 검색...` 이 폴드 폭에서 잘리지 않고, `채널 입장` 버튼과 음성 선택이 붙어서 줄바꿈되지 않는다. 상단 바 배경은 `--surface-topbar-solid` 로 바꿔 스크롤 내용이 비쳐 보이지 않는다",
+        "하단 스크롤 여백 확대 — `.main-col { padding-bottom: calc(var(--player-h, 72px) + 48px); }`(120px) + `.content { padding: 12px 14px 24px; scroll-padding-bottom: calc(var(--player-h, 72px) + 24px); }` 로 마지막 카드 아래 여유 144px 를 확보해 `📢 소식 작성` 의 `등록` 버튼 · `⚙️ 봇 제어` · 소식 목록 마지막 항목까지 고정 `.player-bar` 위로 깨끗하게 스크롤된다",
+        "관리 페이지 2×2 통계 그리드 — `.stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }` · `.stat-card { padding: 11px 13px; border-radius: 13px; }` · `.stat-card .big { font-size: clamp(17px, 2.4vw, 21px); line-height: 1.25; }` 로 배터리·RAM·저장공간·이전 꺼짐을 2×2로 키워 `여유 169.4 GB` · `12/27 00:22:52 (1분 미만 동안 꺼짐)` 이 3줄로 찢어지지 않는다",
+        "컴팩트 폴드 플레이어 바 — `.player-bar { grid-template-columns: minmax(0, 1fr) minmax(250px, 1.45fr) minmax(0, 0.85fr); gap: 8px; padding: 5px 10px 7px; }` · 36px 썸네일 · 27px 아이콘 · 31px 재생 버튼 · 64px 볼륨 슬라이더 · 작은 타임스탬프로 곡 제목·진행률·재생 버튼·볼륨이 641~1024px 에서도 빽빽하지 않게 들어간다",
+        "탭 전환 스크롤 초기화 — `activateTab()` 이 탭을 바꿀 때마다 `window.scrollTo({ top: 0, left: 0, behavior: \"auto\" })` 를 부르고 `document.scrollingElement` · `.main-col` · `.content` 의 `scrollTop = 0` 으로 되돌려, 이전 탭에서 내려 둔 스크롤 때문에 새 탭 헤더가 상단 바 뒤에 파묻히던 문제를 없앴다 (모든 화면 폭에서 안전 · try/catch 로 구형 환경도 보호)",
+        "테스트 — `test_dashboard_14_3_fold_dedicated_ui_and_tab_scroll_reset` 추가: `@media (min-width: 641px) and (max-width: 1024px)` 전용 블록 위치·`--side-w: 184px`·2×2 `.stat-grid`·하단 패딩 `calc(var(--player-h, 72px) + 48px)`·한 줄 상단 바·컴팩트 플레이어 바·`activateTab()` 스크롤 초기화를 검사하고, PC·휴대폰 블록이 바뀌지 않았는지 확인 + QuickJS 부팅 스모크에서 탭 전환 시 스크롤 리셋 호출 검증",
+        "반복 재생 0.3초 즉시 재시작 — `advance()` 의 `RepeatMode.ONE` · `RepeatMode.ALL` 재대기열 분기에서 `finished.direct_attempted = False` · `finished.direct_retry_count = 0` · `finished.direct_failed_clients.clear()` 로 직통 스트림 재시도 상태를 초기화하고 `seek_seconds` 가 있으면 0 으로 되돌린다. 1회차에 직통 실패 흔적이 남아 2회차부터 느린 `yt-dlp` 파이프(10~15초)로 떨어지던 반복 재생이 매번 `0.3s` 직통 스트림으로 바로 시작된다. `stream_url` 은 신선한 그대로 유지하고, 실제 403 이면 기존 재시도 로직이 새 URL 로 갱신한다. 단위 테스트 `test_repeat_one_and_all_reset_direct_stream_state_for_instant_replay` 가 ONE·ALL 모두에서 초기화·URL 유지·직통 재생을 확인한다",
+        "버전 14.3 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟒.𝟑) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신"
+      ]
+    },
+    {
       "id": "v14.2",
       "version": "14.2",
       "tag": "업데이트",
