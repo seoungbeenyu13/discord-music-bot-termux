@@ -164,7 +164,7 @@ python bot.py
 봇이 켜져 있는 Termux에서 아래를 실행하면 `https://....trycloudflare.com` 주소가 바로 나와요.
 
 ```bash
-pkg install -y cloudflared     # 처음 한 번만 (아래 2번 대체 방법도 있어요)
+pkg install -y cloudflared     # 처음 한 번만 (패키지가 없으면 아래 공식 바이너리 방법)
 ./start_dashboard_tunnel.sh
 ```
 
