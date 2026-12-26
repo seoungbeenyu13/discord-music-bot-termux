@@ -1484,6 +1484,46 @@ def filter_guilds_for_user(
     return [guild for guild in guilds if str(guild.get("id")) in allowed]
 
 
+def compute_uptime_72h_fields(bot: Any, now: float) -> tuple:
+    """상태 탭의 72시간 막대·가동률을 만든다 (Bot UI 12.2).
+
+    봇이 `uptime_history_snapshot(now)` 를 제공하면 그 값을 쓰고,
+    없으면 `bot.uptime_history_path` 파일을 직접 읽는다. 둘 다 없으면
+    기록 이전(unknown) 72칸과 가동률 None 을 돌려준다.
+    """
+    bot_mod = _bot_module()
+    bars: Optional[List[Dict[str, str]]] = None
+    percent: Optional[float] = None
+    snapshot_getter = getattr(bot, "uptime_history_snapshot", None)
+    if callable(snapshot_getter):
+        try:
+            snapshot = snapshot_getter(now)
+            if isinstance(snapshot, dict) and isinstance(snapshot.get("bars"), list):
+                bars = snapshot.get("bars")
+                percent = snapshot.get("percent")
+        except Exception:
+            bars = None
+    if bars is None:
+        path = getattr(bot, "uptime_history_path", None)
+        history: Dict[str, object] = {}
+        if isinstance(path, str) and path.strip():
+            try:
+                history = bot_mod.read_uptime_history(path)
+            except Exception:
+                history = {}
+        bars = bot_mod.build_uptime_history_72h(history, now)
+        percent = bot_mod.compute_uptime_72h_percent(bars)
+    if not isinstance(percent, (int, float)) or isinstance(percent, bool):
+        percent = bot_mod.compute_uptime_72h_percent(bars)
+    if isinstance(percent, bool) or not isinstance(percent, (int, float)):
+        percent = None
+    elif not math.isfinite(float(percent)):
+        percent = None
+    else:
+        percent = round(float(percent), 1)
+    return percent, bars
+
+
 def build_public_status_payload(
     bot: Any,
     guild_id: Optional[int] = None,
@@ -1533,6 +1573,7 @@ def build_public_status_payload(
     first_started_epoch = compute_first_started_at_epoch(bot, start_epoch)
     latency = getattr(bot, "latency", None)
     ping_ms = _coerce_latency_ms(latency)
+    uptime_72h_percent, uptime_history_72h = compute_uptime_72h_fields(bot, now)
 
     user_voice_channel_id, user_voice_channel_name = resolve_user_voice_channel(
         selected_guild, discord_user_id
@@ -1562,6 +1603,8 @@ def build_public_status_payload(
         "uptime_text": bot_mod.format_uptime(uptime_seconds),
         "cumulative_uptime_seconds": int(cumulative_uptime_seconds),
         "cumulative_uptime_text": bot_mod.format_uptime(cumulative_uptime_seconds),
+        "uptime_72h_percent": uptime_72h_percent,
+        "uptime_history_72h": uptime_history_72h,
         "guild_count": len(guilds),
         "connected_voice_count": len(players),
         "playing_count": sum(
@@ -4050,11 +4093,76 @@ h2, h3, p { margin: 0; }
 .toast.ok { background: var(--white); color: var(--ink); }
 __ADMIN_STYLE__
 
-/* 공개 상태 탭 */
-.online-badge { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px; font-size: 0.76rem; font-weight: 800; color: var(--ok); border: 1px solid rgba(52,211,153,0.4); background: rgba(52,211,153,0.1); white-space: nowrap; }
-.online-badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
-.online-badge.offline { color: var(--danger); border-color: rgba(248,113,113,0.4); background: rgba(248,113,113,0.1); }
-.online-badge.offline::before { background: var(--danger); }
+/* 공개 상태 탭 (Bot UI 12.2 — 72시간 가동률·상태 페이지) */
+.status-page {
+  width: 100%; max-width: 960px; margin: 0 auto; padding: 20px 22px 22px;
+  background: var(--surface-card); backdrop-filter: blur(12px);
+  border: 1px solid var(--border); border-radius: 20px;
+  display: flex; flex-direction: column; gap: 16px; min-width: 0;
+}
+.st-head { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
+.st-title-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.st-dot { width: 13px; height: 13px; border-radius: 50%; background: #22c55e; flex: 0 0 13px; box-shadow: 0 0 0 4px rgba(34,197,94,0.16); }
+.st-dot.offline { background: #ef4444; box-shadow: 0 0 0 4px rgba(239,68,68,0.16); }
+.st-title { font-size: 1.45rem; font-weight: 800; letter-spacing: -0.02em; line-height: 1.25; }
+.st-desc { color: var(--muted); font-size: 0.88rem; line-height: 1.5; word-break: keep-all; }
+.st-refresh {
+  appearance: none; display: inline-flex; align-items: center; gap: 6px;
+  height: 36px; padding: 0 14px; border-radius: 10px;
+  border: 1px solid var(--border-strong); background: transparent; color: var(--text);
+  font-size: 0.82rem; font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.st-refresh:hover { background: var(--surface-hover); }
+.st-refresh:active { transform: scale(0.97); }
+.st-divider { width: 100%; height: 1px; border: 0; background: var(--border); margin: 0; }
+.st-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.st-metric {
+  min-width: 0; padding: 14px 16px; border-radius: 14px;
+  background: var(--card-2); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.st-metric h3 { font-size: 0.8rem; font-weight: 700; color: var(--muted); margin: 0; }
+.st-value { font-size: 1.45rem; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; font-variant-numeric: tabular-nums; word-break: break-word; }
+.st-metric .st-sub { margin: 0; font-size: 0.74rem; color: var(--muted); word-break: break-word; }
+.st-timeline-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.st-timeline-labels { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+.st-timeline { position: relative; width: 100%; min-width: 0; }
+.st-bars {
+  display: flex; align-items: stretch; gap: 4px; width: 100%; height: 58px; padding: 8px 10px;
+  background: var(--card-2); border: 1px solid var(--border); border-radius: 12px;
+  overflow: visible;
+}
+.st-bar {
+  appearance: none; flex: 1 1 0; min-width: 2px; height: 100%; padding: 0; border: 0;
+  border-radius: 3px; background: var(--track-bg); cursor: pointer;
+  transform: scaleY(1); transform-origin: center; transition: transform 0.12s ease, filter 0.12s ease, background 0.2s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.st-bar.st-online { background: var(--white); }
+.st-bar.st-partial { background: #6b7280; }
+.st-bar.st-offline { background: #ef4444; }
+.st-bar.st-unknown { background: var(--track-bg); }
+.st-bar:hover, .st-bar.is-active { transform: scaleY(1.08); filter: brightness(1.18); }
+.st-bar:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.st-tooltip {
+  position: absolute; z-index: 6; bottom: calc(100% + 9px); left: 0;
+  transform: translateX(-50%); padding: 6px 10px; border-radius: 8px;
+  background: var(--text); color: var(--bg); font-size: 0.74rem; font-weight: 700;
+  white-space: nowrap; pointer-events: none; box-shadow: var(--shadow-sm);
+  transition: left 0.08s ease;
+}
+.st-tooltip::after {
+  content: ""; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+  border: 5px solid transparent; border-top-color: var(--text);
+}
+.st-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 0.78rem; color: var(--muted); }
+.st-leg { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.st-swatch { width: 11px; height: 11px; border-radius: 3px; flex: 0 0 11px; background: var(--track-bg); }
+.st-swatch.online { background: var(--white); }
+.st-swatch.partial { background: #6b7280; }
+.st-swatch.offline { background: #ef4444; }
+.st-swatch.unknown { background: var(--track-bg); }
+.st-caption { font-size: 0.8rem; color: var(--muted); min-height: 1.2em; font-variant-numeric: tabular-nums; }
 
 /* 모바일 전용 요소 — 기본(데스크톱)에서는 숨김 */
 .mobile-header, .mobile-tabbar, .mini-player, .now-sheet, .sheet-backdrop { display: none; }
@@ -4079,6 +4187,11 @@ __ADMIN_STYLE__
   .player-bar { grid-template-columns: minmax(0, 1fr) minmax(280px, 1.45fr) minmax(0, 0.9fr); gap: 10px; padding: 6px 12px 8px; }
   .pb-right input[type="range"] { width: 72px; }
   .stat-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .status-page { padding: 16px 16px 18px; }
+  .st-value { font-size: 1.18rem; }
+  .st-metric { padding: 12px 13px; }
+  .st-bars { gap: 2px; }
+  .st-bar { min-width: 1px; }
 }
 
 /* ── 휴대폰 (≤ 640px): 전용 모바일 UI ── */
@@ -4160,6 +4273,14 @@ __ADMIN_STYLE__
   .row .btn-white, .row .btn-ghost { flex: 1 1 auto; min-height: 42px; font-size: 0.86rem; border-radius: 10px; }
   .chip { padding: 6px 10px; font-size: 0.76rem; }
   .status-player { flex-direction: column; gap: 2px; font-size: 0.8rem; padding: 8px 10px; }
+  .status-page { padding: 14px 14px 16px; border-radius: 16px; gap: 14px; }
+  .st-title { font-size: 1.3rem; }
+  .st-metrics { grid-template-columns: 1fr; gap: 8px; }
+  .st-metric { padding: 12px 14px; border-radius: 12px; }
+  .st-value { font-size: 1.3rem; }
+  .st-bars { height: 52px; padding: 8px 8px; gap: 2px; }
+  .st-bar { min-width: 1px; border-radius: 2px; }
+  .st-legend { gap: 8px 12px; font-size: 0.74rem; }
   .hint { font-size: 0.72rem; }
 
   /* 데스크톱 하단 플레이어 바 대신 모바일 미니플레이어 + 시트 */
@@ -4324,8 +4445,11 @@ __ADMIN_STYLE__
 /* 라이트 테마 세부 보정 (모바일 규칙 뒤에 둬서 기존 선택자가 먼저 잡히게 한다) */
 [data-theme="light"] .ambient-layer.active { opacity: 0.14; }
 [data-theme="light"] .toast.error { color: #ffffff; }
-[data-theme="light"] .online-badge, [data-theme="light"] .admin-badge { border-color: rgba(21,128,61,0.35); background: rgba(21,128,61,0.08); }
-[data-theme="light"] .online-badge.offline { border-color: rgba(220,38,38,0.35); background: rgba(220,38,38,0.08); }
+[data-theme="light"] .st-bar.st-online, [data-theme="light"] .st-swatch.online { background: #141518; }
+[data-theme="light"] .st-tooltip { box-shadow: 0 6px 18px rgba(17,18,20,0.22); }
+[data-theme="light"] .st-dot { box-shadow: 0 0 0 4px rgba(34,197,94,0.18); }
+[data-theme="light"] .st-dot.offline { box-shadow: 0 0 0 4px rgba(239,68,68,0.18); }
+[data-theme="light"] .admin-badge { border-color: rgba(21,128,61,0.35); background: rgba(21,128,61,0.08); }
 [data-theme="light"] .now-pill.loading { color: #92400e; border-color: rgba(180,83,9,0.35); }
 [data-theme="light"] .settings-modal { box-shadow: 0 18px 50px rgba(17,18,20,0.22); }
 
@@ -4687,6 +4811,9 @@ __ADMIN_STYLE__
     cumulativeBaseAt: 0,
     firstStartedAt: 0,
     firstStartedAtText: "",
+    uptimeHistory: [],
+    uptimeHistorySignature: "",
+    uptimeTooltipIndex: -1,
     seekDragging: false,
     seeking: false,
     seekSeq: 0,
@@ -5530,7 +5657,7 @@ __ADMIN_STYLE__
   }
   setInterval(renderProgress, 250);
 
-  // ----- 공개 상태 탭 (가동일수 · 가동시간 · 핑) -----
+  // ----- 공개 상태 탭 (Bot UI 12.2 — 72시간 가동률 · 연속 가동 · 핑 · 72시간 막대) -----
   var KST_OFFSET_MS = 9 * 3600 * 1000;
   function kstDayIndex(epochMs) {
     return Math.floor((epochMs + KST_OFFSET_MS) / 86400000);
@@ -5564,7 +5691,8 @@ __ADMIN_STYLE__
     var startEl = $("started-at");
     if (startEl) {
       var startDate = state.firstStartedAtText ? state.firstStartedAtText.split(" ")[0] : "";
-      startEl.textContent = "누적 " + fmtUptimeKo(cumulative) + (startDate ? " · " + startDate + " 시작" : "");
+      startEl.textContent = startDate ? startDate + " 시작" : "";
+      startEl.title = "누적 가동시간 " + fmtUptimeKo(cumulative);
     }
     var d = Math.floor(total / 86400);
     var h = Math.floor((total % 86400) / 3600);
@@ -5578,6 +5706,141 @@ __ADMIN_STYLE__
     setText("uptime-clock", clock);
   }
   setInterval(renderUptime, 1000);
+
+  // ----- 72시간 가동 막대 타임라인 (마우스 호버 툴팁 · 터치/키보드 포커스) -----
+  var UPTIME_STATES = ["online", "partial", "offline", "unknown"];
+  function uptimeBarText(index) {
+    var item = state.uptimeHistory[index];
+    if (!item) { return ""; }
+    return (item.hour_label || "") + " · " + (item.label || "");
+  }
+  function uptimeBarsSignature(bars) {
+    var parts = [];
+    for (var i = 0; i < bars.length; i++) {
+      var item = bars[i] || {};
+      parts.push((item.hour_label || "") + "|" + (item.state || "") + "|" + (item.label || ""));
+    }
+    return parts.join(";");
+  }
+  function updateUptimeCaptionDefault() {
+    var index = -1;
+    for (var i = state.uptimeHistory.length - 1; i >= 0; i--) {
+      var item = state.uptimeHistory[i];
+      if (item && item.state && item.state !== "unknown") { index = i; break; }
+    }
+    setText("uptime-caption", index >= 0 ? uptimeBarText(index) : "시간별 가동 기록 없음");
+  }
+  function clearUptimeActiveBars() {
+    var box = $("uptime-bars");
+    if (!box) { return; }
+    var active = box.querySelectorAll(".st-bar.is-active");
+    for (var i = 0; i < active.length; i++) { active[i].classList.remove("is-active"); }
+  }
+  function hideUptimeTip() {
+    state.uptimeTooltipIndex = -1;
+    var tip = $("uptime-tooltip");
+    if (tip) { tip.hidden = true; }
+    clearUptimeActiveBars();
+  }
+  function showUptimeTip(index) {
+    if (index < 0 || index >= state.uptimeHistory.length) { return; }
+    state.uptimeTooltipIndex = index;
+    var box = $("uptime-bars");
+    var tip = $("uptime-tooltip");
+    var text = uptimeBarText(index);
+    if (!box) { return; }
+    var bars = box.querySelectorAll(".st-bar");
+    clearUptimeActiveBars();
+    var active = bars[index];
+    if (active) { active.classList.add("is-active"); }
+    if (tip && active) {
+      tip.textContent = text;
+      tip.hidden = false;
+      var center = active.offsetLeft + active.offsetWidth / 2;
+      var half = tip.offsetWidth / 2;
+      var minCenter = half + 4;
+      var maxCenter = Math.max(minCenter, box.offsetWidth - half - 4);
+      center = Math.max(minCenter, Math.min(maxCenter, center));
+      tip.style.left = Math.round(center) + "px";
+    }
+    setText("uptime-caption", text);
+  }
+  function renderUptimeHistory(bars) {
+    var list = [];
+    if (Object.prototype.toString.call(bars) === "[object Array]") {
+      for (var i = 0; i < bars.length && i < 72; i++) {
+        var raw = bars[i] || {};
+        var st = String(raw.state || "unknown");
+        if (UPTIME_STATES.indexOf(st) < 0) { st = "unknown"; }
+        list.push({ hour_label: String(raw.hour_label || ""), state: st, label: String(raw.label || "") });
+      }
+    }
+    state.uptimeHistory = list;
+    var sig = uptimeBarsSignature(list);
+    if (sig === state.uptimeHistorySignature) {
+      if (state.uptimeTooltipIndex >= 0 && state.uptimeTooltipIndex < list.length) {
+        showUptimeTip(state.uptimeTooltipIndex);
+      }
+      return;
+    }
+    state.uptimeHistorySignature = sig;
+    var box = $("uptime-bars");
+    if (!box) { return; }
+    box.replaceChildren();
+    for (var k = 0; k < list.length; k++) {
+      var item = list[k];
+      var bar = document.createElement("button");
+      bar.type = "button";
+      bar.className = "st-bar st-" + item.state;
+      bar.setAttribute("data-index", String(k));
+      bar.setAttribute("aria-label", item.hour_label + " · " + item.label);
+      box.appendChild(bar);
+    }
+    if (state.uptimeTooltipIndex >= 0 && state.uptimeTooltipIndex < list.length) {
+      showUptimeTip(state.uptimeTooltipIndex);
+    } else {
+      hideUptimeTip();
+      updateUptimeCaptionDefault();
+    }
+  }
+  function initUptimeTimeline() {
+    var box = $("uptime-bars");
+    if (!box) { return; }
+    function indexFromEvent(ev) {
+      var target = ev && ev.target;
+      if (!target || !target.closest) { return -1; }
+      var bar = target.closest(".st-bar");
+      if (!bar || !box.contains(bar)) { return -1; }
+      var idx = Number(bar.getAttribute("data-index"));
+      return isFinite(idx) ? idx : -1;
+    }
+    // 마우스 포인터를 막대 위에 얹기만 해도(클릭 없이) 툴팁이 즉시 뜨고, 막대 사이를 옮기면 따라 움직인다
+    box.addEventListener("mouseover", function (ev) {
+      var idx = indexFromEvent(ev);
+      if (idx >= 0) { showUptimeTip(idx); }
+    });
+    box.addEventListener("pointerdown", function (ev) {
+      var idx = indexFromEvent(ev);
+      if (idx >= 0) { showUptimeTip(idx); }
+    });
+    box.addEventListener("focusin", function (ev) {
+      var idx = indexFromEvent(ev);
+      if (idx >= 0) { showUptimeTip(idx); }
+    });
+    box.addEventListener("mouseleave", hideUptimeTip);
+    box.addEventListener("focusout", hideUptimeTip);
+    document.addEventListener("pointerdown", function (ev) {
+      var target = ev && ev.target;
+      if (target && target.closest && target.closest("#uptime-bars")) { return; }
+      hideUptimeTip();
+    });
+    var refreshBtn = $("status-refresh-btn");
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", function () {
+        refreshStatus(true);
+      });
+    }
+  }
 
   function applyPublicStatus(data) {
     var uptime = Number(data.uptime_seconds);
@@ -5593,13 +5856,19 @@ __ADMIN_STYLE__
     if (Number(data.first_started_at) > 0) { state.firstStartedAt = Number(data.first_started_at); }
     state.firstStartedAtText = data.first_started_at_text || data.started_at_text || "";
     renderUptime();
-    setText("ping-main", (data.ping_ms === null || data.ping_ms === undefined) ? "측정 중" : data.ping_ms + " ms");
-    var badge = $("online-badge");
-    if (badge) {
-      var online = data.ping_ms !== null && data.ping_ms !== undefined;
-      badge.classList.toggle("offline", !online);
-      badge.textContent = online ? "온라인" : "오프라인";
+    // 최근 72시간 가동률 — 기록이 하나도 없으면 "-"
+    var percent = data.uptime_72h_percent;
+    if (percent === null || percent === undefined || !isFinite(Number(percent))) {
+      setText("uptime-72h-percent", "-");
+    } else {
+      setText("uptime-72h-percent", Number(percent).toFixed(1) + "%");
     }
+    renderUptimeHistory(data.uptime_history_72h || []);
+    setText("ping-main", (data.ping_ms === null || data.ping_ms === undefined) ? "-" : data.ping_ms + " ms");
+    var online = data.ping_ms !== null && data.ping_ms !== undefined;
+    var dot = $("status-dot");
+    if (dot) { dot.classList.toggle("offline", !online); }
+    setText("status-title", online ? "정상 가동 중" : "봇 연결 대기 중");
   }
 
   function updateMuteIcon(volume) {
@@ -6361,6 +6630,7 @@ __ADMIN_STYLE__
   }
 
   if (typeof initAdminParts === "function") { initAdminParts(); }
+  initUptimeTimeline();
   initGates();
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden) {
@@ -6383,27 +6653,48 @@ __ADMIN_SCRIPT__
 # ---------------------------------------------------------------------------
 # 공개 / 관리자 화면 조각 (render_dashboard_html 이 토큰 자리에 끼워 넣는다)
 # ---------------------------------------------------------------------------
-STATUS_PANEL_HTML = """<div class="panel-head">
-  <h2>📊 상태</h2>
-  <span class="online-badge" id="online-badge">온라인</span>
-</div>
-<section class="stat-grid" aria-label="봇 상태">
-  <article class="stat-card">
-    <h3>📅 가동일수</h3>
-    <p class="big" id="uptime-days">—</p>
-    <p class="sub" id="started-at">—</p>
-  </article>
-  <article class="stat-card">
-    <h3>⏱️ 가동시간</h3>
-    <p class="big" id="uptime-clock">—</p>
-    <p class="sub">이번 실행 · 실시간으로 올라가요</p>
-  </article>
-  <article class="stat-card">
-    <h3>📡 핑</h3>
-    <p class="big" id="ping-main">—</p>
-    <p class="sub" id="ping-sub">디스코드 웹소켓 지연</p>
-  </article>
-</section>"""
+STATUS_PANEL_HTML = """<div class="status-page" id="status-page">
+  <header class="st-head">
+    <div class="st-title-row">
+      <span class="st-dot offline" id="status-dot" aria-hidden="true"></span>
+      <span class="sr-only">온라인 상태 표시등</span>
+      <h2 class="st-title" id="status-title">봇 연결 대기 중</h2>
+    </div>
+    <p class="st-desc">누구나 열람 가능한 최근 3일(72시간) 봇 가동 및 점검 기록입니다.</p>
+    <button type="button" class="st-refresh" id="status-refresh-btn" aria-label="상태 새로고침">↻ 새로고침</button>
+  </header>
+  <hr class="st-divider">
+  <section class="st-metrics" aria-label="봇 상태 요약">
+    <article class="st-metric">
+      <h3>최근 72시간 가동률</h3>
+      <p class="st-value" id="uptime-72h-percent">-</p>
+    </article>
+    <article class="st-metric">
+      <h3>현재 연속 가동 시간</h3>
+      <p class="st-value" id="uptime-clock">-</p>
+      <p class="st-sub" title="누적 가동시간 · 가동일수">누적 <span id="uptime-days">-</span> · <span id="started-at">—</span></p>
+      <span class="sr-only">이번 실행 · 실시간으로 올라가요</span>
+    </article>
+    <article class="st-metric">
+      <h3>Discord 게이트웨이 핑</h3>
+      <p class="st-value" id="ping-main" title="디스코드 웹소켓 지연">-</p>
+    </article>
+  </section>
+  <section class="st-timeline-section" aria-label="72시간 가동 기록">
+    <div class="st-timeline-labels"><span>72시간 전 (3일 전)</span><span>현재</span></div>
+    <div class="st-timeline" id="uptime-timeline">
+      <div class="st-tooltip" id="uptime-tooltip" role="tooltip" hidden></div>
+      <div class="st-bars" id="uptime-bars" role="group" aria-label="72시간 가동 막대"></div>
+    </div>
+    <div class="st-legend" aria-label="범례">
+      <span class="st-leg"><i class="st-swatch online" aria-hidden="true"></i>정상 가동</span>
+      <span class="st-leg"><i class="st-swatch partial" aria-hidden="true"></i>재시작 / 점검 (일부 가동)</span>
+      <span class="st-leg"><i class="st-swatch offline" aria-hidden="true"></i>오프라인 (꺼짐)</span>
+      <span class="st-leg"><i class="st-swatch unknown" aria-hidden="true"></i>기록 이전</span>
+    </div>
+    <p class="st-caption" id="uptime-caption" aria-live="polite">시간별 가동 기록 없음</p>
+  </section>
+</div>"""
 
 GATE_ADMIN_HTML = """<div class="card gate-card">
   <div class="gate-icon" aria-hidden="true">🔒</div>

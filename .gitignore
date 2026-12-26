@@ -11,3 +11,4 @@ cookies.txt
 .update_allowed_users.json
 .dashboard_secret
 .notices.json
+.uptime_history.json

@@ -68,7 +68,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "12.1"
+DEFAULT_BOT_UI_VERSION = "12.2"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -101,7 +101,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(12.1)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(12.2)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -112,19 +112,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 12.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 12.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -3586,6 +3586,27 @@ STATUS_FILE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), ".bot_status.json"
 )
 STATUS_HEARTBEAT_SECONDS = 30.0  # 실행 중 생존 시각을 기록하는 주기(초)
+# 72시간 가동 이력 (Bot UI 12.2) — 시간대별 온라인 틱·재시작·꺼짐 기록
+UPTIME_HISTORY_FILE_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), ".uptime_history.json"
+)
+UPTIME_HISTORY_WINDOW_HOURS = 72   # 상태 페이지에 보여 주는 시간대 막대 수
+UPTIME_HISTORY_RETENTION_HOURS = 96  # 이보다 오래된 시간대는 지워 파일을 작게 유지
+UPTIME_STATE_ONLINE = "online"
+UPTIME_STATE_PARTIAL = "partial"
+UPTIME_STATE_OFFLINE = "offline"
+UPTIME_STATE_UNKNOWN = "unknown"
+UPTIME_STATE_LABELS = {
+    UPTIME_STATE_ONLINE: "정상 가동",
+    UPTIME_STATE_PARTIAL: "재시작 / 점검 (일부 가동)",
+    UPTIME_STATE_OFFLINE: "오프라인 (꺼짐)",
+    UPTIME_STATE_UNKNOWN: "기록 이전",
+}
+UPTIME_STATE_WEIGHTS = {
+    UPTIME_STATE_ONLINE: 1.0,
+    UPTIME_STATE_PARTIAL: 0.5,
+    UPTIME_STATE_OFFLINE: 0.0,
+}
 BATTERY_SYS_DIR = "/sys/class/power_supply/battery"
 TERMUX_BATTERY_STATUS_TIMEOUT_SECONDS = 4.0  # termux-battery-status CLI 최대 대기(초)
 LOW_BATTERY_THRESHOLD_PERCENT = 15   # 이 값 미만으로 떨어지면 배터리 부족 알림
@@ -4262,6 +4283,298 @@ def extract_last_offline_at(record: Dict[str, object]) -> Optional[float]:
     if stopped_at is not None and (last_alive_at is None or stopped_at >= last_alive_at):
         return stopped_at
     return last_alive_at
+
+
+# ---------------------------------------------------------------------------
+# 72시간 가동 이력 (.uptime_history.json · Bot UI 12.2)
+#   - 시간대 키: 에포크 초 // 3600 정수 (UTC·KST 공통 — 9시간 차이라 경계가 같다)
+#   - 버킷 하나 = {"online": 틱 수, "restarts": 횟수, "shutdowns": 횟수, "offline": 0/1}
+#   - 상태: online(정상 가동) / partial(재시작·점검) / offline(꺼짐) / unknown(기록 이전)
+# ---------------------------------------------------------------------------
+def uptime_hour_key(epoch: object) -> int:
+    """에포크 초를 시간대 정수로 내림한다."""
+    value = _coerce_epoch(epoch)
+    if value is None:
+        return 0
+    return int(math.floor(value / 3600.0))
+
+
+def _coerce_hour_key(value: object) -> Optional[int]:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        key = value
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        key = int(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text.isdigit():
+            return None
+        key = int(text)
+    else:
+        return None
+    return key if key >= 0 else None
+
+
+def _empty_uptime_history() -> Dict[str, object]:
+    return {"first_hour": None, "hours": {}}
+
+
+def _new_uptime_entry() -> Dict[str, int]:
+    return {"online": 0, "restarts": 0, "shutdowns": 0, "offline": 0}
+
+
+def _normalize_uptime_entry(raw: object) -> Optional[Dict[str, int]]:
+    if not isinstance(raw, dict):
+        return None
+    entry: Dict[str, int] = {}
+    for name in ("online", "restarts", "shutdowns", "offline"):
+        value = raw.get(name, 0)
+        if isinstance(value, bool):
+            value = 1 if value else 0
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            value = 0
+        entry[name] = max(0, int(value))
+    return entry
+
+
+def read_uptime_history(path: Optional[str] = None) -> Dict[str, object]:
+    """`.uptime_history.json` 을 읽는다. 없거나 깨져 있으면 빈 기록."""
+    target = path or UPTIME_HISTORY_FILE_PATH
+    history = _empty_uptime_history()
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return history
+    if not isinstance(data, dict):
+        return history
+    hours: Dict[int, Dict[str, int]] = {}
+    raw_hours = data.get("hours")
+    if isinstance(raw_hours, dict):
+        for key, raw_entry in raw_hours.items():
+            hour = _coerce_hour_key(key)
+            entry = _normalize_uptime_entry(raw_entry)
+            if hour is not None and entry is not None:
+                hours[hour] = entry
+    first_hour = _coerce_hour_key(data.get("first_hour"))
+    if first_hour is None and hours:
+        first_hour = min(hours)
+    history["first_hour"] = first_hour
+    history["hours"] = hours
+    return history
+
+
+def write_uptime_history(
+    history: Dict[str, object], path: Optional[str] = None
+) -> bool:
+    """`.uptime_history.json` 을 원자적으로 저장한다(tmp 파일 → os.replace)."""
+    if not isinstance(history, dict):
+        return False
+    target = path or UPTIME_HISTORY_FILE_PATH
+    hours: Dict[str, Dict[str, int]] = {}
+    raw_hours = history.get("hours")
+    if isinstance(raw_hours, dict):
+        for key, raw_entry in raw_hours.items():
+            hour = _coerce_hour_key(key)
+            entry = _normalize_uptime_entry(raw_entry)
+            if hour is not None and entry is not None:
+                hours[str(hour)] = entry
+    payload = {
+        "first_hour": _coerce_hour_key(history.get("first_hour")),
+        "hours": {key: hours[key] for key in sorted(hours, key=int)},
+    }
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, separators=(",", ":"))
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
+def record_uptime_activity(
+    history: Dict[str, object],
+    epoch: object,
+    *,
+    online: int = 0,
+    restarts: int = 0,
+    shutdowns: int = 0,
+) -> Optional[int]:
+    """지정한 시간대 버킷에 온라인 틱·재시작·정상 종료 횟수를 더한다."""
+    value = _coerce_epoch(epoch)
+    if value is None or not isinstance(history, dict):
+        return None
+    hour = uptime_hour_key(value)
+    hours = history.setdefault("hours", {})
+    if not isinstance(hours, dict):
+        hours = {}
+        history["hours"] = hours
+    entry = hours.get(hour)
+    if not isinstance(entry, dict):
+        entry = _new_uptime_entry()
+        hours[hour] = entry
+    entry["online"] = max(0, int(entry.get("online", 0) or 0)) + max(0, int(online))
+    entry["restarts"] = max(0, int(entry.get("restarts", 0) or 0)) + max(0, int(restarts))
+    entry["shutdowns"] = max(0, int(entry.get("shutdowns", 0) or 0)) + max(0, int(shutdowns))
+    entry["offline"] = max(0, int(entry.get("offline", 0) or 0))
+    first_hour = _coerce_hour_key(history.get("first_hour"))
+    if first_hour is None or hour < first_hour:
+        history["first_hour"] = hour
+    return hour
+
+
+def fill_uptime_gap(
+    history: Dict[str, object],
+    last_alive_epoch: object,
+    now_epoch: object,
+    *,
+    window_hours: int = UPTIME_HISTORY_WINDOW_HOURS,
+) -> List[int]:
+    """마지막 생존 시각과 지금 사이의 빈 시간대(최근 72시간 안)를 오프라인으로 채운다."""
+    last_value = _coerce_epoch(last_alive_epoch)
+    now_value = _coerce_epoch(now_epoch)
+    if last_value is None or now_value is None or not isinstance(history, dict):
+        return []
+    last_hour = uptime_hour_key(last_value)
+    now_hour = uptime_hour_key(now_value)
+    if last_hour >= now_hour:
+        return []
+    earliest = now_hour - max(1, int(window_hours)) + 1
+    start = max(last_hour + 1, earliest)
+    hours = history.setdefault("hours", {})
+    if not isinstance(hours, dict):
+        hours = {}
+        history["hours"] = hours
+    filled: List[int] = []
+    for hour in range(start, now_hour):
+        if hours.get(hour) is None:
+            entry = _new_uptime_entry()
+            entry["offline"] = 1
+            hours[hour] = entry
+            filled.append(hour)
+    if filled:
+        first_hour = _coerce_hour_key(history.get("first_hour"))
+        smallest = min(filled)
+        if first_hour is None or smallest < first_hour:
+            history["first_hour"] = smallest
+    return filled
+
+
+def prune_uptime_history(
+    history: Dict[str, object],
+    now_epoch: object,
+    *,
+    retention_hours: int = UPTIME_HISTORY_RETENTION_HOURS,
+) -> int:
+    """보존 기간(기본 96시간)보다 오래된 시간대 기록을 지운다."""
+    now_value = _coerce_epoch(now_epoch)
+    if now_value is None or not isinstance(history, dict):
+        return 0
+    hours = history.get("hours")
+    if not isinstance(hours, dict):
+        return 0
+    cutoff = uptime_hour_key(now_value) - max(1, int(retention_hours)) + 1
+    stale = [key for key in hours if isinstance(key, int) and key < cutoff]
+    for key in stale:
+        del hours[key]
+    return len(stale)
+
+
+def classify_uptime_hour(
+    entry: object, hour: Optional[int] = None, first_hour: Optional[int] = None
+) -> str:
+    """시간대 버킷 하나의 상태를 online/partial/offline/unknown 중 하나로 정한다."""
+    if not isinstance(entry, dict):
+        if hour is not None and first_hour is not None and hour >= first_hour:
+            return UPTIME_STATE_OFFLINE
+        return UPTIME_STATE_UNKNOWN
+    try:
+        restarts = int(entry.get("restarts", 0) or 0)
+        online = int(entry.get("online", 0) or 0)
+        shutdowns = int(entry.get("shutdowns", 0) or 0)
+        offline = int(entry.get("offline", 0) or 0)
+    except (TypeError, ValueError):
+        return UPTIME_STATE_UNKNOWN
+    if restarts > 0:
+        return UPTIME_STATE_PARTIAL
+    if online > 0 or shutdowns > 0:
+        return UPTIME_STATE_ONLINE
+    if offline > 0:
+        return UPTIME_STATE_OFFLINE
+    return UPTIME_STATE_OFFLINE
+
+
+def format_uptime_hour_label(hour: int) -> str:
+    """시간대 정수를 KST `12/26 20시` 표기로 바꾼다."""
+    try:
+        moment = datetime.fromtimestamp(int(hour) * 3600, tz=KST)
+    except (OverflowError, OSError, TypeError, ValueError):
+        return ""
+    return moment.strftime("%m/%d %H시")
+
+
+def build_uptime_history_72h(
+    history: Optional[Dict[str, object]],
+    now_epoch: Optional[object] = None,
+    *,
+    window_hours: int = UPTIME_HISTORY_WINDOW_HOURS,
+) -> List[Dict[str, str]]:
+    """최근 72시간(KST 시간대) 막대 목록 — 가장 오래된 시간이 왼쪽, 현재 시간이 오른쪽."""
+    now_value = _coerce_epoch(now_epoch)
+    if now_value is None:
+        now_value = time.time()
+    now_hour = uptime_hour_key(now_value)
+    hours: Dict[int, Dict[str, int]] = {}
+    first_hour: Optional[int] = None
+    if isinstance(history, dict):
+        raw_hours = history.get("hours")
+        if isinstance(raw_hours, dict):
+            for key, raw_entry in raw_hours.items():
+                hour = _coerce_hour_key(key)
+                entry = _normalize_uptime_entry(raw_entry)
+                if hour is not None and entry is not None:
+                    hours[hour] = entry
+        first_hour = _coerce_hour_key(history.get("first_hour"))
+    if first_hour is None and hours:
+        first_hour = min(hours)
+    bars: List[Dict[str, str]] = []
+    for hour in range(now_hour - max(1, int(window_hours)) + 1, now_hour + 1):
+        state = classify_uptime_hour(hours.get(hour), hour, first_hour)
+        bars.append(
+            {
+                "hour_label": format_uptime_hour_label(hour),
+                "state": state,
+                "label": UPTIME_STATE_LABELS.get(state, ""),
+            }
+        )
+    return bars
+
+
+def compute_uptime_72h_percent(bars: object) -> Optional[float]:
+    """72시간 막대에서 가동률(%)을 계산한다 — online 1.0 · partial 0.5 · offline 0.0, unknown 제외."""
+    if not isinstance(bars, (list, tuple)):
+        return None
+    total = 0.0
+    counted = 0
+    for bar in bars:
+        if not isinstance(bar, dict):
+            continue
+        weight = UPTIME_STATE_WEIGHTS.get(str(bar.get("state") or ""))
+        if weight is None:
+            continue
+        total += weight
+        counted += 1
+    if counted <= 0:
+        return None
+    return round(total * 100.0 / counted, 1)
 
 
 def format_voice_text(voice_clients, guild_count: int) -> str:
@@ -7445,6 +7758,8 @@ class MusicBot(commands.Bot):
         self.prior_uptime_seconds: float = 0.0
         # 마지막으로 꺼져 있던 시각·시간 (.bot_status.json 에서 읽어 채운다)
         self.status_file_path: str = STATUS_FILE_PATH
+        # 72시간 가동 이력 파일 (.uptime_history.json · Bot UI 12.2)
+        self.uptime_history_path: str = UPTIME_HISTORY_FILE_PATH
         self.last_offline_at: Optional[float] = None
         self.last_downtime_seconds: Optional[float] = None
         self._status_tracking: bool = False
@@ -9882,6 +10197,16 @@ class MusicBot(commands.Bot):
             last_alive_at=current,
             **self.status_uptime_fields(),
         )
+        # 72시간 가동 이력: 꺼져 있던 빈 시간대는 offline 으로 채우고, 이번 시간대를 online 틱으로 연다
+        try:
+            history = read_uptime_history(self.uptime_history_path)
+            if offline_at is not None and offline_at <= current:
+                fill_uptime_gap(history, offline_at, current)
+            record_uptime_activity(history, current, online=1)
+            prune_uptime_history(history, current)
+            write_uptime_history(history, self.uptime_history_path)
+        except Exception:
+            logger.debug("업타임 이력 시작 기록 중 오류(무시)", exc_info=True)
         if self.last_offline_at is not None:
             logger.info(
                 "이전 종료: %s (%s 동안 꺼짐)",
@@ -9889,22 +10214,59 @@ class MusicBot(commands.Bot):
                 format_downtime(self.last_downtime_seconds),
             )
 
+    def record_uptime_tick(
+        self,
+        now: Optional[float] = None,
+        *,
+        online: int = 0,
+        restarts: int = 0,
+        shutdowns: int = 0,
+    ) -> bool:
+        """72시간 가동 이력의 현재 시간대 버킷에 틱·재시작·종료를 더하고 저장한다."""
+        current = time.time() if now is None else now
+        try:
+            history = read_uptime_history(self.uptime_history_path)
+            record_uptime_activity(
+                history, current, online=online, restarts=restarts, shutdowns=shutdowns
+            )
+            prune_uptime_history(history, current)
+            return write_uptime_history(history, self.uptime_history_path)
+        except Exception:
+            logger.debug("업타임 이력 기록 중 오류(무시)", exc_info=True)
+            return False
+
+    def mark_uptime_restart_event(self, now: Optional[float] = None) -> bool:
+        """정상 재시작(?업데이트·?재시작·웹 재시작) 직전에 현재 시간대를 partial 로 표시한다."""
+        return self.record_uptime_tick(now, restarts=1)
+
+    def uptime_history_snapshot(self, now: Optional[float] = None) -> Dict[str, object]:
+        """상태 페이지용 최근 72시간 막대와 가동률을 만든다."""
+        current = time.time() if now is None else float(now)
+        history = read_uptime_history(self.uptime_history_path)
+        bars = build_uptime_history_72h(history, current)
+        return {"percent": compute_uptime_72h_percent(bars), "bars": bars}
+
     def write_alive_heartbeat(self, now: Optional[float] = None) -> bool:
         current = time.time() if now is None else now
-        return write_status_record(
+        written = write_status_record(
             self.status_file_path,
             last_alive_at=current,
             **self.status_uptime_fields(),
         )
+        # 30초 하트비트마다 현재 시간대를 online 틱으로 센다
+        self.record_uptime_tick(current, online=1)
+        return written
 
     def mark_clean_shutdown(self, now: Optional[float] = None) -> bool:
         current = time.time() if now is None else now
-        return write_status_record(
+        written = write_status_record(
             self.status_file_path,
             last_alive_at=current,
             stopped_at=current,
             **self.status_uptime_fields(),
         )
+        self.record_uptime_tick(current, online=1, shutdowns=1)
+        return written
 
     async def _status_heartbeat_loop(self) -> None:
         loop = asyncio.get_running_loop()
@@ -10058,7 +10420,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -10194,6 +10556,8 @@ class MusicBot(commands.Bot):
 
     async def restart_after_update(self) -> None:
         """정상 종료 표시를 남기고 봇을 정리한 뒤 같은 인자로 프로세스를 다시 실행한다."""
+        # 재시작이 있는 시간대는 72시간 가동 이력에서 '재시작 / 점검 (일부 가동)' 으로 남긴다.
+        self.mark_uptime_restart_event()
         # 재시작 직전에 정상 종료 시각을 남겨 ?상태 가 크래시로 보지 않게 한다.
         self.mark_clean_shutdown()
         try:

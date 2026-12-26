@@ -3750,7 +3750,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 12.1"
+    assert lines[1] == "음악 명령어 · Bot UI 12.2"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3844,7 +3844,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 12.1"
+    assert embed.title == "음악 명령어 · Bot UI 12.2"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3893,21 +3893,21 @@ HELP_FEATURE_FIELDS = {
 
 
 def test_bot_ui_10_0_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "12.1"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.1"
-    assert bot_module.load_bot_ui_version() == "12.1"
-    assert bot_module.format_bot_ui_version() == "Bot UI 12.1"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*"
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "12.2"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.2"
+    assert bot_module.load_bot_ui_version() == "12.2"
+    assert bot_module.format_bot_ui_version() == "Bot UI 12.2"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 12.1"
+    assert embed.title == "음악 명령어 · Bot UI 12.2"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3931,7 +3931,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 12.1"
+    assert embed.title == "기능 명령어 · Bot UI 12.2"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3965,7 +3965,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 12.1"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 12.2"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3976,24 +3976,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 12.1"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 12.2"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 12.1", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 12.1", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 12.1", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 12.1", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 12.1", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 12.1", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 12.1", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 12.1", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 12.1", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 12.1", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 12.1", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -7129,6 +7129,7 @@ def test_handle_search_survives_web_search_exception(monkeypatch):
 def _status_bot_with_tmp_file(tmp_path, name: str = "리마인"):
     bot = _make_bot_with_fake_user(name)
     bot.status_file_path = str(tmp_path / ".bot_status.json")
+    bot.uptime_history_path = str(tmp_path / ".uptime_history.json")
     return bot
 
 
@@ -7730,6 +7731,7 @@ def test_accumulated_uptime_persists_across_restarts_without_double_counting(
     )
     bot = _make_bot_with_fake_user("리마인")
     bot.status_file_path = str(status_path)
+    bot.uptime_history_path = str(tmp_path / ".uptime_history.json")
     bot.record_startup_status(now=1100.0)
     assert bot.first_started_at == first_started
     assert bot.prior_uptime_seconds == 5000.0
@@ -7762,6 +7764,7 @@ def test_accumulated_uptime_persists_across_restarts_without_double_counting(
     # 재시작한 새 봇은 저장된 기준일·누적 가동시간을 이어받아 세션 시간을 더한다
     restarted = _make_bot_with_fake_user("리마인")
     restarted.status_file_path = str(status_path)
+    restarted.uptime_history_path = str(tmp_path / ".uptime_history.json")
     restarted.record_startup_status(now=1600.0)
     assert restarted.first_started_at == first_started
     assert restarted.prior_uptime_seconds == pytest.approx(5000.0 + 3720.0)
@@ -7791,6 +7794,7 @@ def test_close_also_checkpoints_accumulated_uptime(tmp_path, monkeypatch):
     )
     bot = _make_bot_with_fake_user("리마인")
     bot.status_file_path = str(status_path)
+    bot.uptime_history_path = str(tmp_path / ".uptime_history.json")
     bot.record_startup_status(now=1100.0)
     monkeypatch.setattr(bot_module.time, "monotonic", lambda: bot.started_at + 600.0)
     monkeypatch.setattr(bot_module.time, "time", lambda: 1700.0)
@@ -11473,6 +11477,7 @@ def _make_owner_update_bot(monkeypatch, tmp_path, owner_id: int = 1):
     bot = _make_bot_with_fake_user()
     bot.owner_id = owner_id
     bot.status_file_path = str(tmp_path / ".bot_status.json")
+    bot.uptime_history_path = str(tmp_path / ".uptime_history.json")
     return bot
 
 
@@ -13361,10 +13366,10 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
 
 def test_version_file_exists_with_10_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "12.1\n"
-    assert bot_module.load_bot_ui_version() == "12.1"
-    assert bot_module.format_bot_ui_version() == "Bot UI 12.1"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.1"
+    assert version_path.read_text(encoding="utf-8") == "12.2\n"
+    assert bot_module.load_bot_ui_version() == "12.2"
+    assert bot_module.format_bot_ui_version() == "Bot UI 12.2"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.2"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -13372,17 +13377,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  12.1  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "12.1"
+    version_file.write_text("  12.2  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "12.2"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "12.1"
+    assert bot_module.load_bot_ui_version() == "12.2"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "12.1"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "12.2"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "12.1"
+    assert bot_module.load_bot_ui_version(str(missing)) == "12.2"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -13394,13 +13399,13 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(12.1)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*"
+    # version 생략 시 VERSION 파일(12.2)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -13453,7 +13458,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -13492,7 +13497,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -13538,8 +13543,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
     assert bot._startup_greeting_sent is True
 
 
@@ -13590,7 +13595,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟏*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -13661,7 +13666,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 12.1"
+    assert _embed_fields(embed)["버전"] == "Bot UI 12.2"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -13680,7 +13685,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "12.1" in readme
+    assert "12.2" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -13694,7 +13699,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟏𝟐.𝟏*" in env_example
+    assert "*𝟏𝟐.𝟐*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -14925,14 +14930,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 12.1)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 12.2)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 12.1)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 12.2)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -14978,7 +14983,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 12.1)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 12.2)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -15024,7 +15029,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 12.1)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 12.2)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -17835,3 +17840,136 @@ def test_advance_direct_stream_retries_at_most_twice_then_falls_back_to_pipe(
         for m in messages
     )
     assert any("yt-dlp 파이프로 폴백" in m for m in messages)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 12.2 — 72시간 가동 이력 (.uptime_history.json) · 가동률 계산
+# ---------------------------------------------------------------------------
+def _kst_epoch(y, m, d, hh=0, mm=0):
+    return datetime(y, m, d, hh, mm, tzinfo=timezone(timedelta(hours=9))).timestamp()
+
+
+def test_uptime_history_online_ticks_roundtrip_and_72_bars(tmp_path):
+    bot = _status_bot_with_tmp_file(tmp_path)
+    base = _kst_epoch(2026, 12, 26, 20, 10)
+    bot.record_startup_status(now=base)
+    bot.write_alive_heartbeat(now=base + 30)
+    bot.write_alive_heartbeat(now=base + 60)
+
+    history = bot_module.read_uptime_history(bot.uptime_history_path)
+    hour = bot_module.uptime_hour_key(base)
+    assert history["first_hour"] == hour
+    assert history["hours"][hour]["online"] == 3
+    assert history["hours"][hour]["restarts"] == 0
+
+    bars = bot_module.build_uptime_history_72h(history, base + 600)
+    assert len(bars) == 72
+    assert all(set(bar) == {"hour_label", "state", "label"} for bar in bars)
+    assert [b["state"] for b in bars] == ["unknown"] * 71 + ["online"]
+    assert bars[-1]["hour_label"] == "12/26 20시"
+    assert bars[-1]["label"] == "정상 가동"
+    assert bars[0]["label"] == "기록 이전"
+    # 기록 전(unknown) 시간대는 가동률에서 제외된다
+    assert bot_module.compute_uptime_72h_percent(bars) == 100.0
+    snapshot = bot.uptime_history_snapshot(base + 600)
+    assert len(snapshot["bars"]) == 72
+    assert snapshot["percent"] == 100.0
+
+
+def test_uptime_history_restart_partial_gap_offline_and_percent(tmp_path):
+    bot = _status_bot_with_tmp_file(tmp_path)
+    start = _kst_epoch(2026, 12, 26, 20, 10)
+    bot.record_startup_status(now=start)
+    # 정상 재시작 이벤트(?업데이트·?재시작·웹 재시작) → 그 시간대는 partial
+    assert bot.mark_uptime_restart_event(now=start + 60) is True
+    bot.mark_clean_shutdown(now=start + 65)
+    hour0 = bot_module.uptime_hour_key(start)
+
+    # 3시간 꺼져 있다가 다시 부팅: 21시·22시는 offline, 23시는 online
+    bot2 = _status_bot_with_tmp_file(tmp_path, name="리마인2")
+    boot = _kst_epoch(2026, 12, 26, 23, 5)
+    bot2.record_startup_status(now=boot)
+    history = bot_module.read_uptime_history(bot2.uptime_history_path)
+    states = {
+        hour: bot_module.classify_uptime_hour(
+            history["hours"].get(hour), hour, history["first_hour"]
+        )
+        for hour in range(hour0, hour0 + 4)
+    }
+    assert states[hour0] == "partial"
+    assert states[hour0 + 1] == "offline"
+    assert states[hour0 + 2] == "offline"
+    assert states[hour0 + 3] == "online"
+
+    bars = bot_module.build_uptime_history_72h(history, boot + 30)
+    assert bars[-4]["state"] == "partial"
+    assert bars[-4]["label"] == "재시작 / 점검 (일부 가동)"
+    assert bars[-3]["state"] == "offline"
+    assert bars[-3]["label"] == "오프라인 (꺼짐)"
+    assert bars[-2]["state"] == "offline"
+    assert bars[-1]["state"] == "online"
+    assert bars[-5]["state"] == "unknown"
+    # online 1.0 · partial 0.5 · offline 0.0, unknown 제외: (0.5 + 0 + 0 + 1) / 4 = 37.5%
+    assert bot_module.compute_uptime_72h_percent(bars) == 37.5
+
+
+def test_restart_after_update_marks_uptime_restart_event(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path)
+    calls = []
+    monkeypatch.setattr(
+        bot, "mark_uptime_restart_event", lambda *a, **k: calls.append("restart_event")
+    )
+
+    async def fake_close():
+        calls.append("close")
+
+    monkeypatch.setattr(bot, "close", fake_close)
+    monkeypatch.setattr(bot_module, "restart_process", lambda: calls.append("execv"))
+    asyncio.run(bot.restart_after_update())
+    assert calls == ["restart_event", "close", "execv"]
+
+
+def test_uptime_history_prune_retention_and_atomic_write(tmp_path):
+    now = _kst_epoch(2026, 12, 27, 12, 0)
+    now_hour = bot_module.uptime_hour_key(now)
+    history = {"first_hour": now_hour - 120, "hours": {}}
+    for offset in (120, 96, 95, 72, 1, 0):
+        hour = now_hour - offset
+        if offset % 2 == 0:
+            history["hours"][hour] = {
+                "online": 1, "restarts": 0, "shutdowns": 0, "offline": 0,
+            }
+        else:
+            history["hours"][hour] = {
+                "online": 0, "restarts": 0, "shutdowns": 0, "offline": 1,
+            }
+    removed = bot_module.prune_uptime_history(history, now)
+    assert removed == 2  # 96시간 보존: now_hour-95 부터 남는다
+    assert sorted(history["hours"]) == [
+        now_hour - 95, now_hour - 72, now_hour - 1, now_hour,
+    ]
+
+    path = tmp_path / ".uptime_history.json"
+    assert bot_module.write_uptime_history(history, str(path)) is True
+    assert not (tmp_path / ".uptime_history.json.tmp").exists()
+    loaded = bot_module.read_uptime_history(str(path))
+    assert sorted(loaded["hours"]) == sorted(history["hours"])
+
+    # 존재하지 않거나 깨진 파일은 빈 기록으로 안전하게 처리
+    assert bot_module.read_uptime_history(str(tmp_path / "missing.json"))["hours"] == {}
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    assert bot_module.read_uptime_history(str(broken))["hours"] == {}
+
+
+def test_compute_uptime_72h_percent_weights_and_unknown():
+    assert bot_module.compute_uptime_72h_percent([]) is None
+    assert bot_module.compute_uptime_72h_percent([{"state": "unknown"}] * 72) is None
+    bars = (
+        [{"state": "online"}] * 2
+        + [{"state": "partial"}]
+        + [{"state": "offline"}]
+        + [{"state": "unknown"}] * 68
+    )
+    assert bot_module.compute_uptime_72h_percent(bars) == 62.5
+    assert bot_module.compute_uptime_72h_percent([{"state": "online"}] * 3) == 100.0
