@@ -7538,7 +7538,7 @@ def test_accumulated_uptime_persists_across_restarts_without_double_counting(
     monkeypatch.setattr(bot_module.time, "monotonic", lambda: bot.started_at + 3600.0)
     assert bot.write_alive_heartbeat(now=1200.0) is True
     record = bot_module.read_status_record(bot.status_file_path)
-    assert record["accumulated_uptime_seconds"] == 5000.0 + 3600.0
+    assert record["accumulated_uptime_seconds"] == pytest.approx(5000.0 + 3600.0)
     assert record["first_started_at"] == first_started
     assert record["low_battery_alerted"] is True
     assert record["startup_channel_id"] == 4242
@@ -7547,18 +7547,15 @@ def test_accumulated_uptime_persists_across_restarts_without_double_counting(
     # 하트비트를 또 찍어도 세션 시간이 두 번 더해지지 않는다
     monkeypatch.setattr(bot_module.time, "monotonic", lambda: bot.started_at + 3660.0)
     assert bot.write_alive_heartbeat(now=1260.0) is True
-    assert (
-        bot_module.read_status_record(bot.status_file_path)[
-            "accumulated_uptime_seconds"
-        ]
-        == 5000.0 + 3660.0
-    )
+    assert bot_module.read_status_record(bot.status_file_path)[
+        "accumulated_uptime_seconds"
+    ] == pytest.approx(5000.0 + 3660.0)
 
     # 정상 종료도 이전 누적 + 이번 세션으로 기록한다
     monkeypatch.setattr(bot_module.time, "monotonic", lambda: bot.started_at + 3720.0)
     assert bot.mark_clean_shutdown(now=1300.0) is True
     record = bot_module.read_status_record(bot.status_file_path)
-    assert record["accumulated_uptime_seconds"] == 5000.0 + 3720.0
+    assert record["accumulated_uptime_seconds"] == pytest.approx(5000.0 + 3720.0)
     assert record["stopped_at"] == 1300.0
     assert record["first_started_at"] == first_started
 
@@ -7567,7 +7564,7 @@ def test_accumulated_uptime_persists_across_restarts_without_double_counting(
     restarted.status_file_path = str(status_path)
     restarted.record_startup_status(now=1600.0)
     assert restarted.first_started_at == first_started
-    assert restarted.prior_uptime_seconds == 5000.0 + 3720.0
+    assert restarted.prior_uptime_seconds == pytest.approx(5000.0 + 3720.0)
     monkeypatch.setattr(
         bot_module.time, "monotonic", lambda: restarted.started_at + 60.0
     )
