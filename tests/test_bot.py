@@ -240,12 +240,14 @@ def fake_ytdlp_pipe_process(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def reset_player_client_memory():
-    """기억해 둔 player_client·직통 스트림 캐시 모듈 상태가 테스트 사이에 새지 않도록 초기화한다."""
+    """기억해 둔 player_client·직통 스트림·검색 캐시 모듈 상태가 테스트 사이에 새지 않도록 초기화한다."""
     bot_module.reset_player_client_memory()
     bot_module.clear_direct_stream_cache()
+    bot_module.clear_search_cache()
     yield
     bot_module.reset_player_client_memory()
     bot_module.clear_direct_stream_cache()
+    bot_module.clear_search_cache()
 
 
 class FakeInteractionResponse:
@@ -620,11 +622,18 @@ def test_extract_search_results_sync_and_search_tracks_flat(monkeypatch):
     monkeypatch.setattr(
         bot_module.yt_dlp, "YoutubeDL", _make_fake_youtube_dl(calls, behavior)
     )
+    # Bot UI 12.3: 직통 youtubei 검색이 실패(예외)하면 yt-dlp flat 검색으로 폴백한다
+    def fail_direct(*args, **kwargs):
+        raise RuntimeError("direct search unavailable")
+
+    monkeypatch.setattr(bot_module, "search_youtube_direct", fail_direct)
+    bot_module.clear_search_cache()
 
     results = bot_module.extract_search_results_sync("아이유", 5)
     assert len(calls) == 1
     assert len(results) == 2
     assert results[0] == {
+        "id": "song1",
         "title": "검색 결과 1",
         "uploader": "웅키",
         "duration": 213,
@@ -638,6 +647,7 @@ def test_extract_search_results_sync_and_search_tracks_flat(monkeypatch):
 
     # limit 을 100 으로 불러도 MAX_SEARCH_RESULTS(5) 로 제한하고, 빈 검색어는 yt-dlp 를 부르지 않는다
     calls.clear()
+    bot_module.clear_search_cache()
     bot = bot_module.MusicBot()
     limited = asyncio.run(bot.search_tracks("아이유", 100))
     assert len(limited) == 2
@@ -645,6 +655,7 @@ def test_extract_search_results_sync_and_search_tracks_flat(monkeypatch):
     calls.clear()
     assert bot_module.extract_search_results_sync("   ") == []
     assert calls == []
+    bot_module.clear_search_cache()
 
 
 def test_extract_tracks_direct_url_keeps_full_format_extraction(monkeypatch):
@@ -2577,10 +2588,10 @@ def test_pipe_jitter_smoothing_constants():
 
 def test_pipe_prebuffer_constant_is_0_6_seconds_of_pcm_frames():
     # 30프레임 × 20ms = 0.6초, 1프레임 = 48kHz × 2ch × 2bytes × 20ms = 3840바이트
-    assert bot_module.PIPE_PREBUFFER_FRAMES == 30
+    assert bot_module.PIPE_PREBUFFER_FRAMES == 15
     assert bot_module.PIPE_PREBUFFER_FRAME_MS == 20
     assert bot_module.PIPE_PREBUFFER_FRAME_BYTES == 3840
-    assert bot_module.PIPE_PREBUFFER_FRAMES * bot_module.PIPE_PREBUFFER_FRAME_MS == 600
+    assert bot_module.PIPE_PREBUFFER_FRAMES * bot_module.PIPE_PREBUFFER_FRAME_MS == 300
     assert len(FAKE_PCM_FRAME) == bot_module.PIPE_PREBUFFER_FRAME_BYTES
 
 
@@ -3221,7 +3232,7 @@ def test_advance_plays_stream_track_through_ytdlp_pipe_without_temp_file(
     # 재생 중 백그라운드 리더가 링 버퍼(최대 75프레임 = 1.5초)로 남은 프레임을 계속 채운다
     original = played.original
     assert original._background_enabled is True
-    assert original.audio.read_calls >= bot_module.PIPE_PREBUFFER_FRAMES == 30
+    assert original.audio.read_calls >= bot_module.PIPE_PREBUFFER_FRAMES == 15
     deadline = time.monotonic() + 2.0
     while not original._eof and time.monotonic() < deadline:
         time.sleep(0.005)
@@ -3273,12 +3284,12 @@ def test_advance_finishes_prebuffer_before_calling_voice_client_play(
     asyncio.run(scenario())
 
     # prebuffer 가 30프레임을 다 채운 뒤에야 voice_client.play() 가 불린다
-    assert order == [("prebuffer", 30), ("play", 30)]
+    assert order == [("prebuffer", 15), ("play", 15)]
     assert len(vc.played) == 1
     source = vc.played[0]["source"].original
     assert isinstance(source, bot_module.PipedYTDLSource)
     # 선버퍼링 30프레임이 끝난 상태이고, play() 뒤 백그라운드 리더가 이어서 채운다
-    assert source.audio.read_calls >= bot_module.PIPE_PREBUFFER_FRAMES == 30
+    assert source.audio.read_calls >= bot_module.PIPE_PREBUFFER_FRAMES == 15
     # play() 직후 첫 read() 는 버퍼에서 바로 나와 멈추지 않는다
     assert source.read() == FAKE_PCM_FRAME
     source.cleanup()
@@ -3750,7 +3761,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 12.2"
+    assert lines[1] == "음악 명령어 · Bot UI 12.3"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3844,7 +3855,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 12.2"
+    assert embed.title == "음악 명령어 · Bot UI 12.3"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3893,21 +3904,21 @@ HELP_FEATURE_FIELDS = {
 
 
 def test_bot_ui_10_0_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "12.2"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.2"
-    assert bot_module.load_bot_ui_version() == "12.2"
-    assert bot_module.format_bot_ui_version() == "Bot UI 12.2"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "12.3"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.3"
+    assert bot_module.load_bot_ui_version() == "12.3"
+    assert bot_module.format_bot_ui_version() == "Bot UI 12.3"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 12.2"
+    assert embed.title == "음악 명령어 · Bot UI 12.3"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3931,7 +3942,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 12.2"
+    assert embed.title == "기능 명령어 · Bot UI 12.3"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3965,7 +3976,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 12.2"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 12.3"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3976,24 +3987,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 12.2"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 12.3"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 12.2", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 12.2", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 12.3", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 12.3", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 12.3", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 12.3", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 12.3", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 12.3", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 12.3", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 12.3", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 12.3", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 12.3", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 12.3", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -7802,7 +7813,8 @@ def test_close_also_checkpoints_accumulated_uptime(tmp_path, monkeypatch):
     asyncio.run(bot.close())
 
     record = bot_module.read_status_record(bot.status_file_path)
-    assert record["accumulated_uptime_seconds"] == 700.0 + 600.0
+    # 큰 monotonic 값의 뺄셈은 부동소수점 오차가 날 수 있어 approx 로 비교한다
+    assert record["accumulated_uptime_seconds"] == pytest.approx(700.0 + 600.0)
     assert record["first_started_at"] == first_started
     assert record["stopped_at"] == 1700.0
 
@@ -13366,10 +13378,10 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
 
 def test_version_file_exists_with_10_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "12.2\n"
-    assert bot_module.load_bot_ui_version() == "12.2"
-    assert bot_module.format_bot_ui_version() == "Bot UI 12.2"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.2"
+    assert version_path.read_text(encoding="utf-8") == "12.3\n"
+    assert bot_module.load_bot_ui_version() == "12.3"
+    assert bot_module.format_bot_ui_version() == "Bot UI 12.3"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "12.3"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -13377,17 +13389,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  12.2  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "12.2"
+    version_file.write_text("  12.3  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "12.3"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "12.2"
+    assert bot_module.load_bot_ui_version() == "12.3"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "12.2"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "12.3"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "12.2"
+    assert bot_module.load_bot_ui_version(str(missing)) == "12.3"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -13399,13 +13411,13 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(12.2)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
+    # version 생략 시 VERSION 파일(12.3)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -13458,7 +13470,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -13497,7 +13509,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -13543,8 +13555,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*"
     assert bot._startup_greeting_sent is True
 
 
@@ -13595,7 +13607,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -13666,7 +13678,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 12.2"
+    assert _embed_fields(embed)["버전"] == "Bot UI 12.3"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -13685,7 +13697,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "12.2" in readme
+    assert "12.3" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -13699,7 +13711,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟏𝟐.𝟐*" in env_example
+    assert "*𝟏𝟐.𝟑*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -14930,14 +14942,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 12.2)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 12.3)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 12.2)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 12.3)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -14983,7 +14995,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 12.2)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 12.3)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -15029,7 +15041,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 12.2)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 12.3)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -17361,7 +17373,7 @@ def test_advance_direct_stream_plays_without_pipe_subprocess_and_logs_timing(
     )
     assert original.audio.options == bot_module.FFMPEG_OPTIONS
     assert original._background_enabled is True
-    assert original.audio.read_calls >= bot_module.PIPE_PREBUFFER_FRAMES == 30
+    assert original.audio.read_calls >= bot_module.PIPE_PREBUFFER_FRAMES == 15
     assert played.volume == pytest.approx(1.0)
     # 기본 클라이언트(None)가 성공했으므로 기억은 비어 있는 기본 상태다
     assert bot_module.get_last_working_player_client() is None
@@ -17843,7 +17855,7 @@ def test_advance_direct_stream_retries_at_most_twice_then_falls_back_to_pipe(
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 12.2 — 72시간 가동 이력 (.uptime_history.json) · 가동률 계산
+# Bot UI 12.3 — 72시간 가동 이력 (.uptime_history.json) · 가동률 계산
 # ---------------------------------------------------------------------------
 def _kst_epoch(y, m, d, hh=0, mm=0):
     return datetime(y, m, d, hh, mm, tzinfo=timezone(timedelta(hours=9))).timestamp()
@@ -17973,3 +17985,595 @@ def test_compute_uptime_72h_percent_weights_and_unknown():
     )
     assert bot_module.compute_uptime_72h_percent(bars) == 62.5
     assert bot_module.compute_uptime_72h_percent([{"state": "online"}] * 3) == 100.0
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 12.3 — 검색 초고속화 (TTL 캐시 · youtubei 직통) · 스트림 미리 풀기 · 선버퍼 0.3초
+# ---------------------------------------------------------------------------
+def _sample_youtubei_payload():
+    def vr(video_id, title, length=None, owner="채널", live=False, upcoming=False, thumb=None):
+        item = {
+            "videoId": video_id,
+            "title": {"runs": [{"text": title}]},
+            "ownerText": {"runs": [{"text": owner}]},
+            "thumbnail": {
+                "thumbnails": [
+                    {"url": "https://i.ytimg.com/vi/%s/small.jpg" % video_id},
+                    {"url": thumb or ("https://i.ytimg.com/vi/%s/hq.jpg" % video_id)},
+                ]
+            },
+        }
+        if length is not None:
+            item["lengthText"] = {"simpleText": length}
+        if live:
+            item["badges"] = [
+                {"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_LIVE_NOW", "label": "LIVE"}}
+            ]
+        if upcoming:
+            item["upcomingEventData"] = {"startTime": "1790000000"}
+        return item
+
+    return {
+        "contents": {
+            "twoColumnSearchResultsRenderer": {
+                "primaryContents": {
+                    "sectionListRenderer": {
+                        "contents": [
+                            {
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {"videoRenderer": vr("vid1", "첫 곡", "4:41", "웅키")},
+                                        {"videoRenderer": vr("live1", "라이브 방송", None, "라이브채널", live=True)},
+                                        {"videoRenderer": vr("up1", "예정 라이브", None, upcoming=True)},
+                                        {"videoRenderer": vr("short1", "쇼츠")},
+                                        {"playlistRenderer": {"playlistId": "PL1", "title": {"simpleText": "재생목록"}}},
+                                    ]
+                                }
+                            },
+                            {
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {"videoRenderer": vr("vid2", "둘째 곡", "1:02:03", "다른 채널")},
+                                    ]
+                                }
+                            },
+                        ]
+                    }
+                }
+            }
+        }
+    }
+
+
+def test_parse_youtubei_search_response_extracts_video_dicts_and_skips_invalid():
+    payload = _sample_youtubei_payload()
+    results = bot_module.parse_youtubei_search_response(payload, 5)
+    # 예정 라이브(upcoming)·길이 없는 쇼츠·재생목록은 건너뛴다
+    assert [r["id"] for r in results] == ["vid1", "live1", "vid2"]
+    assert results[0] == {
+        "id": "vid1",
+        "title": "첫 곡",
+        "uploader": "웅키",
+        "duration": 281,
+        "thumbnail": "https://i.ytimg.com/vi/vid1/hq.jpg",
+        "webpage_url": "https://www.youtube.com/watch?v=vid1",
+        "is_live": False,
+    }
+    assert results[1]["is_live"] is True and results[1]["duration"] is None
+    assert results[2]["duration"] == 3723
+    # limit 만큼만 돌려준다
+    assert [r["id"] for r in bot_module.parse_youtubei_search_response(payload, 2)] == ["vid1", "live1"]
+    # dict 가 아닌 응답은 빈 목록
+    assert bot_module.parse_youtubei_search_response(None, 5) == []
+
+
+def test_search_youtube_direct_posts_youtubei_request_and_parses(monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps(_sample_youtubei_payload()).encode("utf-8")
+
+    def fake_urlopen(request, timeout=None):
+        captured["url"] = request.full_url
+        captured["timeout"] = timeout
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        captured["method"] = request.get_method()
+        return FakeResponse()
+
+    monkeypatch.setattr(bot_module.urllib.request, "urlopen", fake_urlopen)
+    results = bot_module.search_youtube_direct("아이유", 5)
+    assert [r["id"] for r in results] == ["vid1", "live1", "vid2"]
+    assert "youtubei/v1/search" in captured["url"]
+    assert captured["method"] == "POST"
+    assert captured["timeout"] == bot_module.SEARCH_DIRECT_TIMEOUT_SECONDS == 2.5
+    assert captured["body"]["query"] == "아이유"
+    assert captured["body"]["context"]["client"]["clientName"] == "WEB"
+
+
+def test_search_ttl_cache_hit_normalizes_and_returns_copies(monkeypatch):
+    bot_module.clear_search_cache()
+    calls = []
+
+    def fake_direct(query, limit=bot_module.MAX_SEARCH_RESULTS, **kwargs):
+        calls.append((query, limit))
+        return [
+            {
+                "id": "abc123",
+                "title": "캐시 곡",
+                "uploader": "채널",
+                "duration": 120,
+                "thumbnail": None,
+                "webpage_url": "https://www.youtube.com/watch?v=abc123",
+                "is_live": False,
+            }
+        ]
+
+    def fail_fallback(*args, **kwargs):
+        raise AssertionError("캐시·직통 검색이 성공하면 yt-dlp 폴백을 부르지 않아야 해요")
+
+    monkeypatch.setattr(bot_module, "search_youtube_direct", fake_direct)
+    monkeypatch.setattr(bot_module, "_search_results_from_ytdlp_flat", fail_fallback)
+
+    first = bot_module.extract_search_results_sync("  아이유   GOOD DAY ", 5)
+    second = bot_module.extract_search_results_sync("아이유 good day", 5)
+    # 공백 정리·소문자로 같은 검색어 → 두 번째는 캐시 hit (직통 검색 1번만)
+    assert calls == [("아이유   GOOD DAY", 5)]
+    assert first == second and first[0]["id"] == "abc123"
+
+    # 돌려준 리스트·dict 를 고쳐도 캐시가 오염되지 않는다
+    second[0]["title"] = "오염"
+    second.clear()
+    third = bot_module.extract_search_results_sync("아이유 good day", 5)
+    assert third[0]["title"] == "캐시 곡"
+
+    # limit 이 다르면 다른 키 → 다시 검색
+    bot_module.extract_search_results_sync("아이유 good day", 3)
+    assert len(calls) == 2
+
+    # TTL(600초) 안에는 hit, 지나면 만료 → None
+    bot_module.clear_search_cache()
+    assert bot_module.SEARCH_CACHE_TTL_SECONDS == 600
+    assert bot_module.SEARCH_CACHE_MAX_ENTRIES == 128
+    bot_module.cache_search_results("만료 테스트", 5, third, now=1000.0)
+    assert bot_module.get_cached_search_results("만료 테스트", 5, now=1000.0 + 599) is not None
+    assert bot_module.get_cached_search_results("만료 테스트", 5, now=1000.0 + 601) is None
+    bot_module.clear_search_cache()
+
+
+def test_search_cache_evicts_oldest_beyond_max_entries(monkeypatch):
+    bot_module.clear_search_cache()
+    monkeypatch.setattr(bot_module, "SEARCH_CACHE_MAX_ENTRIES", 2)
+
+    def item(index):
+        return [
+            {
+                "id": "v%d" % index,
+                "title": "곡 %d" % index,
+                "webpage_url": "https://www.youtube.com/watch?v=v%d" % index,
+            }
+        ]
+
+    assert bot_module.cache_search_results("one", 5, item(1), now=100.0)
+    assert bot_module.cache_search_results("two", 5, item(2), now=101.0)
+    assert bot_module.cache_search_results("three", 5, item(3), now=102.0)
+    # 가장 오래된 항목부터 밀려난다 (LRU 상한 유지)
+    assert bot_module.get_cached_search_results("one", 5, now=103.0) is None
+    assert bot_module.get_cached_search_results("two", 5, now=103.0)[0]["id"] == "v2"
+    assert bot_module.get_cached_search_results("three", 5, now=103.0)[0]["id"] == "v3"
+    # 빈 결과는 캐시하지 않는다
+    assert bot_module.cache_search_results("empty", 5, [], now=104.0) is False
+    bot_module.clear_search_cache()
+
+
+def test_extract_search_results_falls_back_to_ytdlp_when_direct_errors_or_empty(monkeypatch):
+    bot_module.clear_search_cache()
+    fallback_calls = []
+
+    def fake_fallback(text, count):
+        fallback_calls.append((text, count))
+        return [
+            {
+                "id": "fb1",
+                "title": "폴백 곡",
+                "uploader": "채널",
+                "duration": 10,
+                "thumbnail": None,
+                "webpage_url": "https://www.youtube.com/watch?v=fb1",
+                "is_live": False,
+            }
+        ]
+
+    monkeypatch.setattr(bot_module, "_search_results_from_ytdlp_flat", fake_fallback)
+
+    # 1) 직통 검색이 예외 → yt-dlp 폴백
+    def failing_direct(*args, **kwargs):
+        raise OSError("timeout")
+
+    monkeypatch.setattr(bot_module, "search_youtube_direct", failing_direct)
+    assert bot_module.extract_search_results_sync("실패 검색", 5)[0]["id"] == "fb1"
+    assert fallback_calls == [("실패 검색", 5)]
+
+    # 2) 직통 검색이 0건 → yt-dlp 폴백
+    bot_module.clear_search_cache()
+    monkeypatch.setattr(bot_module, "search_youtube_direct", lambda *a, **k: [])
+    assert bot_module.extract_search_results_sync("빈 검색", 5)[0]["id"] == "fb1"
+    assert fallback_calls[-1] == ("빈 검색", 5)
+
+    # 3) 직통 검색이 성공하면 폴백은 부르지 않는다
+    bot_module.clear_search_cache()
+    direct_calls = []
+
+    def ok_direct(query, limit=bot_module.MAX_SEARCH_RESULTS, **kwargs):
+        direct_calls.append(query)
+        return [
+            {
+                "id": "d1",
+                "title": "직통 곡",
+                "uploader": "",
+                "duration": 5,
+                "thumbnail": None,
+                "webpage_url": "https://www.youtube.com/watch?v=d1",
+                "is_live": False,
+            }
+        ]
+
+    monkeypatch.setattr(bot_module, "search_youtube_direct", ok_direct)
+    assert bot_module.extract_search_results_sync("성공 검색", 5)[0]["id"] == "d1"
+    assert fallback_calls[-1] == ("빈 검색", 5)  # 늘지 않았다
+    assert direct_calls == ["성공 검색"]
+    bot_module.clear_search_cache()
+
+
+def test_build_search_ytdl_options_uses_fast_fallback_settings():
+    options = bot_module.build_search_ytdl_options()
+    assert options["extract_flat"] == "in_playlist"
+    assert options["socket_timeout"] == 5
+    assert options["no_warnings"] is True
+    assert options["quiet"] is True
+    assert options["lazy_playlist"] is True
+
+
+def _make_direct_result(url="https://rr1.googlevideo.com/videoplayback?expire=9999999999&c=WEB"):
+    return bot_module.DirectStreamResult(
+        url=url, http_headers={"User-Agent": "UA"}, player_client="web"
+    )
+
+
+def test_stream_cache_normalizes_keys_ttl_and_eviction(monkeypatch):
+    bot_module.clear_resolved_stream_cache()
+    assert bot_module.STREAM_CACHE_TTL_SECONDS == 180
+    assert bot_module.STREAM_CACHE_MAX_ENTRIES == 32
+    assert (
+        bot_module.normalize_stream_cache_key("https://youtu.be/abc123")
+        == "https://www.youtube.com/watch?v=abc123"
+    )
+    assert (
+        bot_module.normalize_stream_cache_key("https://www.youtube.com/watch?v=abc123&t=12")
+        == "https://www.youtube.com/watch?v=abc123"
+    )
+    assert (
+        bot_module.normalize_stream_cache_key("https://m.youtube.com/shorts/abc123")
+        == "https://www.youtube.com/watch?v=abc123"
+    )
+
+    entry = bot_module.ResolvedStreamEntry(
+        result=_make_direct_result(),
+        title="미리 푼 곡",
+        uploader="채널",
+        duration=200.0,
+        thumbnail="https://i.ytimg.com/vi/abc123/hq.jpg",
+        is_live=False,
+    )
+    assert bot_module.cache_resolved_stream_entry("https://youtu.be/abc123", entry, now=1000.0)
+    hit = bot_module.get_cached_resolved_stream_entry(
+        "https://www.youtube.com/watch?v=abc123&t=30", now=1000.0 + 179
+    )
+    assert hit is not None and hit.title == "미리 푼 곡"
+    assert hit.result.from_cache is True
+    # 직통 스트림 조회도 미리 푼 스트림을 먼저 본다
+    direct = bot_module.get_cached_direct_stream_result(
+        "https://www.youtube.com/watch?v=abc123", now=1000.0 + 10
+    )
+    assert direct is not None and direct.url == entry.result.url and direct.from_cache is True
+    # 180초가 지나면 만료
+    assert bot_module.get_cached_resolved_stream_entry("https://youtu.be/abc123", now=1181.0) is None
+    # 실패한 조회(스트림 URL 없음)는 캐시하지 않는다
+    bad = bot_module.ResolvedStreamEntry(result=_make_direct_result(url=""))
+    assert bot_module.cache_resolved_stream_entry("https://youtu.be/bad", bad, now=1000.0) is False
+
+    # 최대 개수를 넘으면 오래된 항목부터 내보낸다
+    monkeypatch.setattr(bot_module, "STREAM_CACHE_MAX_ENTRIES", 2)
+    bot_module.clear_resolved_stream_cache()
+    bot_module.cache_resolved_stream_entry("https://youtu.be/one", entry, now=10.0)
+    bot_module.cache_resolved_stream_entry("https://youtu.be/two", entry, now=11.0)
+    bot_module.cache_resolved_stream_entry("https://youtu.be/three", entry, now=12.0)
+    assert bot_module.get_cached_resolved_stream_entry("https://youtu.be/one", now=13.0) is None
+    assert bot_module.get_cached_resolved_stream_entry("https://youtu.be/three", now=13.0) is not None
+    # 시작 실패로 캐시를 버릴 때 미리 푼 스트림도 함께 지운다
+    assert bot_module.invalidate_cached_direct_stream_result("https://www.youtube.com/watch?v=three") is True
+    assert bot_module.get_cached_resolved_stream_entry("https://youtu.be/three", now=14.0) is None
+    bot_module.clear_resolved_stream_cache()
+
+
+def test_prefetch_track_stream_is_non_blocking_and_extract_tracks_reuses_cache(monkeypatch):
+    bot_module.clear_direct_stream_cache()
+    bot = bot_module.MusicBot()
+    url = "https://www.youtube.com/watch?v=prefetch1"
+    release = threading.Event()
+    started = threading.Event()
+    calls = []
+    info = {
+        "id": "prefetch1",
+        "title": "미리 푼 노래",
+        "webpage_url": url,
+        "duration": 213,
+        "uploader": "미리 채널",
+        "thumbnail": "https://i.ytimg.com/vi/prefetch1/hq.jpg",
+        "formats": [
+            {
+                "url": "https://rr1.googlevideo.com/videoplayback?c=WEB&itag=251",
+                "acodec": "opus",
+                "vcodec": "none",
+                "http_headers": {"User-Agent": "UA"},
+            }
+        ],
+    }
+
+    def slow_extract(target, options=None, *, remember_client=False):
+        calls.append(target)
+        started.set()
+        release.wait(timeout=5)
+        return dict(info)
+
+    monkeypatch.setattr(bot, "_extract_info_sync", slow_extract)
+
+    async def scenario():
+        task = asyncio.create_task(bot.prefetch_track_stream(url))
+        await asyncio.sleep(0.05)
+        # 미리 풀기가 막혀 있는 동안에도 호출 흐름은 멈추지 않는다
+        assert started.is_set()
+        assert not task.done()
+        assert bot_module.get_cached_resolved_stream_entry(url) is None
+        release.set()
+        entry = await asyncio.wait_for(task, timeout=2.0)
+        assert entry is not None and entry.title == "미리 푼 노래"
+        assert bot_module.get_cached_resolved_stream_entry(url) is not None
+
+        # 캐시에 있으면 extract_tracks 는 yt-dlp 를 다시 부르지 않고 바로 Track 을 만든다
+        tracks = await bot.extract_tracks(url, types.SimpleNamespace(display_name="성빈"))
+        assert len(tracks) == 1
+        track = tracks[0]
+        assert track.title == "미리 푼 노래"
+        assert track.stream_url == info["formats"][0]["url"]
+        assert track.duration == 213.0
+        assert track.uploader == "미리 채널"
+        assert track.stream_from_cache is True
+        assert track.http_headers == {"User-Agent": "UA"}
+        assert calls == [url]  # yt-dlp 추출은 미리 풀기 1번뿐
+
+        # 이미 캐시에 있으면 prefetch_track_stream 은 즉시 반환하고 다시 부르지 않는다
+        again = await bot.prefetch_track_stream(url)
+        assert again is not None and calls == [url]
+        bot_module.clear_direct_stream_cache()
+
+    asyncio.run(scenario())
+
+
+def test_search_tracks_returns_before_prefetch_finishes_and_failed_prefetch_not_cached(monkeypatch):
+    bot_module.clear_direct_stream_cache()
+    bot = bot_module.MusicBot()
+    release = threading.Event()
+    started = threading.Event()
+    results = [
+        {
+            "id": "p%d" % i,
+            "title": "곡 %d" % i,
+            "uploader": "",
+            "duration": 1,
+            "thumbnail": None,
+            "webpage_url": "https://www.youtube.com/watch?v=p%d" % i,
+            "is_live": False,
+        }
+        for i in range(1, 4)
+    ]
+    monkeypatch.setattr(bot_module, "extract_search_results_sync", lambda q, l: results)
+
+    def blocking_extract(target, options=None, *, remember_client=False):
+        started.set()
+        release.wait(timeout=5)
+        raise RuntimeError("stalled")
+
+    monkeypatch.setattr(bot, "_extract_info_sync", blocking_extract)
+
+    async def scenario():
+        started_at = time.monotonic()
+        got = await asyncio.wait_for(bot.search_tracks("질문", 5), timeout=1.0)
+        elapsed = time.monotonic() - started_at
+        assert got == results
+        assert elapsed < 0.5  # 미리 풀기를 기다리지 않고 검색 결과를 바로 돌려준다
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()  # 백그라운드 미리 풀기는 실제로 시작돼 있다
+        assert len(bot._prefetch_tasks) == 2  # 상위 1~2곡만
+        release.set()
+        for task in list(bot._background_tasks):
+            await asyncio.wait_for(task, timeout=2.0)
+        # 완료 콜백이 돌 기회를 준 뒤 정리됐는지 확인한다
+        await asyncio.sleep(0)
+        # 실패한 미리 풀기는 캐시하지 않는다
+        assert bot_module.get_cached_resolved_stream_entry("https://www.youtube.com/watch?v=p1") is None
+        assert bot._prefetch_tasks == {}
+        bot_module.clear_direct_stream_cache()
+
+    asyncio.run(scenario())
+
+
+def test_prebuffered_audio_source_starts_after_15_frame_cushion_and_fills_to_75():
+    assert bot_module.PIPE_PREBUFFER_FRAMES == 15
+    assert bot_module.PIPE_STARTUP_CUSHION_FRAMES == 15
+    assert bot_module.PIPE_PREBUFFER_FRAMES * bot_module.PIPE_PREBUFFER_FRAME_MS == 300
+    assert bot_module.BACKGROUND_BUFFER_TARGET_FRAMES == 75
+    frames = [("c%03d" % index).encode() for index in range(120)]
+    audio = GatedAudioSource(frames)
+    source = bot_module.PrebufferedAudioSource(audio)
+    # 0.3초(15프레임)만 채우고 바로 재생을 시작한다 (예전 30프레임 = 0.6초에서 절반)
+    assert source.prebuffer() == 15
+    assert audio.read_calls == 15
+    assert source.start_background_reader() is True
+    # 재생 중에는 백그라운드 리더가 1.5초(75프레임) 링 버퍼를 계속 채운다
+    deadline = time.monotonic() + 2.0
+    while len(source._buffer) < 75 and time.monotonic() < deadline:
+        time.sleep(0.002)
+    assert len(source._buffer) == 75
+    assert source._buffer.maxlen == 75
+    drained = [source.read() for _ in range(15)]
+    while True:
+        chunk = source.read()
+        if not chunk:
+            break
+        drained.append(chunk)
+        time.sleep(0.001)
+    assert drained == frames
+    source.cleanup()
+
+
+def test_handle_play_runs_ensure_voice_and_extract_tracks_concurrently(monkeypatch):
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(221, vc)
+    ctx = FakeContext(guild, channel=FakeChannel())
+    order = []
+    voice_started = asyncio.Event()
+    extract_started = asyncio.Event()
+
+    async def fake_ensure_voice(context):
+        order.append("voice_start")
+        voice_started.set()
+        # 예전처럼 ensure_voice 가 끝난 뒤에야 추출을 시작한다면 여기서 시간 초과로 실패한다
+        await asyncio.wait_for(extract_started.wait(), timeout=1.0)
+        order.append("voice_end")
+        return vc
+
+    async def fake_extract_tracks(query, requester):
+        order.append("extract_start")
+        extract_started.set()
+        await asyncio.wait_for(voice_started.wait(), timeout=1.0)
+        order.append("extract_end")
+        return [
+            make_track(
+                title="동시 추출 곡",
+                stream_url="",
+                webpage_url="https://www.youtube.com/watch?v=par1",
+                deferred_to_pipe=True,
+            )
+        ]
+
+    advance_calls = []
+
+    async def fake_advance(g, s, **kwargs):
+        advance_calls.append(kwargs)
+
+    monkeypatch.setattr(bot, "ensure_voice", fake_ensure_voice)
+    monkeypatch.setattr(bot, "extract_tracks", fake_extract_tracks)
+    monkeypatch.setattr(bot, "advance", fake_advance)
+
+    asyncio.run(bot.handle_play(ctx, "동시 곡"))
+    assert order[:2] == ["voice_start", "extract_start"]
+    assert set(order[2:]) == {"voice_end", "extract_end"}
+    assert advance_calls
+    assert bot.get_state(221).queue[-1].title == "동시 추출 곡"
+    assert "재생을 시작할게요!" in ctx.sent[0][0][0]
+
+
+def test_handle_play_does_not_queue_or_advance_when_ensure_voice_returns_none(monkeypatch):
+    bot = bot_module.MusicBot()
+    vc = FakeVoiceClient()
+    guild = FakeGuild(222, vc)
+    ctx = FakeContext(guild, channel=FakeChannel())
+    advance_calls = []
+
+    async def fake_ensure_voice(context):
+        await asyncio.sleep(0.01)
+        return None
+
+    async def fake_extract_tracks(query, requester):
+        return [make_track(title="버려질 곡")]
+
+    async def fake_advance(g, s, **kwargs):
+        advance_calls.append(kwargs)
+
+    monkeypatch.setattr(bot, "ensure_voice", fake_ensure_voice)
+    monkeypatch.setattr(bot, "extract_tracks", fake_extract_tracks)
+    monkeypatch.setattr(bot, "advance", fake_advance)
+
+    asyncio.run(bot.handle_play(ctx, "음성 없음"))
+    assert advance_calls == []
+    assert bot.get_state(222).queue == bot_module.deque()
+    assert ctx.sent == []
+
+
+def test_extract_tracks_waits_for_in_flight_prefetch_instead_of_extracting_twice(monkeypatch):
+    bot_module.clear_direct_stream_cache()
+    bot = bot_module.MusicBot()
+    url = "https://www.youtube.com/watch?v=inflight1"
+    release = threading.Event()
+    started = threading.Event()
+    calls = []
+    info = {
+        "id": "inflight1",
+        "title": "진행 중 미리 풀기 곡",
+        "webpage_url": url,
+        "duration": 99,
+        "uploader": "채널",
+        "formats": [
+            {
+                "url": "https://rr1.googlevideo.com/videoplayback?c=WEB&itag=251",
+                "acodec": "opus",
+                "vcodec": "none",
+            }
+        ],
+    }
+
+    def slow_extract(target, options=None, *, remember_client=False):
+        calls.append(target)
+        started.set()
+        release.wait(timeout=5)
+        return dict(info)
+
+    monkeypatch.setattr(bot, "_extract_info_sync", slow_extract)
+
+    async def scenario():
+        prefetch_task = asyncio.create_task(bot.prefetch_track_stream(url))
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()
+
+        async def delayed_release():
+            await asyncio.sleep(0.05)
+            release.set()
+
+        releaser = asyncio.create_task(delayed_release())
+        # `+ 추가`가 미리 풀기가 진행 중일 때 들어와도 같은 작업의 결과를 기다려 재사용한다
+        tracks = await asyncio.wait_for(
+            bot.extract_tracks(url, types.SimpleNamespace(display_name="성빈")), timeout=2.0
+        )
+        await releaser
+        await prefetch_task
+        assert len(tracks) == 1
+        assert tracks[0].title == "진행 중 미리 풀기 곡"
+        assert tracks[0].stream_from_cache is True
+        assert calls == [url]  # 한 번만 추출
+        bot_module.clear_direct_stream_cache()
+
+    asyncio.run(scenario())

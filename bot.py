@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
@@ -68,7 +69,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "12.2"
+DEFAULT_BOT_UI_VERSION = "12.3"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -101,7 +102,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(12.2)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(12.3)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -112,19 +113,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 12.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 12.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -622,10 +623,14 @@ PIPE_FALLBACK_PLAYER_CLIENTS: Tuple[str, ...] = tuple(
 # discord.py AudioPlayer 는 20ms마다 source.read() 를 부르며 벽시계 기준으로 속도를 맞춘다.
 # yt-dlp 최초 연결로 첫 read() 가 1~2초 멈추면 그만큼 뒤처졌다가 한꺼번에 따라잡느라
 # 곡 시작 부분이 배속처럼 들린다. voice_client.play() 전에 미리 PCM 을 채워 둬서 막는다.
-# 1프레임 = 20ms = 3840바이트(48kHz × 2ch × 2bytes × 20ms) → 30프레임 = 0.6초.
+# 1프레임 = 20ms = 3840바이트(48kHz × 2ch × 2bytes × 20ms) → 15프레임 = 0.3초.
 # 곡 초반 배속뿐 아니라 와이파이가 순간적으로 끊기는 상황도 이 버퍼로 흡수한다.
-# (0.6초면 discord.py AudioPlayer 초기 추격을 충분히 막으면서 시작 대기를 절반으로 줄인다)
-PIPE_PREBUFFER_FRAMES = 30
+# Bot UI 12.3: 재생 시작 전 선버퍼를 0.6초(30프레임) → 0.3초(15프레임)로 줄여
+# 첫 소리까지의 대기를 ~0.3초 줄인다. 나머지 1.5초(75프레임) 링 버퍼는 재생이
+# 시작되자마자 백그라운드 리더가 계속 채워 안티-배속 버퍼를 유지한다.
+PIPE_PREBUFFER_FRAMES = 15
+# 시작 쿠션(0.3초) — advance() 가 play() 전에 채우는 프레임 수
+PIPE_STARTUP_CUSHION_FRAMES = PIPE_PREBUFFER_FRAMES
 PIPE_PREBUFFER_FRAME_MS = 20
 PIPE_PREBUFFER_FRAME_BYTES = 3840
 # Bot UI 12.0 — 재생 중에도 백그라운드 리더 스레드가 1.5초 앞까지 PCM 프레임을 계속 채워 둔다.
@@ -828,6 +833,124 @@ _DIRECT_STREAM_CACHE: "OrderedDict[str, Tuple[DirectStreamResult, float]]" = Ord
 _DIRECT_STREAM_CACHE_LOCK = threading.Lock()
 
 
+@dataclass
+class ResolvedStreamEntry:
+    """Bot UI 12.3 — 검색 직후 미리 풀어 둔 오디오 스트림 + 곡 메타데이터.
+
+    사용자가 검색 결과의 `+ 추가`를 누르기 전에 `prefetch_track_stream` 이 채워 두면
+    `extract_tracks` 가 yt-dlp 를 다시 부르지 않고 곧바로 Track 을 만들어 준다.
+    """
+
+    result: DirectStreamResult
+    title: str = ""
+    uploader: str = ""
+    duration: Optional[float] = None
+    thumbnail: Optional[str] = None
+    is_live: bool = False
+
+
+# Bot UI 12.3 — 짧은 TTL(3분) · 최대 32개 '미리 푼 스트림' 캐시 (정규화한 영상 주소가 키).
+# 검색 상위 1~2곡을 미리 풀어 두고, 실제 재생/추가가 끝나면 이 캐시를 먼저 본다.
+# 실패한 조회는 캐시하지 않는다.
+STREAM_CACHE_TTL_SECONDS = 180
+STREAM_CACHE_MAX_ENTRIES = 32
+# 검색 결과 상위 몇 곡을 미리 풀지 / `+ 추가`가 진행 중인 미리 풀기를 기다려 주는 최대 시간
+SEARCH_PREFETCH_COUNT = 2
+PREFETCH_JOIN_TIMEOUT_SECONDS = 6.0
+_RESOLVED_STREAM_CACHE: "OrderedDict[str, Tuple[ResolvedStreamEntry, float]]" = OrderedDict()
+_RESOLVED_STREAM_CACHE_LOCK = threading.Lock()
+
+
+def normalize_stream_cache_key(url: str) -> str:
+    """영상 주소를 캐시 키로 정규화한다 — youtube.com/watch?v=ID · youtu.be/ID · shorts/ID 를 하나로."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(raw)
+    except ValueError:
+        return raw
+    host = (parsed.netloc or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    video_id = ""
+    if host == "youtu.be":
+        video_id = parsed.path.strip("/").split("/")[0]
+    elif host in ("youtube.com", "m.youtube.com", "music.youtube.com"):
+        if parsed.path == "/watch":
+            video_id = (urllib.parse.parse_qs(parsed.query).get("v") or [""])[0].strip()
+        elif parsed.path.startswith(("/shorts/", "/embed/", "/live/")):
+            parts = parsed.path.strip("/").split("/")
+            video_id = parts[1] if len(parts) > 1 else ""
+    if video_id:
+        return f"https://www.youtube.com/watch?v={video_id}"
+    return raw
+
+
+def _copy_resolved_stream_entry(
+    entry: ResolvedStreamEntry, *, from_cache: bool
+) -> ResolvedStreamEntry:
+    result = entry.result
+    copied_result = DirectStreamResult(
+        url=result.url,
+        http_headers=dict(result.http_headers or {}),
+        player_client=result.player_client,
+        from_cache=from_cache,
+        attempts=0 if from_cache else result.attempts,
+    )
+    return ResolvedStreamEntry(
+        result=copied_result,
+        title=entry.title,
+        uploader=entry.uploader,
+        duration=entry.duration,
+        thumbnail=entry.thumbnail,
+        is_live=entry.is_live,
+    )
+
+
+def cache_resolved_stream_entry(
+    url: str, entry: ResolvedStreamEntry, *, now: Optional[float] = None
+) -> bool:
+    """미리 푼 스트림을 정규화 주소 키로 TTL 캐시에 저장한다. 스트림 URL 이 없으면 저장하지 않는다."""
+    key = normalize_stream_cache_key(url)
+    if not key or entry is None or not is_http_stream_url(entry.result.url):
+        return False
+    now_ts = time.time() if now is None else float(now)
+    stored = _copy_resolved_stream_entry(entry, from_cache=False)
+    with _RESOLVED_STREAM_CACHE_LOCK:
+        _RESOLVED_STREAM_CACHE.pop(key, None)
+        _RESOLVED_STREAM_CACHE[key] = (stored, now_ts + STREAM_CACHE_TTL_SECONDS)
+        while len(_RESOLVED_STREAM_CACHE) > STREAM_CACHE_MAX_ENTRIES:
+            _RESOLVED_STREAM_CACHE.popitem(last=False)
+    return True
+
+
+def get_cached_resolved_stream_entry(
+    url: str, *, now: Optional[float] = None
+) -> Optional[ResolvedStreamEntry]:
+    """캐시에 있고 아직 TTL 안인 미리 푼 스트림을 돌려준다 (result.from_cache=True)."""
+    key = normalize_stream_cache_key(url)
+    if not key:
+        return None
+    now_ts = time.time() if now is None else float(now)
+    with _RESOLVED_STREAM_CACHE_LOCK:
+        entry = _RESOLVED_STREAM_CACHE.get(key)
+        if entry is None:
+            return None
+        stored, expires_at = entry
+        if now_ts >= expires_at:
+            _RESOLVED_STREAM_CACHE.pop(key, None)
+            return None
+        _RESOLVED_STREAM_CACHE.move_to_end(key)
+        return _copy_resolved_stream_entry(stored, from_cache=True)
+
+
+def clear_resolved_stream_cache() -> None:
+    """테스트용: 미리 푼 스트림 캐시를 비운다."""
+    with _RESOLVED_STREAM_CACHE_LOCK:
+        _RESOLVED_STREAM_CACHE.clear()
+
+
 def _direct_stream_cache_ttl(
     result: DirectStreamResult, now: Optional[float] = None
 ) -> float:
@@ -888,7 +1011,13 @@ def cache_direct_stream_result(
 def get_cached_direct_stream_result(
     webpage_url: str, *, now: Optional[float] = None
 ) -> Optional[DirectStreamResult]:
-    """캐시에 있고 아직 유효한 직통 스트림 결과를 돌려준다 (from_cache=True)."""
+    """캐시에 있고 아직 유효한 직통 스트림 결과를 돌려준다 (from_cache=True).
+
+    Bot UI 12.3: 검색 직후 미리 풀어 둔 스트림(ResolvedStreamEntry, 3분 TTL)을 먼저 본다.
+    """
+    prefetched = get_cached_resolved_stream_entry(webpage_url, now=now)
+    if prefetched is not None:
+        return prefetched.result
     key = (webpage_url or "").strip()
     if not key:
         return None
@@ -906,18 +1035,24 @@ def get_cached_direct_stream_result(
 
 
 def invalidate_cached_direct_stream_result(webpage_url: str) -> bool:
-    """캐시에서 webpage_url 항목을 지운다. 지웠으면 True."""
+    """캐시에서 webpage_url 항목을 지운다. 지웠으면 True. 미리 푼 스트림 캐시도 함께 지운다."""
+    removed_resolved = False
+    norm_key = normalize_stream_cache_key(webpage_url)
+    if norm_key:
+        with _RESOLVED_STREAM_CACHE_LOCK:
+            removed_resolved = _RESOLVED_STREAM_CACHE.pop(norm_key, None) is not None
     key = (webpage_url or "").strip()
     if not key:
-        return False
+        return removed_resolved
     with _DIRECT_STREAM_CACHE_LOCK:
-        return _DIRECT_STREAM_CACHE.pop(key, None) is not None
+        return _DIRECT_STREAM_CACHE.pop(key, None) is not None or removed_resolved
 
 
 def clear_direct_stream_cache() -> None:
-    """테스트용: 직통 스트림 URL 캐시를 비운다."""
+    """테스트용: 직통 스트림 URL 캐시를 비운다. 미리 푼 스트림 캐시도 함께 비운다."""
     with _DIRECT_STREAM_CACHE_LOCK:
         _DIRECT_STREAM_CACHE.clear()
+    clear_resolved_stream_cache()
 
 
 def is_http_stream_url(url: Optional[str]) -> bool:
@@ -1601,6 +1736,11 @@ def build_search_ytdl_options(base_options: Optional[dict] = None) -> dict:
     options.update(
         {
             "extract_flat": "in_playlist",
+            # Bot UI 12.3: 검색 폴백은 가볍고 빠르게 — 소켓 대기 5초·경고 끄기·지연 플레이리스트
+            "socket_timeout": 5,
+            "no_warnings": True,
+            "quiet": True,
+            "lazy_playlist": True,
         }
     )
     return options
@@ -1666,30 +1806,279 @@ def run_with_drm_fallback(
     raise last_error
 
 
-def extract_search_results_sync(
-    query: str, limit: int = MAX_SEARCH_RESULTS
-) -> List[Dict[str, Any]]:
-    """웹 대시보드 검색용 — yt-dlp flat 검색(`ytsearchN:`) 결과를 가벼운 dict 목록으로 돌려준다.
+# ---------------------------------------------------------------------------
+# Bot UI 12.3 — 초고속 검색 (직통 youtubei + TTL 검색 캐시)
+# ---------------------------------------------------------------------------
+# 검색 결과는 자주 같은 검색어를 다시 찾으므로 10분 TTL · 최대 128개 인메모리 캐시.
+# 키는 (공백 정리·소문자 검색어, 개수) — 반복 검색은 yt-dlp 를 부르지 않고 ~1ms 에 돌려준다.
+SEARCH_CACHE_TTL_SECONDS = 600
+SEARCH_CACHE_MAX_ENTRIES = 128
+_SEARCH_CACHE: "OrderedDict[Tuple[str, int], Tuple[List[Dict[str, Any]], float]]" = OrderedDict()
+_SEARCH_CACHE_LOCK = threading.Lock()
+# 직접 YouTube 검색(youtubei/v1/search) — yt-dlp 프로세스·초기화 없이 한 번의 POST 로 끝낸다.
+YOUTUBE_INNERTUBE_SEARCH_URL = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+YOUTUBE_INNERTUBE_API_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+YOUTUBE_INNERTUBE_CLIENT_NAME = "WEB"
+YOUTUBE_INNERTUBE_CLIENT_VERSION = "2.20241226.01.00"
+SEARCH_DIRECT_TIMEOUT_SECONDS = 2.5
 
-    extract_flat 으로 제목·길이·영상 주소·썸네일만 받고 오디오 포맷은 풀지 않는다.
-    (실제 재생은 곡을 담을 때 `extract_tracks` 가 맡는다)
+
+def normalize_search_cache_key(query: str, limit: int) -> Tuple[str, int]:
+    """검색 캐시 키 — 앞뒤·연속 공백 정리 + 소문자 + 요청 개수."""
+    text = " ".join((query or "").lower().split())
+    try:
+        count = int(limit)
+    except (TypeError, ValueError):
+        count = MAX_SEARCH_RESULTS
+    return text, max(1, min(count, MAX_SEARCH_RESULTS))
+
+
+def _copy_search_results(results: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [dict(item) for item in results if isinstance(item, dict)]
+
+
+def get_cached_search_results(
+    query: str, limit: int = MAX_SEARCH_RESULTS, *, now: Optional[float] = None
+) -> Optional[List[Dict[str, Any]]]:
+    """캐시에 있고 아직 TTL 안이면 검색 결과 사본을, 아니면 None 을 돌려준다."""
+    key = normalize_search_cache_key(query, limit)
+    if not key[0]:
+        return None
+    now_ts = time.time() if now is None else float(now)
+    with _SEARCH_CACHE_LOCK:
+        entry = _SEARCH_CACHE.get(key)
+        if entry is None:
+            return None
+        results, expires_at = entry
+        if now_ts >= expires_at:
+            _SEARCH_CACHE.pop(key, None)
+            return None
+        _SEARCH_CACHE.move_to_end(key)
+        return _copy_search_results(results)
+
+
+def cache_search_results(
+    query: str,
+    limit: int,
+    results: Sequence[Dict[str, Any]],
+    *,
+    now: Optional[float] = None,
+) -> bool:
+    """검색 결과를 TTL 캐시에 저장한다. 빈 결과는 캐시하지 않는다. 오래된 항목부터 내보낸다."""
+    key = normalize_search_cache_key(query, limit)
+    if not key[0] or not results:
+        return False
+    now_ts = time.time() if now is None else float(now)
+    stored = _copy_search_results(results)
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE.pop(key, None)
+        _SEARCH_CACHE[key] = (stored, now_ts + SEARCH_CACHE_TTL_SECONDS)
+        while len(_SEARCH_CACHE) > SEARCH_CACHE_MAX_ENTRIES:
+            _SEARCH_CACHE.popitem(last=False)
+    return True
+
+
+def clear_search_cache() -> None:
+    """테스트용: 검색 TTL 캐시를 비운다."""
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE.clear()
+
+
+def _youtubei_text(value: Any) -> str:
+    """youtubei 응답의 텍스트 노드(simpleText / runs / content)에서 문자열만 꺼낸다."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        simple = value.get("simpleText")
+        if isinstance(simple, str) and simple.strip():
+            return simple.strip()
+        runs = value.get("runs")
+        if isinstance(runs, list):
+            text = "".join(
+                str(run.get("text") or "")
+                for run in runs
+                if isinstance(run, dict)
+            ).strip()
+            if text:
+                return text
+        content = value.get("content")
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+    return ""
+
+
+def parse_youtubei_duration(text: str) -> Optional[int]:
+    """`4:41` · `1:02:03` 같은 길이 문자열을 초로 바꾼다. 해석 못 하면 None."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    parts = raw.split(":")
+    if not 1 <= len(parts) <= 3:
+        return None
+    total = 0
+    for part in parts:
+        part = part.strip()
+        if not part.isdigit():
+            return None
+        total = total * 60 + int(part)
+    return total
+
+
+def _iter_video_renderers(node: Any) -> Iterable[Dict[str, Any]]:
+    """youtubei 검색 응답 JSON 트리에서 videoRenderer 들을 순서대로 찾는다."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "videoRenderer" and isinstance(value, dict):
+                yield value
+            else:
+                yield from _iter_video_renderers(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_video_renderers(item)
+
+
+def _video_renderer_is_live(vr: Dict[str, Any]) -> bool:
+    for badge in vr.get("badges") or []:
+        if not isinstance(badge, dict):
+            continue
+        renderer = badge.get("metadataBadgeRenderer") or {}
+        label = str(renderer.get("label") or "").strip().upper()
+        style = str(renderer.get("style") or "").strip().upper()
+        if "LIVE" in label or "LIVE" in style:
+            return True
+    for overlay in vr.get("thumbnailOverlays") or []:
+        if not isinstance(overlay, dict):
+            continue
+        status = overlay.get("thumbnailOverlayTimeStatusRenderer") or {}
+        if str(status.get("style") or "").upper() == "LIVE":
+            return True
+    return False
+
+
+def parse_youtubei_search_response(
+    payload: Any, limit: int = MAX_SEARCH_RESULTS
+) -> List[Dict[str, Any]]:
+    """youtubei/v1/search JSON 응답에서 영상 검색 결과를 검색 API 공통 dict 모양으로 뽑는다.
+
+    - 예정 라이브(upcomingEventData)·재생 시간 없는 쇼츠/광고는 건너뛴다.
+    - 결과 모양: {id, title, uploader, duration, thumbnail, webpage_url, is_live}
     """
-    text = (query or "").strip()
-    if not text:
-        return []
     try:
         count = int(limit)
     except (TypeError, ValueError):
         count = MAX_SEARCH_RESULTS
     count = max(1, min(count, MAX_SEARCH_RESULTS))
+    results: List[Dict[str, Any]] = []
+    for vr in _iter_video_renderers(payload):
+        video_id = str(vr.get("videoId") or "").strip()
+        if not video_id:
+            continue
+        if vr.get("upcomingEventData"):
+            continue  # 시작 전 라이브 예약
+        is_live = _video_renderer_is_live(vr)
+        length_text = _youtubei_text(vr.get("lengthText"))
+        duration: Optional[int] = parse_youtubei_duration(length_text)
+        if duration is None and not is_live:
+            continue  # 길이 없는 항목(쇼츠·재생 불가)은 거른다
+        title = _youtubei_text(vr.get("title")) or "제목 없음"
+        uploader = (
+            _youtubei_text(vr.get("ownerText"))
+            or _youtubei_text(vr.get("longBylineText"))
+            or _youtubei_text(vr.get("shortBylineText"))
+        )
+        thumbnail: Optional[str] = None
+        thumbnails = (vr.get("thumbnail") or {}).get("thumbnails") or []
+        if thumbnails and isinstance(thumbnails[-1], dict):
+            thumbnail = thumbnails[-1].get("url")
+        results.append(
+            {
+                "id": video_id,
+                "title": title,
+                "uploader": uploader,
+                "duration": duration,
+                "thumbnail": thumbnail,
+                "webpage_url": f"https://www.youtube.com/watch?v={video_id}",
+                "is_live": bool(is_live),
+            }
+        )
+        if len(results) >= count:
+            break
+    return results
+
+
+def search_youtube_direct(
+    query: str,
+    limit: int = MAX_SEARCH_RESULTS,
+    *,
+    timeout: float = SEARCH_DIRECT_TIMEOUT_SECONDS,
+) -> List[Dict[str, Any]]:
+    """yt-dlp 없이 youtubei/v1/search 에 한 번 POST 해서 검색 결과를 바로 받는다 (~0.5초)."""
+    text = (query or "").strip()
+    if not text:
+        return []
+    payload = {
+        "context": {
+            "client": {
+                "clientName": YOUTUBE_INNERTUBE_CLIENT_NAME,
+                "clientVersion": YOUTUBE_INNERTUBE_CLIENT_VERSION,
+                "hl": "ko",
+                "gl": "KR",
+            }
+        },
+        "query": text,
+    }
+    url = f"{YOUTUBE_INNERTUBE_SEARCH_URL}&key={YOUTUBE_INNERTUBE_API_KEY}"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept-Language": "ko-KR,ko;q=0.9",
+            "User-Agent": (
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            ),
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        body = response.read()
+    data = json.loads(body.decode("utf-8", "replace"))
+    return parse_youtubei_search_response(data, limit)
+
+
+def _extract_youtube_video_id(url: str) -> str:
+    """유튜브 주소에서 영상 ID(v=...)만 꺼낸다. 없으면 빈 문자열."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(raw)
+    except ValueError:
+        return ""
+    if parsed.netloc.lower().endswith("youtu.be"):
+        return parsed.path.strip("/").split("/")[0]
+    query = urllib.parse.parse_qs(parsed.query)
+    video_id = (query.get("v") or [""])[0].strip()
+    if video_id:
+        return video_id
+    parts = parsed.path.strip("/").split("/")
+    if len(parts) >= 2 and parts[0] in ("shorts", "embed", "live"):
+        return parts[1]
+    return ""
+
+
+def _search_results_from_ytdlp_flat(
+    text: str, count: int
+) -> List[Dict[str, Any]]:
+    """yt-dlp flat 검색(`ytsearchN:`) 폴백 — 직통 youtubei 검색이 실패했을 때만 쓴다.
+
+    extract_flat 이라 오디오 포맷을 풀지 않으므로 DRM 폴백 재시도 없이 한 번만 부른다.
+    """
     target = f"ytsearch{count}:{text}"
     options = build_search_ytdl_options()
-
-    def attempt(opts: dict):
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            return ydl.extract_info(target, download=False)
-
-    info = run_with_drm_fallback(attempt, options)
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(target, download=False)
     if not isinstance(info, dict):
         return []
     entries = info.get("entries")
@@ -1707,12 +2096,14 @@ def extract_search_results_sync(
         raw_url = (entry.get("url") or "").strip()
         if raw_url.startswith(("http://", "https://")) and not webpage_url:
             webpage_url = raw_url
+        video_id = str(entry.get("id") or "").strip()
         if not webpage_url:
-            video_id = entry.get("id")
             if video_id:
                 webpage_url = f"https://www.youtube.com/watch?v={video_id}"
         if not webpage_url:
             continue
+        if not video_id:
+            video_id = _extract_youtube_video_id(webpage_url)
         thumbnail = entry.get("thumbnail")
         if not thumbnail:
             thumbnails = entry.get("thumbnails") or []
@@ -1720,6 +2111,7 @@ def extract_search_results_sync(
                 thumbnail = thumbnails[-1].get("url")
         results.append(
             {
+                "id": video_id,
                 "title": entry.get("title") or "제목 없음",
                 "uploader": entry.get("uploader") or entry.get("channel") or "",
                 "duration": entry.get("duration"),
@@ -1730,6 +2122,46 @@ def extract_search_results_sync(
         )
         if len(results) >= count:
             break
+    return results
+
+
+def extract_search_results_sync(
+    query: str, limit: int = MAX_SEARCH_RESULTS
+) -> List[Dict[str, Any]]:
+    """웹 대시보드 검색용 — 유튜브 영상 검색 결과를 가벼운 dict 목록으로 돌려준다.
+
+    Bot UI 12.3 최적화:
+    1. TTL 10분·128개 인메모리 검색 캐시 (같은 검색어는 즉시 ~1ms)
+    2. youtubei/v1/search 직통 POST (~0.5초, yt-dlp 초기화 없음)
+    3. 위가 실패하거나 0건이면 yt-dlp flat 검색(`ytsearchN:`)으로 폴백
+    """
+    text = (query or "").strip()
+    if not text:
+        return []
+    try:
+        count = int(limit)
+    except (TypeError, ValueError):
+        count = MAX_SEARCH_RESULTS
+    count = max(1, min(count, MAX_SEARCH_RESULTS))
+
+    cached = get_cached_search_results(text, count)
+    if cached is not None:
+        return cached
+
+    results: List[Dict[str, Any]] = []
+    try:
+        results = search_youtube_direct(text, count)
+    except Exception as exc:
+        logger.debug("직통 유튜브 검색 실패 — yt-dlp 폴백: %s", exc)
+        results = []
+    if not results:
+        try:
+            results = _search_results_from_ytdlp_flat(text, count)
+        except Exception as exc:
+            logger.warning("yt-dlp flat 검색 실패: %s", exc)
+            results = []
+    if results:
+        cache_search_results(text, count, results)
     return results
 
 
@@ -7751,6 +8183,8 @@ class MusicBot(commands.Bot):
         self._extract_semaphore = asyncio.Semaphore(2)
         self._temp_files: Set[str] = set()
         self._background_tasks: Set[asyncio.Task] = set()
+        # Bot UI 12.3 — 검색 상위 곡의 오디오 스트림을 미리 푸는 백그라운드 태스크 (정규화 주소 → Task)
+        self._prefetch_tasks: Dict[str, asyncio.Task] = {}
         # 업타임 기준 시각 (단조 시계라 시스템 시계가 바뀌어도 흔들리지 않는다)
         self.started_at: float = time.monotonic()
         # 누적 가동일수·가동시간 (.bot_status.json 에 저장되어 재시작 후에도 이어진다)
@@ -8016,12 +8450,173 @@ class MusicBot(commands.Bot):
             logger.warning("직통 스트림 추출 실패 — 파이프로 폴백: %s", last_error)
         return None
 
+    # ----- Bot UI 12.3: 검색 결과 스트림 미리 풀기 (prefetch) -----
+    @staticmethod
+    def _prefetch_entry_from_info(info: Any) -> Optional[ResolvedStreamEntry]:
+        """yt-dlp 추출 결과(info)에서 미리 풀기 캐시 항목(스트림 + 메타데이터)을 만든다."""
+        if not isinstance(info, dict):
+            return None
+        if info.get("entries") is not None:
+            entries = [entry for entry in (info.get("entries") or []) if isinstance(entry, dict)]
+            if not entries:
+                return None
+            info = entries[0]
+        if info.get("live_status") == "is_upcoming":
+            return None
+        result = direct_stream_from_info(
+            info, player_client=get_last_working_player_client()
+        )
+        if result is None:
+            return None
+        duration = info.get("duration")
+        return ResolvedStreamEntry(
+            result=result,
+            title=str(info.get("title") or ""),
+            uploader=str(info.get("uploader") or info.get("channel") or ""),
+            duration=(
+                float(duration)
+                if isinstance(duration, (int, float)) and not isinstance(duration, bool)
+                else None
+            ),
+            thumbnail=info.get("thumbnail") or None,
+            is_live=bool(info.get("is_live")),
+        )
+
+    async def _run_prefetch_track_stream(
+        self, url: str
+    ) -> Optional[ResolvedStreamEntry]:
+        """백그라운드에서 한 곡의 info·오디오 스트림을 미리 풀어 3분 TTL 캐시에 넣는다."""
+        try:
+            async with self._extract_semaphore:
+                info = await asyncio.to_thread(
+                    self._extract_info_sync, url, None, remember_client=True
+                )
+            entry = self._prefetch_entry_from_info(info)
+            if entry is None:
+                return None
+            cache_resolved_stream_entry(url, entry)
+            logger.info(
+                "[prefetch] 검색 결과 스트림 미리 풀기 완료: %s",
+                entry.title or url,
+            )
+            return entry
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("검색 결과 스트림 미리 풀기 실패(무시): %s — %s", url, exc)
+            return None
+
+    def _ensure_prefetch_task(self, url: str) -> Optional[asyncio.Task]:
+        """url 의 미리 풀기 태스크를 돌려준다. 이미 캐시에 있거나 진행 중이면 새로 만들지 않는다."""
+        key = normalize_stream_cache_key(url)
+        if not key:
+            return None
+        if get_cached_resolved_stream_entry(key) is not None:
+            return None
+        existing = self._prefetch_tasks.get(key)
+        if existing is not None and not existing.done():
+            return existing
+        task = asyncio.create_task(self._run_prefetch_track_stream(key))
+        self._prefetch_tasks[key] = task
+        self._background_tasks.add(task)
+
+        def _done(finished: asyncio.Task, cache_key: str = key) -> None:
+            self._background_tasks.discard(finished)
+            if self._prefetch_tasks.get(cache_key) is finished:
+                self._prefetch_tasks.pop(cache_key, None)
+            if not finished.cancelled():
+                try:
+                    finished.exception()
+                except Exception:
+                    pass
+
+        task.add_done_callback(_done)
+        return task
+
+    async def prefetch_track_stream(self, url: str) -> Optional[ResolvedStreamEntry]:
+        """검색 결과 상위 곡의 오디오 스트림을 미리 풀어 캐시한다 (실패해도 조용히 무시).
+
+        대시보드 `/api/search` 는 이 코루틴을 fire-and-forget 태스크로 띄우므로
+        검색 응답을 절대 기다리게 하지 않는다. 이미 캐시에 있거나 진행 중이면 재사용한다.
+        """
+        key = normalize_stream_cache_key(url)
+        if not key:
+            return None
+        cached = get_cached_resolved_stream_entry(key)
+        if cached is not None:
+            return cached
+        task = self._ensure_prefetch_task(key)
+        if task is None:
+            return get_cached_resolved_stream_entry(key)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return None
+
+    async def _wait_for_prefetched_track(
+        self, url: str
+    ) -> Optional[ResolvedStreamEntry]:
+        """미리 풀어 둔 스트림이 있으면 바로, 진행 중이면 끝날 때까지 잠깐 기다려 돌려준다."""
+        cached = get_cached_resolved_stream_entry(url)
+        if cached is not None:
+            return cached
+        key = normalize_stream_cache_key(url)
+        task = self._prefetch_tasks.get(key) if key else None
+        if task is None or task.done():
+            return get_cached_resolved_stream_entry(url)
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(task), timeout=PREFETCH_JOIN_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            return get_cached_resolved_stream_entry(url)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return get_cached_resolved_stream_entry(url)
+        return get_cached_resolved_stream_entry(url)
+
+    def _track_from_prefetched_entry(
+        self, webpage_url: str, entry: ResolvedStreamEntry, requester: discord.abc.User
+    ) -> Track:
+        """미리 푼 스트림 캐시 항목으로 yt-dlp 를 다시 부르지 않고 Track 을 만든다."""
+        result = entry.result
+        return Track(
+            title=entry.title or "제목 없음",
+            stream_url=result.url,
+            webpage_url=normalize_stream_cache_key(webpage_url) or webpage_url,
+            duration=entry.duration,
+            requester=requester,
+            uploader=entry.uploader or None,
+            thumbnail=entry.thumbnail,
+            is_live=entry.is_live,
+            http_headers=dict(result.http_headers or {}),
+            stream_player_client=result.player_client,
+            stream_from_cache=True,
+        )
+
     async def search_tracks(
         self, query: str, limit: int = MAX_SEARCH_RESULTS
     ) -> List[Dict[str, Any]]:
-        """웹 대시보드 검색용 — yt-dlp flat 검색 결과를 dict 목록으로 돌려준다."""
+        """웹 대시보드 검색용 — 유튜브 검색 결과를 dict 목록으로 돌려준다.
+
+        Bot UI 12.3: 검색이 끝나면 상위 1~2곡의 오디오 스트림을 백그라운드에서 미리 풀어
+        `+ 추가`를 눌렀을 때 곧바로 재생할 수 있게 한다 (응답은 기다리지 않음).
+        """
         async with self._extract_semaphore:
-            return await asyncio.to_thread(extract_search_results_sync, query, limit)
+            results = await asyncio.to_thread(extract_search_results_sync, query, limit)
+        for item in (results or [])[:SEARCH_PREFETCH_COUNT]:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("webpage_url") or item.get("url")
+            if url:
+                try:
+                    self._ensure_prefetch_task(str(url))
+                except RuntimeError:
+                    pass
+        return results
 
     async def extract_tracks(self, query: str, requester: discord.abc.User) -> List[Track]:
         query = (query or "").strip()
@@ -8042,6 +8637,12 @@ class MusicBot(commands.Bot):
             target = f"ytsearch1:{query}"
 
         playlist_query = looks_like_url and looks_like_playlist_url(query)
+        # Bot UI 12.3: 검색 직후 미리 풀어 둔(또는 진행 중인) 스트림이 있으면
+        # yt-dlp 를 다시 부르지 않고 곧바로 Track 으로 돌려준다
+        if looks_like_url and not playlist_query:
+            prefetched = await self._wait_for_prefetched_track(query)
+            if prefetched is not None:
+                return [self._track_from_prefetched_entry(query, prefetched, requester)]
         if playlist_query:
             extract_options = build_playlist_ytdl_options()
         elif is_search_query:
@@ -9651,15 +10252,23 @@ class MusicBot(commands.Bot):
         await safe_defer(ctx)
 
         play_started_at = time.monotonic()
-        vc = await self.ensure_voice(ctx)
+        # Bot UI 12.3: 음성 채널 입장과 유튜브 추출을 동시에 시작해 대기 시간을 겹친다.
+        # (예전에는 ensure_voice 가 끝난 뒤에야 extract_tracks 를 시작해 두 시간이 더해졌다)
+        async def _extract_for_play():
+            try:
+                return await self.extract_tracks(query, ctx.author)
+            except MusicError as exc:
+                return exc
+
+        voice_task = asyncio.create_task(self.ensure_voice(ctx))
+        extract_task = asyncio.create_task(_extract_for_play())
+        vc, extracted = await asyncio.gather(voice_task, extract_task)
         if vc is None:
             return
-
-        try:
-            tracks = await self.extract_tracks(query, ctx.author)
-        except MusicError as exc:
-            await safe_send(ctx, f"❌ {exc}")
+        if isinstance(extracted, MusicError):
+            await safe_send(ctx, f"❌ {extracted}")
             return
+        tracks = extracted
         search_seconds = time.monotonic() - play_started_at
 
         state = self.get_state(guild.id)
@@ -10420,7 +11029,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟐*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟑*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:

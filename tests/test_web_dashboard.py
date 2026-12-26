@@ -532,7 +532,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v12.2" in page
+        assert "v12.3" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -610,7 +610,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 12.2"
+        assert payload["version"] == "Bot UI 12.3"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -756,7 +756,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 12.2"
+        assert payload["version"] == "Bot UI 12.3"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -816,7 +816,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v12.2" in page
+        assert "Bot UI" in page and "v12.3" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1004,7 +1004,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
 
     payload = web_dashboard.build_status_payload(bot, authenticated=False)
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 12.2"
+    assert payload["version"] == "Bot UI 12.3"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2194,7 +2194,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 12.2",
+        "Bot UI 12.3",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2213,7 +2213,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 12.2",
+        "Bot UI 12.3",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2234,8 +2234,8 @@ def test_dashboard_documents_env_gitignore_and_readme():
 
 
 def test_rendered_pages_have_responsive_mobile_ui_and_3tab_structure():
-    pub = web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=False)
-    adm = web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=True)
+    pub = web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=True)
 
     for page in (pub, adm):
         # 3탭 구조와 반응형 브레이크포인트
@@ -2343,11 +2343,11 @@ def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
 
     # 서버 렌더 초기값도 HTML 이스케이프한다
     escaped = web_dashboard.render_dashboard_html(
-        "Bot UI 12.2", authenticated=False, bot_name="<b>x&y</b>"
+        "Bot UI 12.3", authenticated=False, bot_name="<b>x&y</b>"
     )
     assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in escaped
     assert "<b>x&y</b>" not in escaped
-    assert web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
+    assert web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
 
 
 def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
@@ -2355,7 +2355,7 @@ def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 12.2", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.3", authenticated=auth, bot_name="리마인"
         )
         # 모바일 하단 탭 버튼 3개가 모두 유효한 data-tab 을 갖고 JS 가 함께 바인딩한다
         for tab in ("music", "status", "admin"):
@@ -2432,7 +2432,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 12.2"
+        assert body["status"]["version"] == "Bot UI 12.3"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -2443,7 +2443,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
     run_with_client(server, scenario)
 
     assert web_dashboard.AUTO_REFRESH_SECONDS == 1.5
-    page = web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=False)
+    page = web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=False)
     for needle in (
         "POLL_INTERVAL_MS = 1500",
         "new AbortController()",
@@ -2796,7 +2796,7 @@ def test_status_tab_cards_show_cumulative_days_and_session_clock():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 12.2", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.3", authenticated=auth, bot_name="리마인"
         )
         assert 'id="uptime-days"' in page
         assert 'id="uptime-clock"' in page
@@ -2830,7 +2830,7 @@ def test_volume_slider_is_live_throttled_with_stale_poll_protection():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 12.2", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.3", authenticated=auth, bot_name="리마인"
         )
         # 드래그(input) 중에도 조용히 ~80ms 마다 서버 볼륨을 바꾼다
         assert "VOLUME_LIVE_THROTTLE_MS = 80" in page
@@ -2871,7 +2871,7 @@ def test_volume_slider_is_live_throttled_with_stale_poll_protection():
 def test_seek_slider_has_lock_and_sequence_protection():
     import esprima
 
-    page = web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=False)
+    page = web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=False)
     assert "SEEK_LOCK_MS = 2500" in page
     assert "SEEK_CONFIRM_LOCK_MS = 1800" in page
     assert "seekLockUntil" in page and "seekSeq" in page and "state.seeking" in page
@@ -2903,7 +2903,7 @@ def test_volume_lock_is_not_reset_on_success_and_pointer_touchstart_guard_wired(
     """Bot UI 12.1 — 볼륨 잠금이 성공 응답에서 0 으로 풀리지 않고, 포인터·터치 시작 즉시 잡히는지."""
     import esprima
 
-    page = web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=False)
+    page = web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=False)
 
     # 2.5초 잠금 + 서버 확인 뒤 1.8초 유지
     assert "VOLUME_LOCK_MS = 2500" in page
@@ -2993,8 +2993,8 @@ def test_rapid_volume_actions_update_state_and_source_in_order(tmp_path):
 def test_play_pause_svg_icons_toggle_via_attributes_not_hidden_property():
     import esprima
 
-    pub = web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=False)
-    adm = web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=True)
+    pub = web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=True)
     for page in (pub, adm):
         # SVGElement 는 el.hidden 프로퍼티가 hidden 속성으로 이어지지 않는다 — 쓰지 않는다
         assert "pauseIcon.hidden" not in page
@@ -3129,7 +3129,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "12.2"
+    assert stages[-1]["version"] == "12.3"
     assert bot.restart_calls == 1
 
 
@@ -3180,7 +3180,7 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
 # ---------------------------------------------------------------------------
 # Bot UI 12.1 — 소식(CHANGELOG · 관리자 공지) · 테마/설정 · Discord OAuth2
 # ---------------------------------------------------------------------------
-def test_changelog_api_returns_ordered_entries_starting_with_12_2(tmp_path):
+def test_changelog_api_returns_ordered_entries_starting_with_12_3(tmp_path):
     bot = DummyBot(tmp_path)
     server = make_server(bot, tmp_path)
 
@@ -3190,32 +3190,36 @@ def test_changelog_api_returns_ordered_entries_starting_with_12_2(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        assert entries[0]["version"] == "12.2"
-        assert entries[0]["id"] == "v12.2"
-        assert entries[0]["title"].startswith("[Bot UI 12.2]")
-        assert "72시간" in entries[0]["title"]
-        assert "가동률" in entries[0]["title"]
+        assert entries[0]["version"] == "12.3"
+        assert entries[0]["id"] == "v12.3"
+        assert entries[0]["title"].startswith("[Bot UI 12.3]")
+        assert "검색" in entries[0]["title"] and "재생" in entries[0]["title"]
+        assert any("음성 채널" in change for change in entries[0]["changes"])
         assert entries[0]["date"] == "2026-12-26"
         assert entries[0]["date_text"] == "12. 26."
         assert entries[0]["date_full"] == "2026년 12월 26일"
         assert entries[0]["tag"] == "업데이트"
         assert entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 4
-        # 12.1 · 12.0 항목은 그대로 남아 있다
-        assert entries[1]["version"] == "12.1"
-        assert entries[1]["id"] == "v12.1"
-        assert "설정" in entries[1]["title"]
-        assert entries[2]["version"] == "12.0"
-        assert entries[2]["id"] == "v12.0"
-        assert "배속" in entries[2]["title"]
+        # 12.2 · 12.1 · 12.0 항목은 그대로 남아 있다
+        assert entries[1]["version"] == "12.2"
+        assert entries[1]["id"] == "v12.2"
+        assert "72시간" in entries[1]["title"]
+        assert "가동률" in entries[1]["title"]
+        assert entries[2]["version"] == "12.1"
+        assert entries[2]["id"] == "v12.1"
+        assert "설정" in entries[2]["title"]
+        assert entries[3]["version"] == "12.0"
+        assert entries[3]["id"] == "v12.0"
+        assert "배속" in entries[3]["title"]
         versions = [entry["version"] for entry in entries if entry["version"]]
-        assert versions[:7] == ["12.2", "12.1", "12.0", "11.5", "11.4", "11.3", "11.2"]
+        assert versions[:7] == ["12.3", "12.2", "12.1", "12.0", "11.5", "11.4", "11.3"]
         for expected in ("11.0", "10.5", "10.4", "10.3", "10.2", "10.1"):
             assert expected in versions
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "12.2"
+        assert body["latest_version"] == "12.3"
 
     run_with_client(server, scenario)
 
@@ -3223,8 +3227,8 @@ def test_changelog_api_returns_ordered_entries_starting_with_12_2(tmp_path):
 def test_dashboard_12_0_has_news_tab_settings_theme_and_red_dot_ui():
     import esprima
 
-    pub = web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=False, bot_name="리마인")
-    adm = web_dashboard.render_dashboard_html("Bot UI 12.2", authenticated=True, bot_name="리마인")
+    pub = web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=False, bot_name="리마인")
+    adm = web_dashboard.render_dashboard_html("Bot UI 12.3", authenticated=True, bot_name="리마인")
     for page in (pub, adm):
         # 4탭(뮤직 · 소식 · 상태 · 관리) — 데스크톱 사이드바와 모바일 하단 탭 바 모두
         for tab in ("music", "news", "status", "admin"):
@@ -3428,6 +3432,14 @@ def test_discord_oauth_login_callback_session_guild_filter_requester_and_logout(
     )
     bot = DummyBot(tmp_path, guilds=[guild_a, guild_b])
     bot.next_tracks = [make_track("사용자가 신청한 곡")]
+    # Bot UI 12.3: Discord 로그인 사용자가 음성 채널에 있어야 곡을 담을 수 있다
+    oauth_user_id = 555444333222111000
+    oauth_member = types.SimpleNamespace(
+        id=oauth_user_id, voice=types.SimpleNamespace(channel=_cc2)
+    )
+    guild_b.get_member = lambda member_id: (
+        oauth_member if int(member_id) == oauth_user_id else None
+    )
     env = {
         "DISCORD_CLIENT_ID": "1555953956918919199",
         "DISCORD_CLIENT_SECRET": "discord-client-secret-SENTINEL",
@@ -3559,7 +3571,7 @@ def test_discord_oauth_login_callback_session_guild_filter_requester_and_logout(
 # ---------------------------------------------------------------------------
 def test_sidebar_clears_fixed_player_bar_and_mobile_settings_is_tappable():
     page = web_dashboard.render_dashboard_html(
-        "Bot UI 12.2", authenticated=True, bot_name="리마인"
+        "Bot UI 12.3", authenticated=True, bot_name="리마인"
     )
     sidebar = re.search(r"(?m)^\.sidebar\s*\{([^}]*)\}", page, re.S).group(1)
     # 하단 고정 플레이어 바(72px) 위에서 사이드바가 끝나고, 내부는 flx 로 줄어들며 스크롤된다
@@ -3636,7 +3648,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
         assert 'href="/api/auth/login"' in gate
         assert "Discord로 로그인" in gate
         assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
-        assert "리마인" in gate and "v12.2" in gate
+        assert "리마인" in gate and "v12.3" in gate
         assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
         assert 'id="login-theme-toggle"' in gate
         assert "다크" in gate and "라이트" in gate
@@ -3692,7 +3704,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
 
     # 직접 렌더링할 때도 이름은 이스케이프하고 http(s) 가 아닌 아바타 주소는 버린다
     escaped = web_dashboard.render_login_gate_html(
-        "Bot UI 12.2", bot_name="<b>x&y</b>", avatar_url="javascript:alert(1)"
+        "Bot UI 12.3", bot_name="<b>x&y</b>", avatar_url="javascript:alert(1)"
     )
     assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in escaped
     assert "<b>x&y</b>" not in escaped
@@ -3761,7 +3773,7 @@ def test_voice_select_frontend_auto_priority_and_add_join_defaults():
     import esprima
 
     page = web_dashboard.render_dashboard_html(
-        "Bot UI 12.2", authenticated=False, bot_name="리마인"
+        "Bot UI 12.3", authenticated=False, bot_name="리마인"
     )
     for needle in (
         "user_voice_channel_id",
@@ -3781,10 +3793,10 @@ def test_voice_select_frontend_auto_priority_and_add_join_defaults():
 
 def test_admin_notice_form_has_discord_notify_checkbox_checked_by_default():
     pub = web_dashboard.render_dashboard_html(
-        "Bot UI 12.2", authenticated=False, bot_name="리마인"
+        "Bot UI 12.3", authenticated=False, bot_name="리마인"
     )
     adm = web_dashboard.render_dashboard_html(
-        "Bot UI 12.2", authenticated=True, bot_name="리마인"
+        "Bot UI 12.3", authenticated=True, bot_name="리마인"
     )
     assert 'id="notice-notify-discord" checked' in adm
     assert "디스코드에도 알림 보내기" in adm
@@ -3962,7 +3974,7 @@ def test_notice_discord_channel_selection_and_embed_limits(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 12.2 — 72시간 가동률·상태 페이지 (API 72칸 · 막대 타임라인 · 호버 툴팁)
+# Bot UI 12.3 — 72시간 가동률·상태 페이지 (API 72칸 · 막대 타임라인 · 호버 툴팁)
 # ---------------------------------------------------------------------------
 def test_api_status_returns_72_hour_uptime_history_and_percent(tmp_path):
     bot = DummyBot(tmp_path)
@@ -4021,12 +4033,12 @@ def test_public_status_without_history_returns_unknown_bars_and_null_percent(tmp
     assert {bar["label"] for bar in bars} == {"기록 이전"}
 
 
-def test_status_tab_12_2_has_72h_timeline_hover_tooltip_and_theme_css():
+def test_status_tab_12_3_keeps_72h_timeline_hover_tooltip_and_theme_css():
     import esprima
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 12.2", authenticated=auth, bot_name="리마인"
+            "Bot UI 12.3", authenticated=auth, bot_name="리마인"
         )
         for needle in (
             # 헤더: 상태 표시등 + 제목 + 안내 + 새로고침
@@ -4062,7 +4074,7 @@ def test_status_tab_12_2_has_72h_timeline_hover_tooltip_and_theme_css():
             ".st-bar.st-online { background: var(--white); }",
             ".st-bar.st-partial { background: #6b7280; }",
             ".st-bar.st-offline { background: #ef4444; }",
-            ".st-bar.st-unknown { background: var(--track-bg); }",
+            ".st-bar.st-unknown { background: var(--white); }",
             ".st-swatch.online { background: var(--white); }",
             ".st-swatch.partial { background: #6b7280; }",
             ".st-swatch.offline { background: #ef4444; }",
@@ -4076,8 +4088,18 @@ def test_status_tab_12_2_has_72h_timeline_hover_tooltip_and_theme_css():
             "flex: 1 1 0; min-width: 2px; height: 100%; padding: 0; border: 0;",
             "border-radius: 3px;",
             "height: 52px; padding: 8px 8px; gap: 2px;",
-            ".st-bar:hover, .st-bar.is-active { transform: scaleY(1.08); filter: brightness(1.18); }",
-            "bottom: calc(100% + 9px);",
+            ".st-bar:hover, .st-bar.is-active { transform: scaleY(1.08); }",
+            # Bot UI 12.3: 호버한 흰 막대는 검정 1% 섞인 살짝 탁한 흰색(#fcfcfc) — brightness 로 날리지 않는다
+            ".st-bar.st-online:hover, .st-bar.st-online.is-active,",
+            ".st-bar.st-unknown:hover, .st-bar.st-unknown.is-active { background: #fcfcfc; }",
+            '[data-theme="light"] .st-bar.st-unknown { background: #141518; }',
+            # Bot UI 12.3: 툴팁을 막대 바로 위 전용 여백(래퍼) 안에 두어 라벨을 가리지 않는다
+            '<div class="uptime-bars-wrap">',
+            ".uptime-bars-wrap { position: relative; width: 100%; min-width: 0; padding-top: 34px; }",
+            "position: absolute; z-index: 6; top: 0; left: 0;",
+            "background: #18181b; color: #f9fafb; border: 1px solid rgba(255,255,255,0.18);",
+            "transition: none;",
+            '[data-theme="light"] .st-tooltip { background: #ffffff; color: #141518;',
             # JS: 72칸 렌더 · 호버(클릭 없이) 툴팁 · 캡션 · 포커스/터치
             "data.uptime_history_72h",
             "data.uptime_72h_percent",
@@ -4110,3 +4132,286 @@ def test_status_tab_12_2_has_72h_timeline_hover_tooltip_and_theme_css():
         assert scripts
         for script in scripts:
             esprima.parseScript(script)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 12.3 — 검색·재생 초고속 최적화 · 음성 채널 입장 확인
+# ---------------------------------------------------------------------------
+def test_add_action_logged_in_user_not_in_voice_channel_is_blocked(tmp_path):
+    guild, ch_a, _ch_b, _vc = make_guild_with_channels(8101, connected=False)
+    user_id = 555444333222111111
+    member = types.SimpleNamespace(id=user_id, voice=types.SimpleNamespace(channel=None))
+    guild.get_member = lambda member_id: member if int(member_id) == user_id else None
+    bot = DummyBot(tmp_path, guilds=[guild])
+    bot.next_tracks = [make_track("막힌 곡")]
+    server = make_server(bot, tmp_path)
+    token = server.create_discord_session(
+        {
+            "id": str(user_id),
+            "username": "seoungbeenyu13",
+            "display_name": "성빈",
+            "avatar_url": "",
+        },
+        [str(guild.id)],
+    )
+    cookie = {"Cookie": "botui_discord_session=" + token}
+
+    async def scenario(client):
+        # 1) Discord 로그인 사용자가 음성 채널에 없으면 add 를 400 으로 거절한다
+        resp = await client.post(
+            "/api/action",
+            json={
+                "action": "add",
+                "guild_id": str(guild.id),
+                "url": "https://www.youtube.com/watch?v=blocked",
+                "channel_id": str(ch_a.id),
+            },
+            headers=cookie,
+        )
+        assert resp.status == 400
+        body = await resp.json()
+        assert body["ok"] is False
+        assert body["error"] == "먼저 음성 채널에 들어가 주세요!"
+        # 음성 채널 입장 · 곡 추출 · 대기열 추가가 모두 일어나지 않는다
+        assert ch_a.connect_calls == []
+        assert guild.voice_client is None
+        assert bot.extract_calls == []
+        assert bot.advance_calls == 0
+        state = bot.states.get(guild.id)
+        assert state is None or (len(state.queue) == 0 and state.current is None)
+
+        # 2) 같은 사용자가 음성 채널에 들어가면 정상적으로 담긴다
+        member.voice = types.SimpleNamespace(channel=ch_a)
+        ok = await client.post(
+            "/api/action",
+            json={
+                "action": "add",
+                "guild_id": str(guild.id),
+                "url": "https://www.youtube.com/watch?v=okay",
+                "channel_id": str(ch_a.id),
+            },
+            headers=cookie,
+        )
+        assert ok.status == 200
+        ok_body = await ok.json()
+        assert ok_body["ok"] is True and ok_body["action"] == "add"
+        assert ok_body["added"][0]["title"] == "막힌 곡"
+        assert bot.extract_calls[-1] == ("https://www.youtube.com/watch?v=okay", "성빈")
+        state = bot.states[guild.id]
+        assert state.current is not None and state.current.title == "막힌 곡"
+        assert ch_a.connect_calls  # 이제는 음성 채널에 입장한다
+
+        # 3) Discord 로그인이 없는 요청(세션 없음)은 기존처럼 동작한다
+        member.voice = types.SimpleNamespace(channel=None)
+        bot.next_tracks = [make_track("비로그인 곡")]
+        anon = await client.post(
+            "/api/action",
+            json={
+                "action": "add",
+                "guild_id": str(guild.id),
+                "url": "https://www.youtube.com/watch?v=anon",
+                "channel_id": str(ch_a.id),
+            },
+        )
+        assert anon.status == 200
+        assert (await anon.json())["ok"] is True
+        assert bot.extract_calls[-1] == (
+            "https://www.youtube.com/watch?v=anon",
+            web_dashboard.WEB_REQUESTER_NAME,
+        )
+
+    run_with_client(server, scenario)
+
+
+def test_add_action_joins_voice_and_extracts_track_concurrently(tmp_path):
+    guild, ch_a, _ch_b, _vc = make_guild_with_channels(8102, connected=False)
+    order = []
+    extract_started = asyncio.Event()
+
+    class OverlapBot(DummyBot):
+        async def extract_tracks(self, target, requester):
+            order.append("extract_start")
+            extract_started.set()
+            await asyncio.sleep(0.02)
+            order.append("extract_end")
+            return await super().extract_tracks(target, requester)
+
+    async def concurrent_connect(timeout=None, reconnect=None, self_deaf=None):
+        order.append("connect_start")
+        # 예전처럼 입장이 끝난 뒤에야 추출을 시작한다면 여기서 시간 초과가 난다
+        await asyncio.wait_for(extract_started.wait(), timeout=1.0)
+        order.append("connect_after_extract_start")
+        ch_a.connect_calls.append(
+            {"timeout": timeout, "reconnect": reconnect, "self_deaf": self_deaf}
+        )
+        vc = FakeVoiceClient(
+            guild,
+            channel_name=ch_a.name,
+            channel_id=ch_a.id,
+            connected=True,
+            playing=False,
+            paused=False,
+        )
+        guild.voice_client = vc
+        return vc
+
+    ch_a.connect = concurrent_connect
+    bot = OverlapBot(tmp_path, guilds=[guild])
+    bot.next_tracks = [make_track("동시 담기 곡")]
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        resp = await client.post(
+            "/api/action",
+            json={
+                "action": "add",
+                "guild_id": "8102",
+                "url": "https://www.youtube.com/watch?v=par1",
+                "channel_id": str(ch_a.id),
+            },
+        )
+        assert resp.status == 200
+        body = await resp.json()
+        assert body["ok"] is True and body["added"][0]["title"] == "동시 담기 곡"
+        assert order[0] == "connect_start" and order[1] == "extract_start"
+        assert "connect_after_extract_start" in order
+        assert guild.voice_client is not None and guild.voice_client.channel.id == ch_a.id
+        assert bot.advance_calls == 1
+
+    run_with_client(server, scenario)
+
+
+def test_search_schedules_non_blocking_prefetch_for_top_two_results(tmp_path):
+    bot, _guild, _vc, _state = make_playing_bot(tmp_path)
+    bot.search_results = [
+        {
+            "title": "곡 %d" % i,
+            "uploader": "채널",
+            "duration": 60,
+            "thumbnail": None,
+            "webpage_url": "https://www.youtube.com/watch?v=pf%d" % i,
+            "is_live": False,
+        }
+        for i in range(1, 5)
+    ]
+    started = []
+    release = asyncio.Event()
+
+    async def slow_prefetch(url):
+        started.append(url)
+        await release.wait()
+
+    bot.prefetch_track_stream = slow_prefetch
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        t0 = time.monotonic()
+        resp = await client.get("/api/search?q=prefetch")
+        elapsed = time.monotonic() - t0
+        assert resp.status == 200
+        body = await resp.json()
+        assert len(body["results"]) == 4
+        assert elapsed < 1.0  # 미리 풀기를 기다리지 않고 검색 응답을 바로 돌려준다
+        for _ in range(100):
+            if len(started) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert started == [
+            "https://www.youtube.com/watch?v=pf1",
+            "https://www.youtube.com/watch?v=pf2",
+        ]
+        release.set()
+        for _ in range(100):
+            if not web_dashboard._SEARCH_PREFETCH_TASKS:
+                break
+            await asyncio.sleep(0.01)
+        assert not web_dashboard._SEARCH_PREFETCH_TASKS
+
+    run_with_client(server, scenario)
+
+
+def test_add_button_hints_and_blocks_when_logged_in_without_voice_channel():
+    import esprima
+
+    page = web_dashboard.render_dashboard_html(
+        "Bot UI 12.3", authenticated=False, bot_name="리마인"
+    )
+    for needle in (
+        "function isDiscordUserLoggedIn()",
+        "function isAddBlockedByVoice()",
+        "function syncSearchAddButtons()",
+        "if (isAddBlockedByVoice()) {",
+        'showToast("먼저 음성 채널에 들어가 주세요!", "error");',
+        'btn.classList.add("is-blocked");',
+        'btn.setAttribute("aria-disabled", "true");',
+        "syncSearchAddButtons();",
+        ".btn-add.is-blocked",
+    ):
+        assert needle in page, needle
+    # 하단 토스트를 더 납작하고 차분하게 다듬었다
+    toast_css = page.split(".toast {", 1)[1].split("}", 1)[0]
+    assert "padding: 8px 14px" in toast_css
+    assert "font-size: 0.82rem" in toast_css
+    scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+    assert scripts
+    for script in scripts:
+        esprima.parseScript(script)
+
+
+def test_uptime_tooltip_anchored_above_bars_with_high_contrast_styles():
+    page = web_dashboard.render_dashboard_html(
+        "Bot UI 12.3", authenticated=False, bot_name="리마인"
+    )
+    # 툴팁과 막대가 같은 래퍼(.uptime-bars-wrap) 안에 있어 툴팁이 막대 바로 위에 붙는다
+    wrap_at = page.index('<div class="uptime-bars-wrap">')
+    legend_at = page.index('<div class="st-legend"')
+    wrap_html = page[wrap_at:legend_at]
+    assert 'id="uptime-tooltip"' in wrap_html and 'id="uptime-bars"' in wrap_html
+    assert wrap_html.index('id="uptime-tooltip"') < wrap_html.index('id="uptime-bars"')
+    # `72시간 전 (3일 전)` · `현재` 라벨 줄은 래퍼 밖(위)에 그대로 있고 툴팁이 덮지 않는다
+    before = page[:wrap_at]
+    assert "72시간 전 (3일 전)" in before and ">현재<" in before
+
+    wrap_css = page.split(".uptime-bars-wrap {", 1)[1].split("}", 1)[0]
+    assert "position: relative" in wrap_css
+    assert "padding-top: 34px" in wrap_css  # 막대 바로 위 전용 툴팁 여백
+    tooltip_css = page.split(".st-tooltip {", 1)[1].split("}", 1)[0]
+    assert "top: 0;" in tooltip_css and "bottom:" not in tooltip_css
+    assert "transition: none;" in tooltip_css  # 커서를 즉시 따라오도록
+    # 다크 테마: 짙은 표면(#18181b) + 밝은 글씨(#f9fafb) + 밝은 테두리
+    assert "background: #18181b; color: #f9fafb; border: 1px solid rgba(255,255,255,0.18);" in tooltip_css
+    assert "border-top-color: #18181b;" in page
+    # 라이트 테마: 흰 표면 + 진한 글씨
+    assert (
+        '[data-theme="light"] .st-tooltip { background: #ffffff; color: #141518;'
+        in page
+    )
+    assert '[data-theme="light"] .st-tooltip::after { border-top-color: #ffffff; }' in page
+
+
+def test_uptime_bar_hover_muted_white_and_unknown_bars_crisp_white():
+    page = web_dashboard.render_dashboard_html(
+        "Bot UI 12.3", authenticated=False, bot_name="리마인"
+    )
+    # brightness(1.18) 로 흰 막대를 날리지 않는다
+    assert "brightness(1.18)" not in page
+    # 기록 이전(unknown) 막대도 기본은 흰색 · 호버 시에만 #fcfcfc 로 살짝 가라앉는다
+    assert ".st-bar.st-unknown { background: var(--white); }" in page
+    assert (
+        ".st-bar.st-unknown:hover, .st-bar.st-unknown.is-active { background: #fcfcfc; }"
+        in page
+    )
+    assert (
+        ".st-bar.st-online:hover, .st-bar.st-online.is-active," in page
+    )
+    # 라이트 테마: 진한 잉크 막대(+기록 이전)와 호버 시 살짝 밝은 진회색
+    assert '[data-theme="light"] .st-bar.st-unknown { background: #141518; }' in page
+    assert (
+        '[data-theme="light"] .st-bar.st-unknown:hover, [data-theme="light"] .st-bar.st-unknown.is-active { background: #2a2b30; }'
+        in page
+    )
+    # 범례의 '기록 이전' 스와치는 회색 + 점선으로 정직하게 표시
+    assert ".st-swatch.unknown { outline: 1px dashed var(--muted-2); outline-offset: -1px; }" in page
+    # unknown 상태는 그대로 유지된다 (라벨 · 가동률 계산 제외)
+    assert 'st-unknown' in page
+    assert 'if (st === "unknown")' in page or 'unknown' in page

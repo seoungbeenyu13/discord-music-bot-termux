@@ -5,7 +5,7 @@
 - 관리자 로그인 (`GET /login`, `POST /login`, `POST /logout`) + HMAC 서명 세션 쿠키(7일)
 - 실시간 상태 API (`GET /api/status?guild_id=...`) — 공개 필드(서버·음성 채널·재생 상태)는 누구나,
   핑·업타임·배터리·RAM·저장공간·이전 꺼짐·허용 사용자는 관리자만
-- 검색 API (`GET /api/search`, `POST /api/search`) — yt-dlp flat 검색 (최대 5곡)
+- 검색 API (`GET /api/search`, `POST /api/search`) — YouTube youtubei 직통 검색 + 10분 TTL 캐시 (최대 5곡, 실패 시 yt-dlp flat 폴백 · Bot UI 12.3)
 - 제어 API (`POST /api/action`) — 스킵 · 일시정지/재개 · 나가기 · 채널 입장 · 곡 추가 · 반복 · 셔플 · 정지 ·
   처음부터 · 탐색(seek) · 볼륨 · 대기열 빼기/비우기(공개) · 재시작 · 업데이트(관리자 전용, 미인증 시 401).
   음악 액션 응답에는 최신 `status` 스냅샷이 함께 돌아가고, 화면은 1.5초 적응형 폴링을 쓴다.
@@ -32,7 +32,7 @@ import random
 import secrets as secrets_module
 import time
 import urllib.parse
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import aiohttp
 from aiohttp import web
@@ -62,6 +62,10 @@ SEARCH_TIMEOUT_SECONDS = 20.0
 ADD_TIMEOUT_SECONDS = 45.0
 MAX_SEARCH_QUERY_LENGTH = 200
 WEB_REQUESTER_NAME = "웹 대시보드"
+# Bot UI 12.3: Discord 로그인 사용자가 음성 채널에 없을 때 `+ 추가`를 막는 안내 문구
+VOICE_CHANNEL_REQUIRED_FOR_ADD_MESSAGE = "먼저 음성 채널에 들어가 주세요!"
+# Bot UI 12.3: 검색 응답 직후 앞의 몇 곡을 미리 풀지 (응답은 기다리지 않음)
+SEARCH_PREFETCH_COUNT = 2
 ALLOWED_MEDIA_HOSTS = ("youtube.com", "youtu.be")
 
 # 로그인 실패 시 무차별 대입을 늦추는 짧은 지연(초). 테스트에서는 0으로 바꿔요.
@@ -2034,8 +2038,15 @@ async def perform_add(
     query: Optional[str] = None,
     channel_id: Optional[int] = None,
     requester_name: Optional[str] = None,
+    discord_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """검색 결과·URL·검색어를 대기열에 담고, 유휴 상태면 재생을 시작한다."""
+    """검색 결과·URL·검색어를 대기열에 담고, 유휴 상태면 재생을 시작한다.
+
+    Bot UI 12.3:
+    - Discord OAuth2 로 로그인한 사용자(discord_user_id)가 그 서버 음성 채널에
+      들어가 있지 않으면 대기열에 담지 않고 400 을 돌려준다.
+    - 음성 채널 입장과 곡 추출을 동시에(asyncio.gather) 진행해 시작 지연을 줄인다.
+    """
     guild, vc, state = _find_player(bot, guild_id)
 
     target: Optional[str] = None
@@ -2053,19 +2064,27 @@ async def perform_add(
     else:
         raise ActionError("담을 곡을 골라 주세요.", 400)
 
+    # Bot UI 12.3 — 음성 채널에 없으면 재생·대기열 추가 불가 (Discord 로그인 사용자에만 적용)
+    if discord_user_id:
+        member_guild = _find_guild_object(bot, guild_id)
+        user_channel_id, _user_channel_name = resolve_user_voice_channel(
+            member_guild, discord_user_id
+        )
+        if not user_channel_id:
+            raise ActionError(VOICE_CHANNEL_REQUIRED_FOR_ADD_MESSAGE, 400)
+
     connected = vc is not None and _call_bool(vc, "is_connected")
+    need_join = False
     if not connected:
         if channel_id is None:
             raise ActionError(
                 "음성 채널을 먼저 선택하고 채널 입장을 눌러 주세요.", 400
             )
-        await perform_join(bot, guild_id, channel_id)
-        guild, vc, state = _find_player(bot, guild_id)
+        need_join = True
     elif channel_id is not None:
         current_channel = getattr(vc, "channel", None)
         if current_channel is None or getattr(current_channel, "id", None) != channel_id:
-            await perform_join(bot, guild_id, channel_id)
-            guild, vc, state = _find_player(bot, guild_id)
+            need_join = True
     state = _ensure_state(bot, guild_id, state)
 
     extract = getattr(bot, "extract_tracks", None)
@@ -2079,19 +2098,49 @@ async def perform_add(
         and not _call_bool(vc, "is_paused")
     )
     started = time.monotonic()
-    try:
-        tracks = await asyncio.wait_for(
-            extract(target, WebRequester(requester_name)), timeout=ADD_TIMEOUT_SECONDS
+
+    async def _extract_target():
+        try:
+            return await asyncio.wait_for(
+                extract(target, WebRequester(requester_name)),
+                timeout=ADD_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            return ActionError(
+                "곡 정보를 가져오는 시간이 너무 오래 걸려요. 잠시 후 다시 시도해 주세요.",
+                504,
+            )
+        except ActionError as exc:
+            return exc
+        except Exception as exc:
+            message = getattr(exc, "message", None) or str(exc) or "알 수 없는 오류"
+            return ActionError(f"곡을 담지 못했어요: {_short_text(message, 120)}", 502)
+
+    if need_join:
+        # Bot UI 12.3: 음성 채널 입장과 곡 추출을 동시에 시작해 대기 시간을 겹친다
+        join_result, extract_result = await asyncio.gather(
+            perform_join(bot, guild_id, channel_id),
+            _extract_target(),
+            return_exceptions=True,
         )
-    except asyncio.TimeoutError:
+        if isinstance(join_result, BaseException):
+            if isinstance(join_result, (ActionError, asyncio.CancelledError)):
+                raise join_result
+            raise ActionError(
+                f"음성 채널에 연결하지 못했어요: {_short_text(join_result, 120)}", 502
+            )
+        guild, vc, state = _find_player(bot, guild_id)
+        state = _ensure_state(bot, guild_id, state)
+    else:
+        extract_result = await _extract_target()
+
+    if isinstance(extract_result, BaseException):
+        if isinstance(extract_result, ActionError):
+            raise extract_result
         raise ActionError(
-            "곡 정보를 가져오는 시간이 너무 오래 걸려요. 잠시 후 다시 시도해 주세요.", 504
+            f"곡을 담지 못했어요: {_short_text(extract_result, 120)}", 502
         )
-    except ActionError:
-        raise
-    except Exception as exc:
-        message = getattr(exc, "message", None) or str(exc) or "알 수 없는 오류"
-        raise ActionError(f"곡을 담지 못했어요: {_short_text(message, 120)}", 502)
+    tracks = extract_result
 
     tracks = [track for track in (tracks or []) if track is not None]
     if not tracks:
@@ -2494,7 +2543,59 @@ async def perform_search(bot: Any, query: Any, limit: int = SEARCH_RESULT_LIMIT)
             results.append(normalized)
         if len(results) >= limit:
             break
+    # Bot UI 12.3: 검색이 끝나면 상위 1~2곡의 스트림을 백그라운드에서 미리 풀어 둔다.
+    # (응답은 절대 기다리지 않는다 — 실패해도 조용히 무시)
+    _schedule_search_prefetch(bot, results)
     return results
+
+
+# Bot UI 12.3 — 검색 직후 스트림 미리 풀기 fire-and-forget 태스크 (GC 방지용 강참조)
+_SEARCH_PREFETCH_TASKS: Set[asyncio.Task] = set()
+
+
+def _discard_search_prefetch_task(task: asyncio.Task) -> None:
+    _SEARCH_PREFETCH_TASKS.discard(task)
+    if not task.cancelled():
+        try:
+            task.exception()
+        except Exception:
+            pass
+
+
+def _schedule_search_prefetch(
+    bot: Any, results: Sequence[Dict[str, Any]]
+) -> None:
+    """검색 결과 상위 1~2곡의 오디오 스트림을 미리 푸는 코루틴을 백그라운드로 띄운다.
+
+    봇이 prefetch_track_stream 을 제공하지 않으면 아무 일도 하지 않는다.
+    검색 응답을 막지 않도록 기다리지 않고, 실패·취소는 조용히 무시한다.
+    """
+    prefetch = getattr(bot, "prefetch_track_stream", None)
+    if not callable(prefetch):
+        return
+    for item in list(results or [])[:SEARCH_PREFETCH_COUNT]:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("webpage_url") or item.get("url")
+        if not url:
+            continue
+        try:
+            coro = prefetch(str(url))
+        except Exception:
+            continue
+        if not asyncio.iscoroutine(coro):
+            continue
+        try:
+            task = asyncio.create_task(coro)
+        except RuntimeError:
+            # 실행 중인 이벤트 루프가 없으면 미리 풀기를 포기한다 (검색 결과는 그대로)
+            try:
+                coro.close()
+            except Exception:
+                pass
+            continue
+        _SEARCH_PREFETCH_TASKS.add(task)
+        task.add_done_callback(_discard_search_prefetch_task)
 
 
 async def run_bot_restart(bot: Any) -> None:
@@ -3544,6 +3645,8 @@ class DashboardServer:
                         query=data.get("query"),
                         channel_id=channel_id,
                         requester_name=discord_user.get("display_name"),
+                        # Bot UI 12.3: Discord 로그인 사용자는 음성 채널에 있을 때만 담을 수 있다
+                        discord_user_id=discord_user.get("id") or None,
                     )
                 elif action in ("loop", "repeat"):
                     result = await perform_loop(self.bot, guild_id, data.get("mode"))
@@ -3967,6 +4070,8 @@ h2, h3, p { margin: 0; }
   font-size: 0.78rem; padding: 6px 11px; border-radius: 8px; cursor: pointer; white-space: nowrap;
 }
 .btn-add:disabled { opacity: 0.45; cursor: default; }
+/* Bot UI 12.3: Discord 로그인 사용자가 음성 채널에 없을 때 + 추가를 흐리게 — 누르면 안내 토스트 */
+.btn-add.is-blocked, .btn-add[aria-disabled="true"] { opacity: 0.4; filter: grayscale(1); cursor: not-allowed; }
 .btn-x { appearance: none; border: 0; background: transparent; color: var(--muted-2); width: 30px; height: 30px; border-radius: 8px; cursor: pointer; font-size: 0.8rem; flex: 0 0 30px; }
 .btn-x:hover { color: var(--danger); background: var(--danger-bg); }
 .btn-x:disabled { opacity: 0.3; cursor: default; }
@@ -4084,13 +4189,16 @@ h2, h3, p { margin: 0; }
 .pb-right input[type="range"] { width: 88px; accent-color: var(--white); cursor: pointer; }
 .pb-vol { font-size: 0.72rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 32px; text-align: right; }
 
+/* Bot UI 12.3: 토스트를 더 납작하고 차분하게 — 하단 카드를 덜 가리도록 패딩·글자·그림자 축소 */
 .toast {
-  position: fixed; left: 50%; bottom: calc(var(--player-h) + 12px); transform: translateX(-50%); z-index: 40;
-  max-width: min(92vw, 480px); padding: 11px 16px; border-radius: 12px; font-size: 0.88rem; font-weight: 700;
-  background: var(--white); color: var(--ink); box-shadow: var(--shadow);
+  position: fixed; left: 50%; bottom: calc(var(--player-h) + 10px); transform: translateX(-50%); z-index: 40;
+  max-width: min(88vw, 420px); padding: 8px 14px; border-radius: 11px; font-size: 0.82rem; font-weight: 600; line-height: 1.35;
+  background: var(--white); color: var(--ink); box-shadow: 0 4px 14px rgba(0,0,0,0.22); border: 1px solid var(--border);
+  text-align: center; word-break: keep-all;
 }
-.toast.error { background: var(--danger); color: #240606; }
+.toast.error { background: var(--danger); color: #240606; border-color: transparent; }
 .toast.ok { background: var(--white); color: var(--ink); }
+.toast[hidden] { display: none; }
 __ADMIN_STYLE__
 
 /* 공개 상태 탭 (Bot UI 12.2 — 72시간 가동률·상태 페이지) */
@@ -4127,6 +4235,9 @@ __ADMIN_STYLE__
 .st-timeline-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .st-timeline-labels { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.78rem; color: var(--muted); font-weight: 600; }
 .st-timeline { position: relative; width: 100%; min-width: 0; }
+/* Bot UI 12.3: 호버 툴팁이 `72시간 전` · `현재` 라벨을 가리지 않도록
+   막대 바로 위에 전용 여백(padding-top)을 둔 래퍼 안에 툴팁과 막대를 함께 둔다 */
+.uptime-bars-wrap { position: relative; width: 100%; min-width: 0; padding-top: 34px; }
 .st-bars {
   display: flex; align-items: stretch; gap: 4px; width: 100%; height: 58px; padding: 8px 10px;
   background: var(--card-2); border: 1px solid var(--border); border-radius: 12px;
@@ -4141,20 +4252,31 @@ __ADMIN_STYLE__
 .st-bar.st-online { background: var(--white); }
 .st-bar.st-partial { background: #6b7280; }
 .st-bar.st-offline { background: #ef4444; }
-.st-bar.st-unknown { background: var(--track-bg); }
-.st-bar:hover, .st-bar.is-active { transform: scaleY(1.08); filter: brightness(1.18); }
+/* Bot UI 12.3: 기록 이전(unknown) 막대도 흰색으로 — 72칸 막대 줄 전체가 또렷한 흰색으로 보인다.
+   (상태 값·호버 툴팁의 '기록 이전' 문구·uptime_72h_percent 계산에서 unknown 제외는 그대로) */
+.st-bar.st-unknown { background: var(--white); }
+.st-bar:hover, .st-bar.is-active { transform: scaleY(1.08); }
+/* Bot UI 12.3: 흰 막대(정상 가동 · 기록 이전) 위에 포인터를 얹으면 순백 대신
+   검정을 1% 섞은 살짝 탁한 흰색(#fcfcfc)으로 표시한다 (brightness 로 날려 버리지 않음) */
+.st-bar.st-online:hover, .st-bar.st-online.is-active,
+.st-bar.st-unknown:hover, .st-bar.st-unknown.is-active { background: #fcfcfc; }
+.st-bar.st-partial:hover, .st-bar.st-partial.is-active { background: #757d89; }
+.st-bar.st-offline:hover, .st-bar.st-offline.is-active { background: #f05252; }
 .st-bar:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+/* Bot UI 12.3: 막대 바로 위에 붙는 고대비 툴팁 — 다크는 짙은 표면+밝은 글씨, 라이트는 흰 표면+진한 글씨 */
 .st-tooltip {
-  position: absolute; z-index: 6; bottom: calc(100% + 9px); left: 0;
-  transform: translateX(-50%); padding: 6px 10px; border-radius: 8px;
-  background: var(--text); color: var(--bg); font-size: 0.74rem; font-weight: 700;
-  white-space: nowrap; pointer-events: none; box-shadow: var(--shadow-sm);
-  transition: left 0.08s ease;
+  position: absolute; z-index: 6; top: 0; left: 0;
+  transform: translateX(-50%); padding: 4px 10px; border-radius: 9px;
+  background: #18181b; color: #f9fafb; border: 1px solid rgba(255,255,255,0.18);
+  font-size: 0.74rem; font-weight: 700; line-height: 1.3;
+  white-space: nowrap; pointer-events: none; box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+  transition: none;
 }
 .st-tooltip::after {
   content: ""; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
-  border: 5px solid transparent; border-top-color: var(--text);
+  border: 5px solid transparent; border-top-color: #18181b; margin-top: -1px;
 }
+.st-tooltip[hidden] { display: none; }
 .st-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 0.78rem; color: var(--muted); }
 .st-leg { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .st-swatch { width: 11px; height: 11px; border-radius: 3px; flex: 0 0 11px; background: var(--track-bg); }
@@ -4162,6 +4284,8 @@ __ADMIN_STYLE__
 .st-swatch.partial { background: #6b7280; }
 .st-swatch.offline { background: #ef4444; }
 .st-swatch.unknown { background: var(--track-bg); }
+/* 범례의 '기록 이전' 스와치는 막대(흰색)와 달리 회색 + 점선 테두리로 기록 전 구간임을 정직하게 표시한다 */
+.st-swatch.unknown { outline: 1px dashed var(--muted-2); outline-offset: -1px; }
 .st-caption { font-size: 0.8rem; color: var(--muted); min-height: 1.2em; font-variant-numeric: tabular-nums; }
 
 /* 모바일 전용 요소 — 기본(데스크톱)에서는 숨김 */
@@ -4285,7 +4409,7 @@ __ADMIN_STYLE__
 
   /* 데스크톱 하단 플레이어 바 대신 모바일 미니플레이어 + 시트 */
   .player-bar { display: none; }
-  .toast { bottom: calc(120px + env(safe-area-inset-bottom, 0px)); font-size: 0.8rem; padding: 9px 14px; }
+  .toast { bottom: calc(118px + env(safe-area-inset-bottom, 0px)); font-size: 0.78rem; padding: 7px 12px; border-radius: 10px; max-width: min(90vw, 380px); }
 
   /* 하단 탭 바: 항상 최상단(z 50) — 미니플레이어(49)는 아래로 빨려 들어간다 */
   .mobile-tabbar {
@@ -4446,7 +4570,11 @@ __ADMIN_STYLE__
 [data-theme="light"] .ambient-layer.active { opacity: 0.14; }
 [data-theme="light"] .toast.error { color: #ffffff; }
 [data-theme="light"] .st-bar.st-online, [data-theme="light"] .st-swatch.online { background: #141518; }
-[data-theme="light"] .st-tooltip { box-shadow: 0 6px 18px rgba(17,18,20,0.22); }
+[data-theme="light"] .st-bar.st-unknown { background: #141518; }
+[data-theme="light"] .st-bar.st-online:hover, [data-theme="light"] .st-bar.st-online.is-active,
+[data-theme="light"] .st-bar.st-unknown:hover, [data-theme="light"] .st-bar.st-unknown.is-active { background: #2a2b30; }
+[data-theme="light"] .st-tooltip { background: #ffffff; color: #141518; border-color: rgba(17,18,20,0.16); box-shadow: 0 6px 18px rgba(17,18,20,0.22); }
+[data-theme="light"] .st-tooltip::after { border-top-color: #ffffff; }
 [data-theme="light"] .st-dot { box-shadow: 0 0 0 4px rgba(34,197,94,0.18); }
 [data-theme="light"] .st-dot.offline { box-shadow: 0 0 0 4px rgba(239,68,68,0.18); }
 [data-theme="light"] .admin-badge { border-color: rgba(21,128,61,0.35); background: rgba(21,128,61,0.08); }
@@ -5340,6 +5468,11 @@ __ADMIN_STYLE__
       addBtn.className = "btn-add";
       addBtn.textContent = "+ 추가";
       addBtn.addEventListener("click", function () {
+        // Bot UI 12.3: Discord 로그인 사용자가 음성 채널에 없으면 요청 없이 바로 안내한다
+        if (isAddBlockedByVoice()) {
+          showToast("먼저 음성 채널에 들어가 주세요!", "error");
+          return;
+        }
         var guildId = currentGuildId();
         if (!guildId) { showToast("접속 서버를 먼저 선택해 주세요.", "error"); return; }
         var voiceSel = $("voice-select");
@@ -5350,6 +5483,34 @@ __ADMIN_STYLE__
       row.appendChild(addBtn);
       searchList.appendChild(row);
     });
+    syncSearchAddButtons();
+  }
+
+  // Bot UI 12.3: Discord 로그인 사용자가 음성 채널에 없으면 `+ 추가`를 흐리게 표시하고
+  // 누르면 "먼저 음성 채널에 들어가 주세요!" 토스트만 띄운다 (서버 요청 X).
+  function isDiscordUserLoggedIn() {
+    var status = state.status || {};
+    return !!(status.user && status.user.id);
+  }
+  function isAddBlockedByVoice() {
+    return isDiscordUserLoggedIn() && !preferredUserVoiceChannelId();
+  }
+  function syncSearchAddButtons() {
+    if (!searchList) { return; }
+    var blocked = isAddBlockedByVoice();
+    var buttons = searchList.querySelectorAll(".btn-add");
+    for (var i = 0; i < buttons.length; i++) {
+      var btn = buttons[i];
+      if (blocked) {
+        btn.classList.add("is-blocked");
+        btn.setAttribute("aria-disabled", "true");
+        btn.title = "먼저 음성 채널에 들어가 주세요!";
+      } else {
+        btn.classList.remove("is-blocked");
+        btn.removeAttribute("aria-disabled");
+        btn.removeAttribute("title");
+      }
+    }
   }
 
   async function doSearch() {
@@ -6533,6 +6694,8 @@ __ADMIN_STYLE__
     applyPublicStatus(data);
     renderGuildSelect(data);
     renderVoiceSelect(data);
+    // Bot UI 12.3: 로그인 사용자의 음성 채널 입장 여부에 따라 검색 결과 `+ 추가` 모양 갱신
+    syncSearchAddButtons();
     if (data.player) { renderPlayer(data.player); }
     if (typeof applyAdminParts === "function") { applyAdminParts(data); }
   }
@@ -6683,8 +6846,10 @@ STATUS_PANEL_HTML = """<div class="status-page" id="status-page">
   <section class="st-timeline-section" aria-label="72시간 가동 기록">
     <div class="st-timeline-labels"><span>72시간 전 (3일 전)</span><span>현재</span></div>
     <div class="st-timeline" id="uptime-timeline">
-      <div class="st-tooltip" id="uptime-tooltip" role="tooltip" hidden></div>
-      <div class="st-bars" id="uptime-bars" role="group" aria-label="72시간 가동 막대"></div>
+      <div class="uptime-bars-wrap">
+        <div class="st-tooltip" id="uptime-tooltip" role="tooltip" hidden></div>
+        <div class="st-bars" id="uptime-bars" role="group" aria-label="72시간 가동 막대"></div>
+      </div>
     </div>
     <div class="st-legend" aria-label="범례">
       <span class="st-leg"><i class="st-swatch online" aria-hidden="true"></i>정상 가동</span>
