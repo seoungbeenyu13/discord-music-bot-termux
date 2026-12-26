@@ -4606,7 +4606,9 @@ body {
 .login-form input:focus { outline: none; border-color: rgba(255,255,255,0.3); }
 .login-form button {
   margin-top: 6px; height: 46px; padding: 0 14px; font-size: 1rem; font-weight: 800; cursor: pointer;
-  border: 0; border-radius: 12px; background: var(--accent); color: var(--accent-ink);
+  border: 1px solid rgba(255,255,255,0.24); border-radius: 12px;
+  background: linear-gradient(135deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.12) 48%, rgba(255,255,255,0.20) 100%), var(--accent); color: var(--accent-ink);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.4), inset 0 -1px 0 rgba(255,255,255,0.08), 0 6px 16px rgba(0,0,0,0.24);
 }
 .login-hint { margin: 16px 0 0; font-size: 0.82rem; color: var(--muted); }
 .login-hint code { font-size: 0.82rem; color: #d4d4d8; }
@@ -4657,10 +4659,15 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
     var motion = window.localStorage.getItem("botui_motion_preset") || "comfort";
     if (motion !== "calm" && motion !== "lively") { motion = "comfort"; }
     document.documentElement.setAttribute("data-motion", motion);
+    // Bot UI 13.0: 저사양 그래픽 모드(성능 모드)를 첫 화면 전에 적용한다
+    var perf = window.localStorage.getItem("botui_perf_mode");
+    if (perf === "lite") { document.documentElement.setAttribute("data-perf", "lite"); }
+    else { document.documentElement.removeAttribute("data-perf"); }
   } catch (err) {
     document.documentElement.setAttribute("data-theme", "dark");
     document.documentElement.setAttribute("data-theme-pref", "dark");
     document.documentElement.setAttribute("data-motion", "comfort");
+    document.documentElement.removeAttribute("data-perf");
   }
 })();
 </script>
@@ -4673,12 +4680,26 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --white: #ffffff; --ink: #09090b;
   --ok: #34d399; --warn: #fbbf24; --danger: #f87171; --danger-bg: rgba(248,113,113,0.12);
   --radius: 14px; --side-w: 220px; --player-h: 72px;
-  /* Bot UI 12.5: Apple Liquid Glass 표면 · 스프링 곡선 · 애니메이션 느낌(기본 컴포트) */
+  /* Bot UI 13.0: GPU 없는 Apple Liquid Glass 표면 · 스프링 곡선 · 애니메이션 느낌(기본 컴포트) */
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-dur: 300ms;
+  --motion-dist: 10px;
+  --motion-scale-from: 0.98;
+  --motion-hover-scale: 1.015;
   --motion-scale: 1;
-  --glass-blur: blur(22px) saturate(165%);
+  /* 유리 블러는 진짜 떠 있는 오버레이 2개(검색 결과 드롭다운 · 설정 모달)에만 쓴다 */
+  --glass-blur: blur(10px) saturate(150%);
   --glass-highlight: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 0 0 1px rgba(255,255,255,0.06), 0 12px 32px rgba(0,0,0,0.28);
   --glass-border: rgba(255,255,255,0.10);
+  --glass-sheen: linear-gradient(135deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.035) 44%, rgba(255,255,255,0.07) 100%);
+  --glass-rim: inset 0 1px 0 rgba(255,255,255,0.28), inset 0 -1px 0 rgba(255,255,255,0.05), inset 0 0 0 1px rgba(255,255,255,0.05);
+  --glass-edge: rgba(255,255,255,0.14);
+  /* Bot UI 13.0: 모든 버튼·알약 공통 Liquid Glass 토큰 */
+  --lg-bg: linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.09) 48%, rgba(255,255,255,0.15) 100%);
+  --lg-bg-hover: linear-gradient(135deg, rgba(255,255,255,0.32) 0%, rgba(255,255,255,0.13) 48%, rgba(255,255,255,0.22) 100%);
+  --lg-border: rgba(255,255,255,0.20);
+  --lg-rim: inset 0 1px 0 rgba(255,255,255,0.34), inset 0 -1px 0 rgba(255,255,255,0.07), inset 0 0 0 1px rgba(255,255,255,0.09), 0 6px 16px rgba(0,0,0,0.22);
+  --lg-ink: #ffffff;
   /* 표면·배경 (Bot UI 12.0 테마 변수 — 라이트 모드에서 아래 [data-theme="light"] 가 덮어쓴다) */
   --notice-red: #ff3b30;
   --surface-card: rgba(18,20,26,0.72);
@@ -4713,14 +4734,26 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
 /* Bot UI 12.5: 애니메이션 느낌 3단계 — 차분한 / 컴포트(기본) / 활발한 */
 [data-motion="calm"] {
   --ease-spring: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --motion-dur: 160ms;
+  --motion-dist: 2px;
+  --motion-scale-from: 0.995;
+  --motion-hover-scale: 1.0;
   --motion-scale: 1;
 }
 [data-motion="comfort"] {
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-dur: 300ms;
+  --motion-dist: 10px;
+  --motion-scale-from: 0.98;
+  --motion-hover-scale: 1.015;
   --motion-scale: 1;
 }
 [data-motion="lively"] {
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-spring: cubic-bezier(0.34, 1.9, 0.5, 1);
+  --motion-dur: 520ms;
+  --motion-dist: 22px;
+  --motion-scale-from: 0.93;
+  --motion-hover-scale: 1.05;
   --motion-scale: 1.05;
 }
 [data-theme="light"] {
@@ -4760,6 +4793,14 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --shadow-sheet: 0 -18px 50px rgba(17,18,20,0.18);
   --glass-highlight: inset 0 1px 0 rgba(255,255,255,0.85), inset 0 0 0 1px rgba(17,18,20,0.04), 0 12px 32px rgba(17,18,20,0.12);
   --glass-border: rgba(17,18,20,0.08);
+  --glass-sheen: linear-gradient(135deg, rgba(255,255,255,0.72) 0%, rgba(255,255,255,0.38) 44%, rgba(255,255,255,0.56) 100%);
+  --glass-rim: inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -1px 0 rgba(17,18,20,0.04), inset 0 0 0 1px rgba(17,18,20,0.04);
+  --glass-edge: rgba(17,18,20,0.09);
+  --lg-bg: linear-gradient(135deg, rgba(255,255,255,0.90) 0%, rgba(255,255,255,0.60) 48%, rgba(255,255,255,0.80) 100%);
+  --lg-bg-hover: linear-gradient(135deg, rgba(255,255,255,0.98) 0%, rgba(255,255,255,0.78) 48%, rgba(255,255,255,0.92) 100%);
+  --lg-border: rgba(17,18,20,0.10);
+  --lg-rim: inset 0 1px 0 rgba(255,255,255,0.96), inset 0 -1px 0 rgba(17,18,20,0.05), inset 0 0 0 1px rgba(17,18,20,0.04), 0 6px 16px rgba(17,18,20,0.10);
+  --lg-ink: #111214;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -4778,8 +4819,9 @@ h2, h3, p { margin: 0; }
 .ambient-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: var(--bg); }
 .ambient-layer {
   position: absolute; inset: -10%; background-size: cover; background-position: center;
-  transform: scale(1.2); filter: blur(var(--ambient-blur, 42px)) saturate(1.7); opacity: 0;
-  transition: opacity 0.9s ease, filter 0.12s linear; will-change: opacity; pointer-events: none;
+  contain: strict; will-change: opacity; transform: translate3d(0,0,0) scale(1.16);
+  filter: blur(var(--ambient-blur, 42px)) saturate(1.7); opacity: 0;
+  transition: opacity 0.9s ease; pointer-events: none;
 }
 /* Bot UI 12.5: 블러는 연하게(기본 42px) · 배경은 진하게(다크 0.60 · 라이트 0.32) — 설정 슬라이더로 실시간 조절 */
 .ambient-layer.active { opacity: var(--ambient-opacity, 0.60); }
@@ -4793,10 +4835,9 @@ h2, h3, p { margin: 0; }
   position: fixed; inset: 0 auto var(--player-h, 72px) 0; z-index: 20; width: var(--side-w); flex: 0 0 var(--side-w);
   display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 16px;
   max-height: calc(100vh - var(--player-h, 72px)); overflow: hidden;
-  background: var(--surface-sidebar);
-  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-  border-right: 1px solid var(--glass-border);
-  box-shadow: inset -1px 0 0 rgba(255,255,255,0.06), 12px 0 34px rgba(0,0,0,0.18);
+  background: var(--glass-sheen), var(--surface-sidebar);
+  border-right: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), inset -1px 0 0 rgba(255,255,255,0.06), 12px 0 34px rgba(0,0,0,0.18);
 }
 .brand { display: flex; align-items: center; gap: 9px; padding: 2px 2px 4px; min-width: 0; flex: 0 0 auto; }
 .avatar {
@@ -4823,15 +4864,33 @@ h2, h3, p { margin: 0; }
   min-width: 0;
 }
 .select:focus { outline: none; border-color: var(--border-strong); }
-.nav { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.nav { position: relative; display: flex; flex-direction: column; gap: 4px; margin-top: 2px; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+/* Bot UI 13.0: 사이드바 활성 탭 뒤를 부드럽게 미끄러지는 Liquid Glass 알약 (GPU 합성 transform 만 사용) */
+.nav-glass-pill {
+  position: absolute; left: 0; right: 0; top: 0; height: 36px; z-index: 0; pointer-events: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.08) 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.36), inset 0 -1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px rgba(255,255,255,0.16), 0 8px 20px rgba(0,0,0,0.28);
+  opacity: 0; transform: translate3d(0, 0, 0);
+  transition: transform var(--motion-dur, 300ms) var(--ease-spring), height var(--motion-dur, 300ms) var(--ease-spring), opacity 0.22s ease;
+  will-change: transform;
+}
+.nav-glass-pill.is-ready { opacity: 1; }
+[data-theme="light"] .nav-glass-pill {
+  background: linear-gradient(135deg, rgba(255,255,255,0.82) 0%, rgba(255,255,255,0.52) 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -1px 0 rgba(17,18,20,0.05), inset 0 0 0 1px rgba(17,18,20,0.08), 0 6px 16px rgba(17,18,20,0.14);
+}
 .nav-btn {
+  position: relative; z-index: 1;
   appearance: none; display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
   border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--muted);
   font-size: 0.86rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap;
 }
 .nav-btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
-.nav-btn:hover { background: var(--surface-hover); color: var(--text); }
-.nav-btn.active { background: var(--white); color: var(--ink); }
+.nav-btn:hover { background: linear-gradient(135deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.04) 100%); color: var(--text); }
+[data-theme="light"] .nav-btn:hover { background: linear-gradient(135deg, rgba(255,255,255,0.72) 0%, rgba(255,255,255,0.40) 100%); }
+.nav-btn.active { background: transparent; color: #ffffff; text-shadow: 0 1px 2px rgba(0,0,0,0.35); }
+[data-theme="light"] .nav-btn.active { color: #111214; text-shadow: none; }
 .side-foot { margin-top: auto; padding: 6px 4px 0; border-top: 1px solid var(--border); flex: 0 0 auto; }
 .sync { font-size: 0.68rem; color: var(--muted-2); word-break: break-word; }
 .sync.error { color: var(--warn); font-weight: 700; }
@@ -4839,10 +4898,9 @@ h2, h3, p { margin: 0; }
 .main-col { flex: 1 1 auto; min-width: 0; margin-left: var(--side-w); padding-bottom: calc(var(--player-h) + 14px); display: flex; flex-direction: column; }
 .topbar {
   position: sticky; top: 0; z-index: 25; display: flex; align-items: center; gap: 10px;
-  padding: 10px 18px; background: var(--surface-topbar);
-  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-  border-bottom: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), 0 8px 24px rgba(0,0,0,0.18);
+  padding: 10px 18px; background: var(--glass-sheen), var(--surface-topbar);
+  border-bottom: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 8px 24px rgba(0,0,0,0.18);
 }
 .search-form { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
 /* Bot UI 12.4: 검색창 + 결과 드롭다운을 하나로 이어 붙인 통합 검색 위젯 */
@@ -4850,13 +4908,14 @@ h2, h3, p { margin: 0; }
 .search-shell .search-form { flex: 1 1 auto; width: 100%; }
 .search-input {
   flex: 1 1 auto; min-width: 0; height: 38px; padding: 0 13px; border-radius: 10px;
-  border: 1px solid var(--glass-border); background: var(--card-2); color: var(--text); font-size: 0.88rem;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
-  -webkit-backdrop-filter: blur(14px) saturate(140%); backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid var(--lg-border); background: var(--lg-bg), var(--card-2); color: var(--lg-ink); font-size: 0.88rem;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), inset 0 -1px 0 rgba(255,255,255,0.05), inset 0 0 0 1px rgba(255,255,255,0.05), 0 6px 16px rgba(0,0,0,0.18);
   transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s var(--ease-spring);
 }
 .search-input::placeholder { color: var(--muted-2); }
-.search-input:focus { outline: none; border-color: var(--border-strong); background: var(--card-3); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), 0 0 0 3px rgba(255,255,255,0.07); }
+.search-input:focus { outline: none; border-color: var(--border-strong); background: var(--lg-bg-hover), var(--card-3); box-shadow: inset 0 1px 0 rgba(255,255,255,0.38), 0 0 0 3px rgba(255,255,255,0.10); }
+[data-theme="light"] .search-input { box-shadow: inset 0 1px 0 rgba(255,255,255,0.96), inset 0 -1px 0 rgba(17,18,20,0.05), inset 0 0 0 1px rgba(17,18,20,0.04), 0 6px 16px rgba(17,18,20,0.08); }
+[data-theme="light"] .search-input:focus { box-shadow: inset 0 1px 0 rgba(255,255,255,0.98), 0 0 0 3px rgba(17,18,20,0.08); }
 /* 열린 상태: 검색창 하단 모서리를 평평하게 펴고 결과 패널을 바로 아래에 맞춰 붙인다 */
 .search-shell.is-open .search-form { gap: 0; }
 .search-shell.is-open .search-input {
@@ -4877,11 +4936,16 @@ h2, h3, p { margin: 0; }
   box-shadow: var(--glass-highlight), var(--shadow-dropdown);
   min-width: 0; transform-origin: top center;
 }
-/* Bot UI 12.5: 검색 결과 드롭다운이 이어 붙는 듯 살짝 내려오며 열린다 */
-.search-results-panel:not([hidden]) { animation: searchDropIn 260ms var(--ease-spring) both; }
+/* Bot UI 13.0: 검색 결과 드롭다운이 열릴 때는 스프링으로 내려오고, 닫힐 때는 살짝 떠오르며 사라진다 */
+.search-results-panel:not([hidden]) { animation: searchDropIn var(--motion-dur, 300ms) var(--ease-spring) both; }
+.search-results-panel.is-closing { animation: searchDropOut 200ms ease both; pointer-events: none; }
 @keyframes searchDropIn {
-  from { opacity: 0; transform: translateY(-4px) scaleY(0.96); }
+  from { opacity: 0; transform: translateY(calc(var(--motion-dist, 10px) * -0.4)) scaleY(var(--motion-scale-from, 0.98)); }
   to { opacity: 1; transform: translateY(0) scaleY(1); }
+}
+@keyframes searchDropOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(-6px) scale(0.97); }
 }
 .search-results-panel .card-head { margin-bottom: 2px; }
 .search-results-panel .track-list { max-height: min(48vh, 360px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; transition: opacity 0.15s ease; }
@@ -4920,18 +4984,18 @@ h2, h3, p { margin: 0; }
 .content { width: 100%; max-width: 1180px; margin: 0 auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
 .panel { display: flex; flex-direction: column; gap: 12px; }
 /* Bot UI 12.5: 부드러운 스프링 패널 전환 (GPU 합성 transform · opacity) */
-.panel:not([hidden]) { animation: panelIn 260ms var(--ease-spring) both; }
+.panel:not([hidden]) { animation: panelIn var(--motion-dur, 300ms) var(--ease-spring) both; }
 @keyframes panelIn {
-  from { opacity: 0; transform: translateY(calc(8px * var(--motion-scale, 1))); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(var(--motion-dist, 10px)) scale(var(--motion-scale-from, 0.98)); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 .card {
-  background: var(--surface-card);
-  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-border); border-radius: var(--radius); padding: 12px 14px; min-width: 0;
-  box-shadow: var(--glass-highlight);
-  transition: transform 0.24s var(--ease-spring), box-shadow 0.24s ease, border-color 0.24s ease;
+  background: var(--glass-sheen), var(--surface-card);
+  border: 1px solid var(--glass-edge); border-radius: var(--radius); padding: 12px 14px; min-width: 0;
+  box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.26);
+  transition: transform var(--motion-dur, 300ms) var(--ease-spring), box-shadow 0.24s ease, border-color 0.24s ease;
 }
+[data-theme="light"] .card { box-shadow: var(--glass-rim), 0 12px 32px rgba(17,18,20,0.10); }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
 .card-head h2 { font-size: 0.9rem; font-weight: 800; display: flex; align-items: center; gap: 8px; }
 .card-head-right { display: flex; align-items: center; gap: 6px; }
@@ -4944,9 +5008,9 @@ h2, h3, p { margin: 0; }
 .track-list { display: flex; flex-direction: column; gap: 2px; max-height: 360px; overflow-y: auto; }
 .track-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 9px; }
 /* Bot UI 12.5: 대기열·검색 결과 행이 부드럽게 페이드·슬라이드로 들어온다 */
-.track-row { animation: rowIn 240ms var(--ease-spring) both; }
+.track-row { animation: rowIn var(--motion-dur, 300ms) var(--ease-spring) both; }
 @keyframes rowIn {
-  from { opacity: 0; transform: translateY(calc(6px * var(--motion-scale, 1))); }
+  from { opacity: 0; transform: translateY(calc(var(--motion-dist, 10px) * 0.6)); }
   to { opacity: 1; transform: translateY(0); }
 }
 .track-row:hover { background: var(--surface-hover); }
@@ -4983,8 +5047,9 @@ h2, h3, p { margin: 0; }
 .now-art img { width: 100%; height: 100%; object-fit: cover; }
 .speaker-badge {
   position: absolute; right: 7px; bottom: 7px; width: 28px; height: 28px; border-radius: 50%;
-  background: var(--white); color: var(--ink); display: flex; align-items: center; justify-content: center;
-  box-shadow: var(--shadow-sm);
+  background: var(--lg-bg); color: var(--lg-ink); border: 1px solid var(--lg-border);
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), 0 4px 12px rgba(0,0,0,0.28);
 }
 .speaker-badge svg { width: 13px; height: 13px; }
 .now-info { min-width: 0; flex: 1 1 auto; }
@@ -5003,12 +5068,12 @@ h2, h3, p { margin: 0; }
 
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
 .stat-card {
-  background: var(--surface-card);
-  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-border); border-radius: var(--radius); padding: 12px 14px; min-width: 0;
-  box-shadow: var(--glass-highlight);
-  transition: transform 0.24s var(--ease-spring), box-shadow 0.24s ease; border-color 0.24s ease;
+  background: var(--glass-sheen), var(--surface-card);
+  border: 1px solid var(--glass-edge); border-radius: var(--radius); padding: 12px 14px; min-width: 0;
+  box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.24);
+  transition: transform var(--motion-dur, 300ms) var(--ease-spring), box-shadow 0.24s ease, border-color 0.24s ease;
 }
+[data-theme="light"] .stat-card { box-shadow: var(--glass-rim), 0 12px 32px rgba(17,18,20,0.10); }
 .stat-card h3 { font-size: 0.76rem; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
 .big { font-size: 1.3rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
 .sub { margin-top: 2px; font-size: 0.74rem; color: var(--muted); word-break: break-word; }
@@ -5050,10 +5115,9 @@ h2, h3, p { margin: 0; }
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; height: var(--player-h); min-height: 72px;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 1.5fr) minmax(0, 1fr);
   align-items: center; gap: 14px; padding: 6px 16px 8px;
-  background: var(--surface-player);
-  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-  border-top: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 -8px 28px rgba(0,0,0,0.22);
+  background: var(--glass-sheen), var(--surface-player);
+  border-top: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 -8px 28px rgba(0,0,0,0.22);
 }
 .pb-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pb-thumb { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 7px; overflow: hidden; }
@@ -5098,23 +5162,32 @@ h2, h3, p { margin: 0; }
 
 /* Bot UI 12.3: 토스트를 더 납작하고 차분하게 — 하단 카드를 덜 가리도록 패딩·글자·그림자 축소 */
 .toast {
-  position: fixed; left: 50%; bottom: calc(var(--player-h) + 10px); transform: translateX(-50%); z-index: 40;
+  position: fixed; left: 50%; bottom: calc(var(--player-h) + 10px); transform: translate(-50%, 0); z-index: 40;
   max-width: min(88vw, 420px); padding: 8px 14px; border-radius: 11px; font-size: 0.82rem; font-weight: 600; line-height: 1.35;
-  background: var(--white); color: var(--ink); box-shadow: 0 4px 14px rgba(0,0,0,0.22); border: 1px solid var(--border);
+  background: var(--lg-bg), var(--surface-topbar-solid); color: var(--lg-ink); box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), 0 6px 18px rgba(0,0,0,0.26); border: 1px solid var(--lg-border);
   text-align: center; word-break: keep-all;
 }
+.toast:not([hidden]) { animation: toastIn var(--motion-dur, 300ms) var(--ease-spring) both; }
+.toast.is-closing { animation: toastOut 220ms ease both; pointer-events: none; }
+@keyframes toastIn {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(var(--motion-scale-from, 0.98)); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@keyframes toastOut {
+  from { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  to { opacity: 0; transform: translate(-50%, -6px) scale(0.97); }
+}
 .toast.error { background: var(--danger); color: #240606; border-color: transparent; }
-.toast.ok { background: var(--white); color: var(--ink); }
+.toast.ok { background: var(--lg-bg), var(--surface-topbar-solid); color: var(--lg-ink); }
 .toast[hidden] { display: none; }
 __ADMIN_STYLE__
 
 /* 공개 상태 탭 (Bot UI 12.2 — 72시간 가동률·상태 페이지) */
 .status-page {
   width: 100%; max-width: 960px; margin: 0 auto; padding: 20px 22px 22px;
-  background: var(--surface-card);
-  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-border); border-radius: 20px;
-  box-shadow: var(--glass-highlight);
+  background: var(--glass-sheen), var(--surface-card);
+  border: 1px solid var(--glass-edge); border-radius: 20px;
+  box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.24);
   display: flex; flex-direction: column; gap: 16px; min-width: 0;
 }
 .st-head { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
@@ -5259,7 +5332,7 @@ __ADMIN_STYLE__
   /* 헤더: 콤팩트 */
   .mobile-header {
     display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px;
-    background: var(--surface-header); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); position: sticky; top: 0; z-index: 22;
+    background: var(--glass-sheen), var(--surface-header); position: sticky; top: 0; z-index: 22; box-shadow: inset 0 1px 0 rgba(255,255,255,0.28);
   }
   .mobile-header .avatar { width: 32px; height: 32px; flex-basis: 32px; font-size: 15px; }
   .mh-title { font-size: 0.95rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
@@ -5290,7 +5363,7 @@ __ADMIN_STYLE__
   /* 콘텐츠: 중첩 박스 없이 플랫한 섹션 (미묘한 배경 차 + 여백) */
   .content { padding: 8px 10px 14px; gap: 10px; }
   .panel { gap: 10px; }
-  .card { padding: 10px; border-radius: 12px; border-color: transparent; background: var(--surface-card); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); }
+  .card { padding: 10px; border-radius: 12px; border-color: var(--glass-edge); background: var(--glass-sheen), var(--surface-card); }
   .card-head { margin-bottom: 6px; gap: 8px; }
   .card-head h2 { font-size: 0.82rem; }
   .card-head .count { font-size: 0.72rem; }
@@ -5357,30 +5430,42 @@ __ADMIN_STYLE__
   .mobile-tabbar {
     display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
     height: calc(54px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);
-    background: var(--surface-tabbar); border-top: 1px solid var(--glass-border); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-    pointer-events: auto; touch-action: manipulation;
+    background: var(--glass-sheen), var(--surface-tabbar); border-top: 1px solid var(--glass-edge);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 -8px 24px rgba(0,0,0,0.20);
+    pointer-events: auto; touch-action: pan-y;
+  }
+  /* Bot UI 13.0: 모바일 하단 탭 바에서 손가락을 따라 미끄러지는 Liquid Glass 알약 */
+  .mtab-glass-pill {
+    position: absolute; top: 5px; left: 0; width: 48px; height: 42px; border-radius: 14px; z-index: 0; pointer-events: none;
+    background: linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.08) 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.36), inset 0 -1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px rgba(255,255,255,0.16), 0 6px 16px rgba(0,0,0,0.30);
+    opacity: 0; transform: translate3d(0, 0, 0);
+    transition: transform var(--motion-dur, 300ms) var(--ease-spring), opacity 0.2s ease;
+    will-change: transform;
+  }
+  .mtab-glass-pill.is-ready { opacity: 1; }
+  .mtab-glass-pill.is-dragging { transition: none; opacity: 1; }
+  [data-theme="light"] .mtab-glass-pill {
+    background: linear-gradient(135deg, rgba(255,255,255,0.90) 0%, rgba(255,255,255,0.58) 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.96), inset 0 -1px 0 rgba(17,18,20,0.05), inset 0 0 0 1px rgba(17,18,20,0.08), 0 6px 16px rgba(17,18,20,0.14);
   }
   .mtab {
     appearance: none; border: 0; background: transparent; flex: 1 1 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 2px; color: var(--muted-2); font-size: 0.64rem;
-    font-weight: 700; cursor: pointer; position: relative; min-height: 44px; white-space: nowrap;
-    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+    font-weight: 700; cursor: pointer; position: relative; z-index: 1; min-height: 44px; white-space: nowrap;
+    -webkit-tap-highlight-color: transparent; touch-action: pan-y;
   }
   .mtab svg { width: 20px; height: 20px; }
-  .mtab.active { color: var(--text); }
-  .mtab.active::before {
-    content: ""; position: absolute; top: 3px; width: 42px; height: 30px; border-radius: 11px;
-    background: var(--track-bg);
-  }
+  .mtab.active { color: var(--lg-ink); }
   .mtab svg, .mtab span { position: relative; z-index: 1; }
-  .mtab.active svg { color: var(--white); }
+  .mtab.active svg { color: var(--lg-ink); }
 
   /* 플로팅 미니플레이어: 얇게(≈52px) + 스크롤 시 탭 바 속으로 빨려 들어가는 애니메이션 */
   .mini-player {
     display: block; position: fixed; left: 8px; right: 8px; z-index: 49;
     bottom: calc(60px + env(safe-area-inset-bottom, 0px));
-    background: var(--surface-mini); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); border: 1px solid var(--glass-border); border-radius: 12px;
-    box-shadow: var(--glass-highlight), var(--shadow-mini); overflow: hidden; cursor: pointer;
+    background: var(--glass-sheen), var(--surface-mini); border: 1px solid var(--glass-edge); border-radius: 12px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), inset 0 -1px 0 rgba(255,255,255,0.05), inset 0 0 0 1px rgba(255,255,255,0.05), var(--shadow-mini); overflow: hidden; cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     transform-origin: center bottom;
     transform: translateY(0) scale(1); opacity: 1; pointer-events: auto;
@@ -5412,13 +5497,12 @@ __ADMIN_STYLE__
   .now-sheet {
     display: flex; flex-direction: column; gap: 8px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 61;
     max-height: 88vh; overflow-y: auto; padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
-    background: var(--surface-sheet); border-top: 1px solid var(--glass-border); border-radius: 20px 20px 0 0;
-    backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-    transform: translateY(105%); transition: transform 0.42s var(--ease-spring), visibility 0s linear 0.42s;
+    background: var(--glass-sheen), var(--surface-sheet); border-top: 1px solid var(--glass-edge); border-radius: 20px 20px 0 0;
+    transform: translateY(105%); opacity: 0; transition: transform var(--motion-dur, 300ms) var(--ease-spring), opacity 0.22s ease, visibility 0s linear var(--motion-dur, 300ms);
     box-shadow: var(--glass-highlight), var(--shadow-sheet);
     pointer-events: none; visibility: hidden;
   }
-  .now-sheet.open { transform: translateY(0); pointer-events: auto; visibility: visible; transition: transform 0.42s var(--ease-spring), visibility 0s; }
+  .now-sheet.open { transform: translateY(0); opacity: 1; pointer-events: auto; visibility: visible; transition: transform var(--motion-dur, 300ms) var(--ease-spring), opacity 0.2s ease, visibility 0s; }
   .sheet-handle { appearance: none; border: 0; background: transparent; padding: 4px 0 2px; cursor: pointer; display: flex; justify-content: center; }
   .sheet-handle span { display: block; width: 42px; height: 4px; border-radius: 999px; background: var(--sheet-handle); }
   .sheet-art {
@@ -5448,7 +5532,7 @@ __ADMIN_STYLE__
 .news-head { padding: 6px 4px 0; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .news-head h2 { font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em; }
 .news-head .news-count { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
-.news-list { display: flex; flex-direction: column; background: var(--surface-card); border: 1px solid var(--glass-border); border-radius: 18px; overflow: hidden; backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-highlight); }
+.news-list { display: flex; flex-direction: column; background: var(--glass-sheen), var(--surface-card); border: 1px solid var(--glass-edge); border-radius: 18px; overflow: hidden; box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.24); }
 .news-row { appearance: none; border: 0; background: transparent; color: var(--text); text-align: left; width: 100%; padding: 17px 20px 15px; cursor: pointer; display: flex; flex-direction: column; gap: 5px; border-bottom: 1px solid var(--border); transition: background 0.15s ease; }
 .news-row:last-child { border-bottom: 0; }
 .news-row:hover { background: var(--surface-hover); }
@@ -5462,7 +5546,7 @@ __ADMIN_STYLE__
 .red-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--notice-red); flex: 0 0 7px; margin-left: 5px; vertical-align: middle; }
 .news-row .row-dot { margin-left: 0; }
 .news-empty { padding: 28px 20px; text-align: center; color: var(--muted); font-size: 0.86rem; }
-.news-detail { display: flex; flex-direction: column; gap: 12px; background: var(--surface-card); border: 1px solid var(--glass-border); border-radius: 18px; padding: 18px 20px 22px; backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-highlight); }
+.news-detail { display: flex; flex-direction: column; gap: 12px; background: var(--glass-sheen), var(--surface-card); border: 1px solid var(--glass-edge); border-radius: 18px; padding: 18px 20px 22px; box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.24); }
 .news-back { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; cursor: pointer; padding: 4px 0; align-self: flex-start; }
 .news-back:hover { color: var(--text); }
 .news-detail-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -5479,15 +5563,16 @@ __ADMIN_STYLE__
 .side-account-meta { min-width: 0; flex: 1 1 auto; }
 .side-account-name { font-size: 0.8rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-account-sub { font-size: 0.66rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
-.side-settings-btn { appearance: none; display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); font-size: 0.84rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap; }
-.side-settings-btn:hover { background: var(--surface-hover); }
+.side-settings-btn { appearance: none; display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; border: 1px solid var(--lg-border); background: var(--lg-bg); color: var(--lg-ink); font-size: 0.84rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap; box-shadow: var(--lg-rim); background-size: 180% 180%; background-position: 0% 0%; transition: background-position 0.5s var(--ease-spring), box-shadow 0.24s ease, transform var(--motion-dur, 300ms) var(--ease-spring); }
+.side-settings-btn:hover { background-image: var(--lg-bg-hover); background-position: 100% 100%; box-shadow: inset 0 1px 0 rgba(255,255,255,0.42), inset 0 -1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px rgba(255,255,255,0.12), 0 8px 20px rgba(0,0,0,0.28); }
 .mh-settings { appearance: none; display: inline-flex; border: 0; background: var(--card); color: var(--text); width: 38px; height: 38px; border-radius: 50%; font-size: 17px; cursor: pointer; flex: 0 0 38px; align-items: center; justify-content: center; padding: 0; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 
 /* ── Bot UI 12.0: ⚙️ 설정 모달 (테마 · 배경 효과 · 애니메이션 느낌 · 계정 · 로그아웃) ── */
 .settings-backdrop { position: fixed; inset: 0; z-index: 70; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.22s ease; }
 .settings-backdrop.open { opacity: 1; pointer-events: auto; }
-.settings-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(0.94); width: min(92vw, 420px); max-height: 86vh; overflow-y: auto; background: var(--surface-modal); color: var(--text); border: 1px solid var(--glass-border); border-radius: 20px; padding: 18px 18px 16px; box-shadow: var(--glass-highlight), var(--shadow-sheet); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); opacity: 0; pointer-events: none; transition: opacity 0.22s ease, transform 0.4s var(--ease-spring); }
-.settings-modal.open { opacity: 1; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
+.settings-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(var(--motion-scale-from, 0.98)); width: min(92vw, 420px); max-height: 86vh; overflow-y: auto; background: var(--glass-sheen), var(--surface-modal); color: var(--text); border: 1px solid var(--glass-edge); border-radius: 20px; padding: 18px 18px 16px; box-shadow: var(--glass-rim), var(--shadow-sheet); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 0.22s ease, transform var(--motion-dur, 300ms) var(--ease-spring), visibility 0s linear var(--motion-dur, 300ms); }
+.settings-modal.open { opacity: 1; pointer-events: auto; visibility: visible; transform: translate(-50%, -50%) scale(1); transition: opacity 0.22s ease, transform var(--motion-dur, 300ms) var(--ease-spring), visibility 0s; }
+.settings-modal.is-closing { pointer-events: none; }
 .settings-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .settings-head h2 { font-size: 1.05rem; font-weight: 800; }
 .settings-close { appearance: none; border: 0; background: var(--surface-hover); color: var(--muted); width: 32px; height: 32px; border-radius: 50%; cursor: pointer; font-size: 0.9rem; }
@@ -5495,9 +5580,10 @@ __ADMIN_STYLE__
 .settings-section { padding: 12px 0 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
 .settings-section h3 { font-size: 0.76rem; font-weight: 800; color: var(--muted); letter-spacing: 0.02em; }
 .theme-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 4px; }
-.theme-opt, .motion-opt { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; padding: 9px 6px; border-radius: 9px; cursor: pointer; white-space: nowrap; transition: transform 0.18s var(--ease-spring), background-color 0.2s ease, color 0.2s ease; }
+.theme-opt, .motion-opt { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; padding: 9px 6px; border-radius: 9px; cursor: pointer; white-space: nowrap; transition: transform var(--motion-dur, 300ms) var(--ease-spring), background-color 0.2s ease, color 0.2s ease; }
 .theme-opt:hover, .motion-opt:hover { color: var(--text); }
-.theme-opt.active, .motion-opt.active { background: var(--white); color: var(--ink); }
+.theme-opt.active, .motion-opt.active { background: var(--lg-bg); color: var(--lg-ink); border: 1px solid var(--lg-border); box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), inset 0 -1px 0 rgba(255,255,255,0.07), 0 4px 12px rgba(0,0,0,0.18); }
+.theme-opt, .motion-opt { border: 1px solid transparent; }
 .theme-opt:active, .motion-opt:active { transform: scale(0.97); }
 /* Bot UI 12.5: 설정 모달의 배경 효과(블러 강도 · 배경 진하기) 슬라이더 */
 .ambient-control { display: flex; flex-direction: column; gap: 6px; }
@@ -5539,27 +5625,85 @@ __ADMIN_STYLE__
 [data-theme="light"] .card-head h2, [data-theme="light"] .panel-head h2, [data-theme="light"] .now-title, [data-theme="light"] .news-head h2, [data-theme="light"] .news-detail-title, [data-theme="light"] .st-title, [data-theme="light"] .settings-head h2, [data-theme="light"] .gate-title, [data-theme="light"] .brand-title {
   text-shadow: none;
 }
-/* 버튼·카드: 닿으면 살짝 들리고 누르면 짧게 눌리는 촉감 */
-.btn-white, .btn-ghost, .btn-add, .btn-text, .btn-x, .nav-btn, .side-settings-btn, .settings-close, .play-btn, .pb-icon, .mini-btn, .mtab, .st-refresh, .news-row, .news-back, .mh-settings {
-  transition: transform 0.2s var(--ease-spring), background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+/* ── Bot UI 13.0: 모든 버튼·알약에 GPU 없는 Apple Liquid Glass (그라데이션 + 상단 스페큘러 림 + 헤어라인 테두리) ── */
+.btn-white, .btn-ghost, .btn-add, .btn-text, .btn-x, .side-settings-btn, .settings-close, .play-btn, .pb-icon, .mini-btn, .st-refresh, .news-back, .mh-settings, .search-btn {
+  background-color: transparent; background-image: var(--lg-bg); color: var(--lg-ink); border: 1px solid var(--lg-border);
+  box-shadow: var(--lg-rim);
+}
+.btn-white { border-radius: 10px; }
+.btn-ghost { border-radius: 999px; }
+.btn-add { border-radius: 999px; }
+.btn-text { border-radius: 999px; padding: 5px 12px; }
+.btn-x { border-radius: 10px; }
+.play-btn { border-radius: 50%; }
+.pb-icon, .mini-btn, .settings-close, .mh-settings { border-radius: 50%; }
+.st-refresh, .news-back { border-radius: 999px; }
+/* 검색 버튼: 납작한 흰색 대신 살짝 더 밝은 프로스트 유리 알약 */
+.search-form .btn-white, .search-btn {
+  background-color: transparent;
+  background-image: linear-gradient(135deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.12) 48%, rgba(255,255,255,0.20) 100%);
+  color: #ffffff; border: 1px solid rgba(255,255,255,0.24);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), inset 0 -1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px rgba(255,255,255,0.08), 0 6px 16px rgba(0,0,0,0.22);
+}
+[data-theme="light"] .search-form .btn-white, [data-theme="light"] .search-btn {
+  background-color: transparent;
+  background-image: linear-gradient(135deg, rgba(255,255,255,0.92) 0%, rgba(255,255,255,0.64) 48%, rgba(255,255,255,0.84) 100%);
+  color: #111214; border-color: rgba(17,18,20,0.10);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.96), inset 0 -1px 0 rgba(17,18,20,0.05), inset 0 0 0 1px rgba(17,18,20,0.04), 0 6px 16px rgba(17,18,20,0.10);
+}
+/* 설정 › 애니메이션 느낌: 탭하면 바로 느낄 수 있는 미리보기 스와치 (✨ 가 스프링으로 미끄러진다) */
+.motion-preview { position: relative; height: 34px; border-radius: 12px; overflow: hidden; background: var(--card-2); border: 1px solid var(--glass-edge); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10); }
+.motion-preview-dot { position: absolute; left: 5px; top: 50%; width: 34px; height: 24px; margin-top: -12px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 0.78rem; background: var(--lg-bg); border: 1px solid var(--lg-border); box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), 0 4px 10px rgba(0,0,0,0.22); transform: translate3d(0, 0, 0); }
+.motion-preview.is-playing .motion-preview-dot { animation: motionPreviewSlide var(--motion-dur, 300ms) var(--ease-spring) both; }
+@keyframes motionPreviewSlide {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  42% { transform: translate3d(calc(var(--preview-travel, 120px) * 0.5), calc(var(--motion-dist, 10px) * -0.45), 0) scale(var(--motion-hover-scale, 1.015)); }
+  100% { transform: translate3d(var(--preview-travel, 120px), 0, 0) scale(1); }
+}
+.motion-opt.is-preview { animation: motionOptPop var(--motion-dur, 300ms) var(--ease-spring) both; }
+@keyframes motionOptPop { 0% { transform: scale(1); } 45% { transform: scale(var(--motion-hover-scale, 1.015)); } 100% { transform: scale(1); } }
+.motion-preview-hint { font-size: 0.72rem; color: var(--muted); line-height: 1.4; word-break: keep-all; }
+/* 설정 › 성능: 저사양 그래픽 모드 스위치 */
+.perf-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--glass-edge); background: var(--glass-sheen), var(--card-2); box-shadow: var(--glass-rim); cursor: pointer; }
+.perf-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.perf-toggle-title { font-size: 0.84rem; font-weight: 800; color: var(--text); }
+.perf-toggle-desc { font-size: 0.72rem; color: var(--muted); line-height: 1.45; word-break: keep-all; }
+.perf-switch { appearance: none; -webkit-appearance: none; flex: 0 0 44px; width: 44px; height: 26px; margin: 0; border-radius: 999px; border: 1px solid var(--lg-border); background: var(--lg-bg), var(--card-3); box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), inset 0 0 0 1px rgba(0,0,0,0.12); position: relative; cursor: pointer; }
+.perf-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: linear-gradient(135deg, rgba(255,255,255,0.96), rgba(255,255,255,0.64)); box-shadow: 0 2px 6px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.9); transition: transform var(--motion-dur, 300ms) var(--ease-spring); }
+.perf-switch:checked { border-color: rgba(255,255,255,0.42); }
+.perf-switch:checked::after { transform: translateX(18px); }
+.perf-switch:focus-visible { outline: 2px solid rgba(255,255,255,0.5); outline-offset: 2px; }
+/* ── Bot UI 13.0: 저사양 그래픽 모드 (html[data-perf="lite"]) — backdrop-filter 전부 끄고 배경 블러 18px 로 제한 ── */
+html[data-perf="lite"] *, html[data-perf="lite"] *::before, html[data-perf="lite"] *::after {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+html[data-perf="lite"] .ambient-layer { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.3) !important; transition: opacity 0.45s ease !important; }
+html[data-perf="lite"] .search-results-panel { background: var(--surface-topbar-solid); }
+html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid); }
+/* 버튼·카드: 닿으면 살짝 들리고 누르면 짧게 눌리는 촉감 — 애니메이션 느낌(--motion-*)에 따라 확실히 달라진다 */
+.btn-white, .btn-ghost, .btn-add, .btn-text, .btn-x, .nav-btn, .side-settings-btn, .settings-close, .play-btn, .pb-icon, .mini-btn, .mtab, .st-refresh, .news-row, .news-back, .mh-settings, .theme-opt, .motion-opt {
+  transition: transform var(--motion-dur, 300ms) var(--ease-spring), background-color 0.2s ease, background-position 0.4s var(--ease-spring), color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
 }
 @media (hover: hover) {
-  .btn-white:hover:not(:disabled), .btn-add:hover:not(:disabled), .btn-ghost:hover:not(:disabled), .st-refresh:hover, .news-row:hover { transform: translateY(calc(-1px * var(--motion-scale, 1))); }
-  .play-btn:hover:not(:disabled) { transform: scale(calc(1 + 0.07 * var(--motion-scale, 1))); }
-  .card:hover, .stat-card:hover, .st-metric:hover { transform: translateY(calc(-1px * var(--motion-scale, 1))); }
+  .btn-white:hover:not(:disabled), .btn-ghost:hover:not(:disabled), .btn-add:hover:not(:disabled):not(.is-added), .st-refresh:hover, .news-row:hover, .news-back:hover, .btn-text:hover:not(:disabled), .side-settings-btn:hover, .settings-close:hover, .mh-settings:hover, .theme-opt:hover, .motion-opt:hover, .pb-icon:hover:not(:disabled), .mini-btn:hover:not(:disabled) {
+    background-image: var(--lg-bg-hover);
+    transform: translateY(calc(-1px * var(--motion-scale, 1))) scale(var(--motion-hover-scale, 1.015));
+  }
+  .search-form .btn-white:hover:not(:disabled) { background-image: linear-gradient(135deg, rgba(255,255,255,0.38) 0%, rgba(255,255,255,0.18) 48%, rgba(255,255,255,0.28) 100%); }
+  .play-btn:hover:not(:disabled) { background-image: var(--lg-bg-hover); transform: scale(var(--motion-hover-scale, 1.015)); }
+  .card:hover, .stat-card:hover, .st-metric:hover { transform: translateY(calc(-2px * var(--motion-scale, 1))) scale(var(--motion-hover-scale, 1.015)); }
 }
-.btn-white:active:not(:disabled), .btn-add:active:not(:disabled), .btn-ghost:active:not(:disabled), .st-refresh:active, .settings-close:active, .side-settings-btn:active, .btn-text:active:not(:disabled), .btn-x:active:not(:disabled), .mh-settings:active {
-  transform: scale(0.97);
+.btn-white:active:not(:disabled), .btn-add:active:not(:disabled), .btn-ghost:active:not(:disabled), .st-refresh:active, .settings-close:active, .side-settings-btn:active, .btn-text:active:not(:disabled), .btn-x:active:not(:disabled), .mh-settings:active, .news-back:active, .theme-opt:active, .motion-opt:active {
+  transform: scale(var(--motion-scale-from, 0.98));
 }
-.play-btn:active:not(:disabled), .pb-icon:active:not(:disabled), .mini-btn:active:not(:disabled), .mtab:active { transform: scale(0.9); }
-.nav-btn:active { transform: scale(0.98); }
-.nav-btn.active { box-shadow: 0 2px 10px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.35); }
-.mtab.active::before { transition: opacity 0.24s var(--ease-spring), transform 0.24s var(--ease-spring); }
+.play-btn:active:not(:disabled), .pb-icon:active:not(:disabled), .mini-btn:active:not(:disabled), .mtab:active { transform: scale(var(--motion-scale-from, 0.98)); }
+.nav-btn:active { transform: scale(var(--motion-scale-from, 0.98)); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
-  .panel:not([hidden]), .search-results-panel:not([hidden]), .track-row { animation: none !important; }
+  .panel:not([hidden]), .search-results-panel:not([hidden]), .track-row, .toast:not([hidden]) { animation: none !important; }
   .card:hover, .stat-card:hover, .st-metric:hover, .btn-white:hover:not(:disabled), .btn-add:hover:not(:disabled), .btn-ghost:hover:not(:disabled), .st-refresh:hover, .news-row:hover, .play-btn:hover:not(:disabled) { transform: none !important; }
   .ambient-layer { transition: opacity 0.2s ease; }
+  .nav-glass-pill { transition: none; }
 }
 
 </style>
@@ -5590,6 +5734,7 @@ __ADMIN_STYLE__
       <select id="guild-select" class="select" aria-label="접속 서버"></select>
     </div>
     <nav class="nav" aria-label="대시보드 탭">
+      <span class="nav-glass-pill" id="nav-glass-pill" aria-hidden="true"></span>
       <button type="button" class="nav-btn active" data-tab="music">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
         <span>뮤직 대시보드</span>
@@ -5635,7 +5780,7 @@ __ADMIN_STYLE__
         <form class="search-form" id="search-form" role="search">
           <label class="sr-only" for="search-input">노래 검색</label>
           <input id="search-input" class="search-input" type="search" autocomplete="off" maxlength="200" placeholder="노래 제목, 아티스트 또는 YouTube URL 검색...">
-          <button type="submit" class="btn-white" id="search-btn">검색</button>
+          <button type="submit" class="btn-white search-btn" id="search-btn">검색</button>
         </form>
         <article class="search-results-panel" id="search-results-card" role="region" aria-label="검색 결과" hidden>
           <div class="card-head">
@@ -5772,6 +5917,7 @@ __ADMIN_STYLE__
 </footer>
 
 <nav class="mobile-tabbar" aria-label="모바일 탭">
+  <span class="mtab-glass-pill" id="mtab-glass-pill" aria-hidden="true"></span>
   <button type="button" class="mtab active" data-tab="music">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
     <span>뮤직</span>
@@ -5895,6 +6041,18 @@ __ADMIN_STYLE__
       <button type="button" class="motion-opt" data-motion-option="comfort" role="radio" aria-checked="true">컴포트</button>
       <button type="button" class="motion-opt" data-motion-option="lively" role="radio" aria-checked="false">활발한</button>
     </div>
+    <div class="motion-preview" id="motion-preview" aria-hidden="true"><span class="motion-preview-dot" id="motion-preview-dot">✨</span></div>
+    <p class="motion-preview-hint">느낌을 고르면 ✨ 가 그 속도·반동으로 바로 미리 움직여요 — 차분한(빠르고 담백) · 컴포트(부드러운 글라이드) · 활발한(큼지막한 스프링 튕김)</p>
+  </div>
+  <div class="settings-section">
+    <h3>성능</h3>
+    <label class="perf-toggle" for="perf-mode-toggle">
+      <span class="perf-toggle-text">
+        <span class="perf-toggle-title">저사양 그래픽 모드</span>
+        <span class="perf-toggle-desc">유리 블러(backdrop-filter)를 모두 끄고 배경 블러를 최대 18px로 제한해 GPU 점유를 크게 낮춰요. 오래된 노트북·휴대폰에 좋아요.</span>
+      </span>
+      <input type="checkbox" class="perf-switch" id="perf-mode-toggle" role="switch" aria-label="저사양 그래픽 모드">
+    </label>
   </div>
   <div class="settings-section">
     <h3>계정</h3>
@@ -5918,6 +6076,7 @@ __ADMIN_STYLE__
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
   var toastTimer = null;
+  var toastHideTimer = null;
   var IS_ADMIN_PAGE = !!document.querySelector("[data-admin-authenticated]");
   var state = {
     status: null,
@@ -6016,14 +6175,27 @@ __ADMIN_STYLE__
     el.textContent = text;
     el.className = "sync" + (isError ? " error" : "");
   }
+  function hideToast() {
+    var toast = $("toast");
+    if (!toast || toast.hidden) { return; }
+    toast.classList.add("is-closing");
+    if (toastHideTimer) { clearTimeout(toastHideTimer); }
+    toastHideTimer = setTimeout(function () {
+      toastHideTimer = null;
+      toast.hidden = true;
+      toast.classList.remove("is-closing");
+    }, 240);
+  }
   function showToast(message, kind) {
     var toast = $("toast");
     if (!toast) { return; }
+    if (toastHideTimer) { clearTimeout(toastHideTimer); toastHideTimer = null; }
     toast.textContent = message;
+    toast.classList.remove("is-closing");
     toast.className = "toast" + (kind ? " " + kind : "");
     toast.hidden = false;
     if (toastTimer) { clearTimeout(toastTimer); }
-    toastTimer = setTimeout(function () { toast.hidden = true; }, 3600);
+    toastTimer = setTimeout(function () { toastTimer = null; hideToast(); }, 3600);
   }
   function currentGuildId() {
     var sel = guildSelects[0];
@@ -6062,14 +6234,133 @@ __ADMIN_STYLE__
       panel.hidden = panel.getAttribute("data-panel") !== name;
     });
     storeSession("botui_tab", name);
+    scheduleNavGlassPill();
+    scheduleMtabGlassPill();
+  }
+  var suppressMtabClick = false;
+  var suppressMtabClickTimer = null;
+  function suppressNextMtabClick() {
+    suppressMtabClick = true;
+    if (suppressMtabClickTimer) { clearTimeout(suppressMtabClickTimer); }
+    suppressMtabClickTimer = setTimeout(function () { suppressMtabClick = false; suppressMtabClickTimer = null; }, 80);
   }
   tabButtons.forEach(function (btn) {
     btn.addEventListener("click", function () {
+      if (suppressMtabClick) { return; }
       activateTab(btn.getAttribute("data-tab"));
     });
   });
   var initialTab = IS_ADMIN_PAGE ? (readSession("botui_tab") || "music") : "music";
   if (!document.querySelector('[data-panel="' + initialTab + '"]')) { initialTab = "music"; }
+
+  // ----- Bot UI 13.0: 사이드바 Liquid Glass 활성 알약(#nav-glass-pill) — GPU 합성 translate3d 만 사용 -----
+  var navEl = document.querySelector(".nav");
+  var navGlassPill = $("nav-glass-pill");
+  var navPillRaf = 0;
+  function positionNavGlassPill() {
+    navPillRaf = 0;
+    if (!navEl || !navGlassPill) { return; }
+    var activeBtn = navEl.querySelector(".nav-btn.active");
+    if (!activeBtn) { navGlassPill.classList.remove("is-ready"); return; }
+    var h = activeBtn.offsetHeight;
+    if (!h || !navEl.offsetWidth) { navGlassPill.classList.remove("is-ready"); return; }
+    navGlassPill.style.height = h + "px";
+    navGlassPill.style.transform = "translate3d(0, " + activeBtn.offsetTop + "px, 0)";
+    navGlassPill.classList.add("is-ready");
+  }
+  function scheduleNavGlassPill() {
+    if (!navGlassPill || navPillRaf) { return; }
+    navPillRaf = window.requestAnimationFrame(positionNavGlassPill);
+  }
+  if (navEl && navGlassPill) {
+    window.addEventListener("resize", scheduleNavGlassPill);
+    navEl.addEventListener("scroll", scheduleNavGlassPill, { passive: true });
+    window.addEventListener("load", scheduleNavGlassPill);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(scheduleNavGlassPill).catch(function () {});
+    }
+  }
+
+  // ----- Bot UI 13.0: 모바일 하단 탭 바 Liquid Glass 알약(#mtab-glass-pill) + 좌우 스와이프 글라이드 -----
+  var mobileTabbar = document.querySelector(".mobile-tabbar");
+  var mtabGlassPill = $("mtab-glass-pill");
+  var MTAB_PILL_W = 48;
+  var mtabPillRaf = 0;
+  var mtabDrag = null;
+  function mtabButtonsList() {
+    return Array.prototype.slice.call(document.querySelectorAll(".mtab[data-tab]"));
+  }
+  function positionMtabGlassPill(centerClientX) {
+    mtabPillRaf = 0;
+    if (!mobileTabbar || !mtabGlassPill) { return; }
+    var barRect = mobileTabbar.getBoundingClientRect();
+    if (!barRect.width) { mtabGlassPill.classList.remove("is-ready"); return; }
+    var buttons = mtabButtonsList();
+    if (!buttons.length) { return; }
+    var active = mobileTabbar.querySelector(".mtab.active") || buttons[0];
+    var center;
+    if (typeof centerClientX === "number") {
+      center = centerClientX - barRect.left;
+    } else {
+      var r = active.getBoundingClientRect();
+      center = r.left - barRect.left + r.width / 2;
+    }
+    var minCenter = MTAB_PILL_W / 2 + 2;
+    var maxCenter = barRect.width - MTAB_PILL_W / 2 - 2;
+    center = Math.max(minCenter, Math.min(maxCenter, center));
+    mtabGlassPill.style.width = MTAB_PILL_W + "px";
+    mtabGlassPill.style.transform = "translate3d(" + (center - MTAB_PILL_W / 2) + "px, 0, 0)";
+    mtabGlassPill.classList.add("is-ready");
+  }
+  function scheduleMtabGlassPill() {
+    if (!mtabGlassPill || mtabPillRaf) { return; }
+    mtabPillRaf = window.requestAnimationFrame(function () { positionMtabGlassPill(); });
+  }
+  if (mobileTabbar && mtabGlassPill) {
+    mobileTabbar.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) { return; }
+      var btn = ev.target && ev.target.closest ? ev.target.closest(".mtab[data-tab]") : null;
+      if (!btn) { return; }
+      mtabDrag = { id: ev.pointerId, startX: ev.clientX, startY: ev.clientY, dragging: false };
+    });
+    window.addEventListener("pointermove", function (ev) {
+      if (!mtabDrag || ev.pointerId !== mtabDrag.id) { return; }
+      var dx = ev.clientX - mtabDrag.startX;
+      var dy = ev.clientY - mtabDrag.startY;
+      if (!mtabDrag.dragging) {
+        if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy)) { return; }
+        mtabDrag.dragging = true;
+        mtabGlassPill.classList.add("is-dragging");
+      }
+      positionMtabGlassPill(ev.clientX);
+    }, { passive: true });
+    var endMtabDrag = function (ev) {
+      if (!mtabDrag || (ev && ev.pointerId !== undefined && ev.pointerId !== mtabDrag.id)) { return; }
+      var drag = mtabDrag;
+      mtabDrag = null;
+      if (!drag.dragging) { return; }
+      mtabGlassPill.classList.remove("is-dragging");
+      suppressNextMtabClick();
+      var pointerX = ev && typeof ev.clientX === "number" ? ev.clientX : drag.startX;
+      var buttons = mtabButtonsList();
+      var best = null;
+      var bestDist = Infinity;
+      buttons.forEach(function (b) {
+        var r = b.getBoundingClientRect();
+        var d = Math.abs((r.left + r.width / 2) - pointerX);
+        if (d < bestDist) { bestDist = d; best = b; }
+      });
+      if (best) { activateTab(best.getAttribute("data-tab")); }
+      scheduleMtabGlassPill();
+    };
+    window.addEventListener("pointerup", endMtabDrag, { passive: true });
+    window.addEventListener("pointercancel", endMtabDrag, { passive: true });
+    window.addEventListener("resize", scheduleMtabGlassPill);
+    window.addEventListener("load", scheduleMtabGlassPill);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(scheduleMtabGlassPill).catch(function () {});
+    }
+  }
   activateTab(initialTab);
 
   // ----- Bot UI 12.0: 테마 (다크 · 라이트 · 시스템) -----
@@ -6132,12 +6423,45 @@ __ADMIN_STYLE__
       btn.setAttribute("aria-checked", on ? "true" : "false");
     });
   }
+  // Bot UI 13.0: 프리셋을 누르면 설정 안의 미리보기 스와치(✨)가 그 느낌으로 바로 움직여 차이를 몸으로 느낀다
+  function playMotionPreview(btn) {
+    var preview = $("motion-preview");
+    motionButtons.forEach(function (b) { b.classList.remove("is-preview"); });
+    if (preview) {
+      preview.style.setProperty("--preview-travel", Math.max(0, preview.clientWidth - 46) + "px");
+      preview.classList.remove("is-playing");
+      void preview.offsetWidth;
+      preview.classList.add("is-playing");
+    }
+    if (btn) {
+      void btn.offsetWidth;
+      btn.classList.add("is-preview");
+    }
+  }
   motionButtons.forEach(function (btn) {
     btn.addEventListener("click", function () {
       applyMotionPreset(btn.getAttribute("data-motion-option"), true);
+      playMotionPreview(btn);
     });
   });
   applyMotionPreset(currentMotionValue(), false);
+
+  // ----- Bot UI 13.0: 저사양 그래픽 모드 (localStorage botui_perf_mode · html[data-perf="lite"]) -----
+  var PERF_KEY = "botui_perf_mode";
+  var perfToggle = $("perf-mode-toggle");
+  function applyPerfMode(enabled, persist) {
+    var on = !!enabled;
+    if (persist) {
+      if (on) { storeValue(PERF_KEY, "lite"); } else { removeStored(PERF_KEY); }
+    }
+    if (on) { document.documentElement.setAttribute("data-perf", "lite"); }
+    else { document.documentElement.removeAttribute("data-perf"); }
+    if (perfToggle) { perfToggle.checked = on; }
+  }
+  if (perfToggle) {
+    perfToggle.addEventListener("change", function () { applyPerfMode(perfToggle.checked, true); });
+  }
+  applyPerfMode(readStored(PERF_KEY) === "lite", false);
 
   // ----- Bot UI 12.5: 배경 효과 (블러 강도 · 배경 진하기) 슬라이더 — 사용자별 localStorage -----
   var AMBIENT_BLUR_KEY = "botui_ambient_blur";
@@ -6223,17 +6547,29 @@ __ADMIN_STYLE__
   // ----- Bot UI 12.0: ⚙️ 설정 모달 (테마 · 계정 · 로그아웃) -----
   var settingsModal = $("settings-modal");
   var settingsBackdrop = $("settings-backdrop");
+  var settingsCloseTimer = null;
   function openSettings() {
     if (!settingsModal) { return; }
+    if (settingsCloseTimer) { clearTimeout(settingsCloseTimer); settingsCloseTimer = null; }
+    settingsModal.classList.remove("is-closing");
     settingsModal.classList.add("open");
     settingsModal.setAttribute("aria-hidden", "false");
     if (settingsBackdrop) { settingsBackdrop.classList.add("open"); }
   }
   function closeSettings() {
     if (!settingsModal) { return; }
+    if (!settingsModal.classList.contains("open")) { return; }
+    settingsModal.classList.add("is-closing");
     settingsModal.classList.remove("open");
     settingsModal.setAttribute("aria-hidden", "true");
     if (settingsBackdrop) { settingsBackdrop.classList.remove("open"); }
+    if (settingsCloseTimer) { clearTimeout(settingsCloseTimer); }
+    settingsCloseTimer = setTimeout(function () {
+      settingsCloseTimer = null;
+      if (settingsModal && !settingsModal.classList.contains("open")) {
+        settingsModal.classList.remove("is-closing");
+      }
+    }, 620);
   }
   ["settings-btn", "settings-btn-m"].forEach(function (id) {
     var btn = $(id);
@@ -6525,23 +6861,45 @@ __ADMIN_STYLE__
   var lastSearchQuery = "";
 
   function isSearchOpen() {
-    return !!(searchCard && !searchCard.hidden);
+    return !!(searchCard && !searchCard.hidden && !searchCard.classList.contains("is-closing"));
   }
   function setSearchBusy(busy) {
     searchBusy = !!busy;
     if (searchLiveStatus) { searchLiveStatus.hidden = !searchBusy; }
     if (searchList) { searchList.classList.toggle("is-loading", searchBusy); }
   }
+  var searchCloseTimer = null;
   function openSearchDropdown() {
     if (!searchCard) { return; }
+    if (searchCloseTimer) { clearTimeout(searchCloseTimer); searchCloseTimer = null; }
+    searchCard.classList.remove("is-closing");
     searchCard.hidden = false;
     if (searchShell) { searchShell.classList.add("is-open"); }
   }
   function closeSearchDropdown(clearResults) {
-    if (searchCard) { searchCard.hidden = true; }
     if (searchShell) { searchShell.classList.remove("is-open"); }
     setSearchBusy(false);
-    if (clearResults && searchList) { searchList.replaceChildren(); }
+    if (!searchCard) {
+      if (clearResults && searchList) { searchList.replaceChildren(); }
+      return;
+    }
+    if (searchCard.hidden || searchCard.classList.contains("is-closing")) {
+      searchCard.hidden = true;
+      searchCard.classList.remove("is-closing");
+      if (clearResults && searchList) { searchList.replaceChildren(); }
+      return;
+    }
+    // Bot UI 13.0: 바로 숨기지 않고 살짝 떠오르며 사라지는 퇴장 애니메이션을 보여 준다
+    searchCard.classList.add("is-closing");
+    if (searchCloseTimer) { clearTimeout(searchCloseTimer); }
+    searchCloseTimer = setTimeout(function () {
+      searchCloseTimer = null;
+      if (searchCard.classList.contains("is-closing")) {
+        searchCard.hidden = true;
+        searchCard.classList.remove("is-closing");
+        if (clearResults && searchList) { searchList.replaceChildren(); }
+      }
+    }, 210);
   }
   function clearSearchDebounce() {
     if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
@@ -8003,14 +8361,51 @@ __ADMIN_STYLE__
   // ----- 재생 곡 앨범 아트 앰비언트 블러 배경 -----
   var ambientActive = null;
   var ambientUrl = "";
-  function updateAmbient(thumbnail) {
+  var ambientSeq = 0;
+  var ytHdCache = {};
+  // Bot UI 13.0: YouTube 썸네일(i.ytimg.com/vi/{ID}/…)은 320~480px 라 1920 배경에 늘리면 뭉개진다.
+  // maxresdefault.jpg(1280×720) → sddefault.jpg(640×480) → 원본 순으로 Image() 로 미리 확인해서
+  // 실제로 로드되고 naturalWidth > 120 인 것만 쓴다 (회색 404 플레이스홀더 방지).
+  function youtubeVideoIdFromThumb(url) {
+    var m = /^https?:\\/\\/i\\.ytimg\\.com\\/vi\\/([A-Za-z0-9_-]{6,})\\/[^/?#]+/i.exec(String(url || ""));
+    return m ? m[1] : "";
+  }
+  function probeAmbientImage(url, onOk, onFail) {
+    var img = new Image();
+    var done = false;
+    var timer = setTimeout(function () { if (done) { return; } done = true; onFail(); }, 4500);
+    img.onload = function () {
+      if (done) { return; }
+      done = true;
+      clearTimeout(timer);
+      if (img.naturalWidth > 120) { onOk(url); } else { onFail(); }
+    };
+    img.onerror = function () { if (done) { return; } done = true; clearTimeout(timer); onFail(); };
+    img.src = url;
+  }
+  function resolveAmbientThumb(url, cb) {
+    var videoId = youtubeVideoIdFromThumb(url);
+    if (!videoId) { cb(url); return; }
+    if (ytHdCache[videoId]) { cb(ytHdCache[videoId]); return; }
+    var maxUrl = "https:" + "//i.ytimg.com/vi/" + videoId + "/maxresdefault.jpg";
+    var sdUrl = "https:" + "//i.ytimg.com/vi/" + videoId + "/sddefault.jpg";
+    probeAmbientImage(maxUrl, function (okUrl) {
+      ytHdCache[videoId] = okUrl;
+      cb(okUrl);
+    }, function () {
+      probeAmbientImage(sdUrl, function (okUrl) {
+        ytHdCache[videoId] = okUrl;
+        cb(okUrl);
+      }, function () {
+        ytHdCache[videoId] = url;
+        cb(url);
+      });
+    });
+  }
+  function applyAmbientLayer(url) {
     var layerA = $("ambient-a");
     var layerB = $("ambient-b");
     if (!layerA || !layerB) { return; }
-    var url = thumbnail ? String(thumbnail) : "";
-    if (url && !/^https?:/i.test(url)) { url = ""; }
-    if (url === ambientUrl) { return; }
-    ambientUrl = url;
     if (!url) {
       layerA.classList.remove("active");
       layerB.classList.remove("active");
@@ -8024,6 +8419,24 @@ __ADMIN_STYLE__
     nextLayer.classList.add("active");
     prevLayer.classList.remove("active");
     ambientActive = next;
+  }
+  function updateAmbient(thumbnail) {
+    var layerA = $("ambient-a");
+    var layerB = $("ambient-b");
+    if (!layerA || !layerB) { return; }
+    var url = thumbnail ? String(thumbnail) : "";
+    if (url && !/^https?:/i.test(url)) { url = ""; }
+    if (url === ambientUrl) { return; }
+    ambientUrl = url;
+    var seq = ++ambientSeq;
+    if (!url) {
+      applyAmbientLayer("");
+      return;
+    }
+    resolveAmbientThumb(url, function (resolvedUrl) {
+      if (seq !== ambientSeq || url !== ambientUrl) { return; }
+      applyAmbientLayer(resolvedUrl);
+    });
   }
 
   if (sheetBackdrop) { sheetBackdrop.addEventListener("click", closeSheet); }
@@ -8223,7 +8636,7 @@ __ADMIN_STYLE__
   refreshStatus(true);
   startPolling();
 __ADMIN_SCRIPT__
-  // Bot UI 12.5: ESC — 가장 위에 열린 오버레이부터 차례로 닫는다
+  // Bot UI 13.0: ESC — 가장 위에 열린 오버레이부터 차례로 닫는다
   //   ① 설정 모달 → ② 열린 시트·상세·확인 상자 → ③ 통합 검색 결과 드롭다운
   document.addEventListener("keydown", function (ev) {
     if (ev.key !== "Escape") { return; }
@@ -8807,8 +9220,8 @@ button { font-family: inherit; }
 .login-theme-toggle {
   position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); right: calc(14px + env(safe-area-inset-right, 0px)); z-index: 2;
   appearance: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px;
-  border-radius: 999px; border: 1px solid var(--border); background: var(--surface-card); color: var(--muted);
-  font-size: 0.78rem; font-weight: 700; cursor: pointer; backdrop-filter: blur(10px);
+  border-radius: 999px; border: 1px solid var(--lg-border, var(--border)); background: var(--lg-bg, var(--surface-card)); color: var(--text);
+  font-size: 0.78rem; font-weight: 700; cursor: pointer; box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), 0 4px 12px rgba(0,0,0,0.18);
   touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
 .login-theme-toggle:hover { color: var(--text); border-color: var(--border-strong); }
@@ -8816,7 +9229,8 @@ button { font-family: inherit; }
 .login-card {
   width: min(100%, 392px); display: flex; flex-direction: column; align-items: center; text-align: center;
   padding: 36px 28px 28px; border-radius: 24px; border: 1px solid var(--border);
-  background: var(--surface-card); box-shadow: var(--shadow); backdrop-filter: blur(18px);
+  background: linear-gradient(135deg, rgba(255,255,255,0.10) 0%, rgba(255,255,255,0.03) 44%, rgba(255,255,255,0.06) 100%), var(--surface-card);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), inset 0 -1px 0 rgba(255,255,255,0.05), var(--shadow);
 }
 .login-avatar {
   width: 76px; height: 76px; flex: 0 0 76px; border-radius: 50%; overflow: hidden;
@@ -8835,8 +9249,9 @@ button { font-family: inherit; }
 .login-discord-btn {
   appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 9px;
   width: 100%; min-height: 50px; padding: 0 18px; border-radius: 14px;
-  background: #5865F2; color: #ffffff; font-size: 0.95rem; font-weight: 800; text-decoration: none;
-  box-shadow: 0 12px 28px rgba(88,101,242,0.32); transition: transform 0.15s ease, filter 0.15s ease;
+  background: linear-gradient(135deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.06) 48%, rgba(255,255,255,0.14) 100%), #5865F2; color: #ffffff; font-size: 0.95rem; font-weight: 800; text-decoration: none;
+  border: 1px solid rgba(255,255,255,0.24);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), inset 0 -1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px rgba(255,255,255,0.08), 0 12px 28px rgba(88,101,242,0.32); transition: transform 0.15s ease, filter 0.15s ease;
   touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
 .login-discord-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
