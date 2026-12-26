@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "10.2"
+DEFAULT_BOT_UI_VERSION = "10.3"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.2)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.3)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 10.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 10.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟐*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -5394,6 +5394,178 @@ _GIT_RECEIVING_OBJECTS_RE = re.compile(r"Receiving objects:\s*(\d+)%")
 _GIT_RESOLVING_DELTAS_RE = re.compile(r"Resolving deltas:\s*(\d+)%")
 
 
+# ---------------------------------------------------------------------------
+# ?업데이트 허용 사용자 (?업데이트허용 · ?업데이트해제 · ?업데이트금지)
+# ---------------------------------------------------------------------------
+UPDATE_ALLOWED_USERS_FILE_PATH = os.path.join(BASE_DIR, ".update_allowed_users.json")
+
+# `?업데이트 허용 @유저` · `?업데이트 해제 @유저` · `?업데이트 금지 @유저` 처럼
+# `?업데이트` 뒤에 붙여 쓸 수 있는 하위 명령 단어
+UPDATE_ALLOW_SUBCOMMANDS = {"허용", "추가", "allow", "add"}
+UPDATE_REVOKE_SUBCOMMANDS = {"해제", "금지", "제거", "삭제", "revoke", "deny", "remove"}
+UPDATE_TARGET_MENTION_RE = re.compile(r"^<@!?(\d+)>")
+UPDATE_TARGET_ID_RE = re.compile(r"^\d{1,25}$")
+
+UPDATE_ALLOWED_LIST_TITLE = "?업데이트 허용 사용자"
+UPDATE_ALLOWED_ADDED_MESSAGE = "✅ {mention} 님을 ?업데이트 허용 목록에 추가했어요."
+UPDATE_ALLOWED_ALREADY_MESSAGE = "ℹ️ {mention} 님은 이미 허용 목록에 있어요."
+UPDATE_ALLOWED_OWNER_ALREADY_MESSAGE = "봇 주인은 이미 ?업데이트 를 쓸 수 있어요."
+UPDATE_ALLOWED_BOT_MESSAGE = "봇 계정은 허용 목록에 넣을 수 없어요."
+UPDATE_ALLOWED_REMOVED_MESSAGE = "✅ {mention} 님을 ?업데이트 허용 목록에서 뺐어요."
+UPDATE_ALLOWED_NOT_IN_LIST_MESSAGE = "ℹ️ {mention} 님은 허용 목록에 없어요."
+UPDATE_ALLOWED_OWNER_CANNOT_REMOVE_MESSAGE = "봇 주인은 해제할 수 없어요."
+UPDATE_ALLOWED_ENV_ONLY_MESSAGE = (
+    "ℹ️ {mention} 님은 .env 의 UPDATE_ALLOWED_IDS 에 있어서 명령어로는 뺄 수 없어요."
+)
+UPDATE_ALLOWED_USAGE_ALLOW_MESSAGE = (
+    "사용자를 찾지 못했어요. 예: `?업데이트허용 @멘션` 또는 `?업데이트허용 123456789012345678`"
+)
+UPDATE_ALLOWED_USAGE_REVOKE_MESSAGE = (
+    "해제할 사용자를 @멘션 또는 ID로 붙여 주세요. "
+    "예: `?업데이트해제 @멘션` · `?업데이트금지 @멘션`"
+)
+UPDATE_ALLOWED_USAGE_UPDATE_MESSAGE = (
+    "`?업데이트` 는 인자 없이 실행해요. 허용 관리는 "
+    "`?업데이트허용 @멘션` · `?업데이트금지 @멘션` 을 써 주세요."
+)
+UPDATE_ALLOWED_SAVE_ERROR_MESSAGE = "❌ 허용 목록을 저장하지 못했어요."
+
+
+def load_update_allowed_ids(path: Optional[str] = None) -> Set[int]:
+    """`.update_allowed_users.json` 에서 ?업데이트 허용 사용자 ID를 읽는다.
+
+    저장 구조: {"allowed_user_ids": [123, ...]} — 배열만 있거나 예전 키
+    ("users"·"ids")가 남아 있어도 읽어 준다. 없거나 깨져 있으면 빈 집합.
+    """
+    target = path or UPDATE_ALLOWED_USERS_FILE_PATH
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return set()
+    raw_ids = data
+    if isinstance(data, dict):
+        raw_ids = data.get("allowed_user_ids", data.get("users", data.get("ids", [])))
+    if not isinstance(raw_ids, (list, tuple, set)):
+        return set()
+    allowed: Set[int] = set()
+    for item in raw_ids:
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int):
+            if item > 0:
+                allowed.add(item)
+            continue
+        text = str(item or "").strip()
+        if text.isdigit() and int(text) > 0:
+            allowed.add(int(text))
+    return allowed
+
+
+def save_update_allowed_ids(ids, path: Optional[str] = None) -> bool:
+    """?업데이트 허용 사용자 ID들을 `.update_allowed_users.json` 에 원자적으로 저장한다."""
+    target = path or UPDATE_ALLOWED_USERS_FILE_PATH
+    cleaned: List[int] = []
+    for item in ids or []:
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int):
+            if item > 0:
+                cleaned.append(item)
+            continue
+        text = str(item or "").strip()
+        if text.isdigit() and int(text) > 0:
+            cleaned.append(int(text))
+    payload = {"allowed_user_ids": sorted(set(cleaned))}
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
+def parse_update_allowed_ids_env(environ=None) -> Set[int]:
+    """환경변수 UPDATE_ALLOWED_IDS(쉼표 구분)에서 허용 사용자 ID를 읽는다."""
+    env = os.environ if environ is None else environ
+    raw = env.get("UPDATE_ALLOWED_IDS") or ""
+    allowed: Set[int] = set()
+    for chunk in str(raw).split(","):
+        text = chunk.strip()
+        if not text:
+            continue
+        mention = UPDATE_TARGET_MENTION_RE.match(text)
+        if mention:
+            allowed.add(int(mention.group(1)))
+            continue
+        if text.isdigit() and int(text) > 0:
+            allowed.add(int(text))
+    return allowed
+
+
+def parse_target_user_id(raw: Optional[str]) -> Optional[int]:
+    """`<@123>`, `<@!123>`, 또는 숫자 ID `123` 에서 디스코드 사용자 ID를 뽑는다."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    mention = UPDATE_TARGET_MENTION_RE.match(text)
+    if mention:
+        return int(mention.group(1))
+    if UPDATE_TARGET_ID_RE.match(text):
+        value = int(text)
+        return value if value > 0 else None
+    return None
+
+
+def resolve_update_target_user_id(ctx, raw: Optional[str] = None) -> Optional[int]:
+    """멘션 문자열·숫자 ID·ctx.message.mentions 를 모두 살펴 대상 사용자 ID를 찾는다."""
+    text = (raw or "").strip()
+    parsed = parse_target_user_id(text)
+    if parsed is not None:
+        return parsed
+    if not text:
+        return None
+    mentions = getattr(getattr(ctx, "message", None), "mentions", None) or []
+    if mentions:
+        first_token = text.split(None, 1)[0]
+        for user in mentions:
+            user_id = getattr(user, "id", None)
+            if user_id is None:
+                continue
+            if first_token in (f"<@{user_id}>", f"<@!{user_id}>"):
+                return int(user_id)
+        if first_token.startswith("@") or first_token.startswith("<@"):
+            first_id = getattr(mentions[0], "id", None)
+            return int(first_id) if first_id is not None else None
+    return None
+
+
+def format_update_allowed_list(
+    owner_id: Optional[int], allowed_ids: Iterable[int], env_ids: Iterable[int] = ()
+) -> str:
+    """`?업데이트허용` 목록 응답을 만든다 (봇 주인 + 추가된 사용자 + 환경변수)."""
+    allowed = sorted({int(i) for i in allowed_ids if i})
+    env_allowed = sorted({int(i) for i in env_ids if i})
+    owner_line = f"<@{owner_id}>" if owner_id else "봇 토큰 계정 주인"
+    extra = [f"<@{uid}>" for uid in allowed if uid != owner_id]
+    extra_line = ", ".join(extra) if extra else "없음"
+    lines = [
+        UPDATE_ALLOWED_LIST_TITLE,
+        f"- 봇 주인: {owner_line}",
+        f"- 추가 허용: {extra_line}",
+    ]
+    env_extra = [f"<@{uid}>" for uid in env_allowed if uid != owner_id and uid not in allowed]
+    if env_extra:
+        lines.append(f"- 환경변수 UPDATE_ALLOWED_IDS: {', '.join(env_extra)}")
+    return "\n".join(lines)
+
+
 def format_progress_bar(percent: int, width: int = 8) -> str:
     """0~100 진행률을 `[███░░░░░] 40%` 같은 이모지 없는 텍스트 바로 만든다."""
     try:
@@ -6912,6 +7084,8 @@ class MusicBot(commands.Bot):
         self._briefing_task: Optional[asyncio.Task] = None
         # 사용자별 노래 단축어 저장 파일 (.shortcuts.json)
         self.shortcuts_path: str = SHORTCUTS_FILE_PATH
+        # ?업데이트 허용 사용자 저장 파일 (.update_allowed_users.json)
+        self.update_allowed_users_path: str = UPDATE_ALLOWED_USERS_FILE_PATH
         # 시작 환영 메시지는 프로세스당 한 번만 보낸다 (게이트웨이 재연결 스팸 방지)
         self._startup_greeting_sent: bool = False
         # JS 런타임(deno/node) 부재 경고는 프로세스당 한 번만 남긴다
@@ -9252,7 +9426,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟐*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -9271,6 +9445,120 @@ class MusicBot(commands.Bot):
             logger.exception("봇 주인 확인 중 오류")
             return False
 
+    def resolve_owner_id_for_update_list(self) -> Optional[int]:
+        """허용 목록에 보여 줄 봇 주인 ID를 찾는다 (BOT_OWNER_ID → owner_id → owner_ids)."""
+        if BOT_OWNER_ID:
+            return int(BOT_OWNER_ID)
+        owner_id = getattr(self, "owner_id", None)
+        if owner_id:
+            try:
+                return int(owner_id)
+            except (TypeError, ValueError):
+                pass
+        owner_ids = getattr(self, "owner_ids", None)
+        if owner_ids:
+            try:
+                return int(sorted(owner_ids)[0])
+            except (TypeError, ValueError, IndexError):
+                pass
+        return None
+
+    def update_allowed_path(self) -> str:
+        """`?업데이트` 허용 목록 파일 경로 (테스트에서 바꿔 끼울 수 있게 인스턴스 값을 쓴다)."""
+        return getattr(self, "update_allowed_users_path", UPDATE_ALLOWED_USERS_FILE_PATH)
+
+    async def is_update_allowed(self, user) -> bool:
+        """봇 주인이거나 `.update_allowed_users.json` · UPDATE_ALLOWED_IDS 로 허용된 사용자인지.
+
+        오직 `?업데이트` 에만 쓰이며 다른 주인 전용 권한(단축어 전체 관리 등)에는 쓰지 않는다.
+        """
+        if await self.is_bot_owner(user):
+            return True
+        user_id = getattr(user, "id", None)
+        try:
+            uid = int(user_id)
+        except (TypeError, ValueError):
+            return False
+        allowed = load_update_allowed_ids(self.update_allowed_path()) | parse_update_allowed_ids_env()
+        return uid in allowed
+
+    async def handle_update_allow(self, ctx: commands.Context, raw: str = "") -> None:
+        """봇 주인 전용: ?업데이트 허용 사용자 목록 보기·추가 (?업데이트허용)."""
+        if not await self.is_bot_owner(ctx.author):
+            await safe_send(ctx, UPDATE_OWNER_ONLY_MESSAGE)
+            return
+        text = (raw or "").strip()
+        path = self.update_allowed_path()
+        if not text:
+            await safe_send(
+                ctx,
+                format_update_allowed_list(
+                    self.resolve_owner_id_for_update_list(),
+                    load_update_allowed_ids(path),
+                    parse_update_allowed_ids_env(),
+                ),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        target_id = resolve_update_target_user_id(ctx, text)
+        if target_id is None:
+            await safe_send(ctx, UPDATE_ALLOWED_USAGE_ALLOW_MESSAGE)
+            return
+        owner_id = self.resolve_owner_id_for_update_list()
+        mention = f"<@{target_id}>"
+        if owner_id is not None and target_id == owner_id:
+            await safe_send(ctx, UPDATE_ALLOWED_OWNER_ALREADY_MESSAGE)
+            return
+        bot_user = getattr(getattr(self, "_connection", None), "user", None)
+        bot_user_id = getattr(bot_user, "id", None)
+        if bot_user_id is not None and target_id == int(bot_user_id):
+            await safe_send(ctx, UPDATE_ALLOWED_BOT_MESSAGE)
+            return
+        if target_id in parse_update_allowed_ids_env():
+            await safe_send(ctx, UPDATE_ALLOWED_ALREADY_MESSAGE.format(mention=mention))
+            return
+        allowed = load_update_allowed_ids(path)
+        if target_id in allowed:
+            await safe_send(ctx, UPDATE_ALLOWED_ALREADY_MESSAGE.format(mention=mention))
+            return
+        allowed.add(target_id)
+        if not save_update_allowed_ids(allowed, path):
+            await safe_send(ctx, UPDATE_ALLOWED_SAVE_ERROR_MESSAGE)
+            return
+        await safe_send(ctx, UPDATE_ALLOWED_ADDED_MESSAGE.format(mention=mention))
+
+    async def handle_update_revoke(self, ctx: commands.Context, raw: str = "") -> None:
+        """봇 주인 전용: ?업데이트 허용 사용자 해제 (?업데이트해제 · ?업데이트금지)."""
+        if not await self.is_bot_owner(ctx.author):
+            await safe_send(ctx, UPDATE_OWNER_ONLY_MESSAGE)
+            return
+        text = (raw or "").strip()
+        path = self.update_allowed_path()
+        if not text:
+            await safe_send(ctx, UPDATE_ALLOWED_USAGE_REVOKE_MESSAGE)
+            return
+        target_id = resolve_update_target_user_id(ctx, text)
+        if target_id is None:
+            await safe_send(ctx, UPDATE_ALLOWED_USAGE_REVOKE_MESSAGE)
+            return
+        owner_id = self.resolve_owner_id_for_update_list()
+        mention = f"<@{target_id}>"
+        if owner_id is not None and target_id == owner_id:
+            await safe_send(ctx, UPDATE_ALLOWED_OWNER_CANNOT_REMOVE_MESSAGE)
+            return
+        allowed = load_update_allowed_ids(path)
+        if target_id not in allowed:
+            if target_id in parse_update_allowed_ids_env():
+                await safe_send(ctx, UPDATE_ALLOWED_ENV_ONLY_MESSAGE.format(mention=mention))
+            else:
+                await safe_send(ctx, UPDATE_ALLOWED_NOT_IN_LIST_MESSAGE.format(mention=mention))
+            return
+        allowed.discard(target_id)
+        if not save_update_allowed_ids(allowed, path):
+            await safe_send(ctx, UPDATE_ALLOWED_SAVE_ERROR_MESSAGE)
+            return
+        await safe_send(ctx, UPDATE_ALLOWED_REMOVED_MESSAGE.format(mention=mention))
+
     async def restart_after_update(self) -> None:
         """정상 종료 표시를 남기고 봇을 정리한 뒤 같은 인자로 프로세스를 다시 실행한다."""
         # 재시작 직전에 정상 종료 시각을 남겨 ?상태 가 크래시로 보지 않게 한다.
@@ -9281,9 +9569,24 @@ class MusicBot(commands.Bot):
             logger.exception("재시작 전 종료 정리 중 오류 — 그래도 재시작합니다")
         restart_process()
 
-    async def handle_update(self, ctx: commands.Context) -> None:
-        if not await self.is_bot_owner(ctx.author):
+    async def handle_update(self, ctx: commands.Context, option: str = "") -> None:
+        # `?업데이트 금지 @유저` · `?업데이트 해제 @유저` · `?업데이트 허용 @유저` 처럼
+        # 첫 단어가 하위 명령이면 업데이트 대신 허용 관리로 보낸다 (둘 다 봇 주인 전용).
+        tokens = (option or "").strip().split(None, 1)
+        head = tokens[0] if tokens else ""
+        rest = tokens[1] if len(tokens) > 1 else ""
+        sub = head.lstrip("?").lower()
+        if sub in UPDATE_ALLOW_SUBCOMMANDS:
+            await self.handle_update_allow(ctx, rest)
+            return
+        if sub in UPDATE_REVOKE_SUBCOMMANDS:
+            await self.handle_update_revoke(ctx, rest)
+            return
+        if not await self.is_update_allowed(ctx.author):
             await safe_send(ctx, UPDATE_OWNER_ONLY_MESSAGE)
+            return
+        if head:
+            await safe_send(ctx, UPDATE_ALLOWED_USAGE_UPDATE_MESSAGE)
             return
 
         await safe_defer(ctx)
@@ -10859,7 +11162,20 @@ HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
     ("시간표", "강원중학교 오늘·어제·내일 시간표 확인 (수업)", True),
     (
         "업데이트",
-        "봇 주인 전용: 깃허브 최신 코드 받아 재시작 (업뎃, update)",
+        "봇 주인 전용(허용 지정 사용자 포함): 깃허브 최신 코드 받아 재시작 (업뎃, update)",
+        True,
+    ),
+    (
+        "업데이트허용 [@멘션|ID]",
+        "봇 주인 전용: ?업데이트 허용 사용자 추가·목록 보기 (업뎃허용, allowupdate)",
+        True,
+    ),
+    (
+        "업데이트해제 <@멘션|ID>",
+        (
+            "봇 주인 전용: ?업데이트 허용 해제 "
+            "(업데이트금지, 업뎃해제, 업뎃금지, revokeupdate)"
+        ),
         True,
     ),
 )
@@ -11204,10 +11520,33 @@ async def briefing_config_command(ctx: commands.Context, *, option: str = "") ->
 @bot.hybrid_command(
     name="업데이트",
     aliases=["업뎃", "update"],
-    description="봇 주인 전용: 깃허브 최신 코드를 받아 봇을 재시작합니다.",
+    description="봇 주인 전용: 깃허브 최신 코드를 받아 봇을 재시작합니다. (허용·해제·금지로 허용 사용자 관리)",
 )
-async def update_command(ctx: commands.Context) -> None:
-    await bot.handle_update(ctx)
+@app_commands.describe(
+    option="비우면 업데이트 실행 · `허용 @유저` · `해제 @유저` · `금지 @유저`"
+)
+async def update_command(ctx: commands.Context, *, option: str = "") -> None:
+    await bot.handle_update(ctx, option)
+
+
+@bot.hybrid_command(
+    name="업데이트허용",
+    aliases=["업뎃허용", "allowupdate"],
+    description="봇 주인 전용: ?업데이트 를 허용할 사용자를 추가하거나 목록을 보여줍니다.",
+)
+@app_commands.describe(target="비우면 허용 목록 보기 · @멘션 또는 사용자 ID")
+async def update_allow_command(ctx: commands.Context, *, target: str = "") -> None:
+    await bot.handle_update_allow(ctx, target)
+
+
+@bot.hybrid_command(
+    name="업데이트해제",
+    aliases=["업데이트금지", "업뎃해제", "업뎃금지", "revokeupdate"],
+    description="봇 주인 전용: ?업데이트 허용 사용자를 목록에서 뺍니다.",
+)
+@app_commands.describe(target="@멘션 또는 사용자 ID")
+async def update_revoke_command(ctx: commands.Context, *, target: str = "") -> None:
+    await bot.handle_update_revoke(ctx, target)
 
 
 @bot.hybrid_command(

@@ -8,3 +8,4 @@ cookies.txt
 .bot_status.json
 .briefing_config.json
 .shortcuts.json
+.update_allowed_users.json
