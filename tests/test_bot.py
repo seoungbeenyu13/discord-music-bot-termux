@@ -3491,7 +3491,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 10.4"
+    assert lines[1] == "음악 명령어 · Bot UI 10.5"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3585,7 +3585,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 10.4"
+    assert embed.title == "음악 명령어 · Bot UI 10.5"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3634,21 +3634,21 @@ HELP_FEATURE_FIELDS = {
 
 
 def test_bot_ui_10_0_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "10.4"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.4"
-    assert bot_module.load_bot_ui_version() == "10.4"
-    assert bot_module.format_bot_ui_version() == "Bot UI 10.4"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "10.5"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.5"
+    assert bot_module.load_bot_ui_version() == "10.5"
+    assert bot_module.format_bot_ui_version() == "Bot UI 10.5"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 10.4"
+    assert embed.title == "음악 명령어 · Bot UI 10.5"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3672,7 +3672,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 10.4"
+    assert embed.title == "기능 명령어 · Bot UI 10.5"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3706,7 +3706,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 10.4"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 10.5"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3717,24 +3717,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 10.4"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 10.5"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 10.5", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 10.5", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 10.5", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 10.5", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 10.5", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 10.5", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 10.5", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 10.5", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 10.5", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 10.5", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 10.5", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -7798,12 +7798,14 @@ def test_status_command_registered_as_hybrid_with_aliases(registered_bot, monkey
     assert set(command.aliases) == {"핑", "ping", "status"}
     assert isinstance(command, discord.ext.commands.HybridCommand)
     assert command.app_command is not None
-    assert list(command.app_command.parameters) == []
+    params = list(command.app_command.parameters)
+    assert [param.name for param in params] == ["option"]
+    assert params[0].required is False
 
     called = []
 
-    async def fake_handle_status(context):
-        called.append(context)
+    async def fake_handle_status(context, option=""):
+        called.append((context, option))
 
     monkeypatch.setattr(registered_bot, "handle_status", fake_handle_status)
 
@@ -7812,12 +7814,26 @@ def test_status_command_registered_as_hybrid_with_aliases(registered_bot, monkey
         assert ctx.valid
         assert ctx.command.name == "상태"
         asyncio.run(registered_bot.invoke(ctx))
-        assert called[-1] is not None
+        assert called[-1][0] is ctx
+        assert called[-1][1] == ""
     assert len(called) == 4
 
+    # `?상태 허용 ...` · `?상태 해제 ...` · `?상태 금지 ...` 는 option 으로 전달된다
+    for content, expected_option in [
+        ("?상태 허용 <@123456789012345678>", "허용 <@123456789012345678>"),
+        ("?상태 허용 보기", "허용 보기"),
+        ("?상태 해제 <@123>", "해제 <@123>"),
+        ("?상태 금지 <@123>", "금지 <@123>"),
+    ]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid
+        assert ctx.command.name == "상태"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert called[-1][1] == expected_option
 
-def test_handle_status_sends_embed(monkeypatch):
-    bot = _make_bot_with_fake_user("리마인")
+
+def test_handle_status_sends_embed(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path, owner_id=1)
     ctx = FakeContext(FakeGuild(97, FakeVoiceClient()), channel=FakeChannel())
     _set_status_fake_metrics(monkeypatch)
     sent_embeds = []
@@ -7918,8 +7934,8 @@ def test_build_battery_embed_highlights_low_and_not_charging():
     assert "배터리가 부족해요" in unknown.description
 
 
-def test_handle_battery_reads_in_thread_and_sends_embed(monkeypatch):
-    bot = _make_bot_with_fake_user("리마인")
+def test_handle_battery_reads_in_thread_and_sends_embed(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path, owner_id=1)
     ctx = FakeContext(FakeGuild(96, FakeVoiceClient()), channel=FakeChannel())
     main_thread = threading.get_ident()
     read_threads = []
@@ -7941,8 +7957,8 @@ def test_handle_battery_reads_in_thread_and_sends_embed(monkeypatch):
     assert embed.color.value == bot_module.COLOR_PLAYING
 
 
-def test_handle_battery_sends_guide_when_read_fails(monkeypatch):
-    bot = _make_bot_with_fake_user("리마인")
+def test_handle_battery_sends_guide_when_read_fails(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path, owner_id=1)
 
     monkeypatch.setattr(bot_module, "read_battery_status", lambda *a, **k: {})
     ctx = FakeContext(FakeGuild(95, FakeVoiceClient()), channel=FakeChannel())
@@ -7974,7 +7990,9 @@ def test_help_embed_lists_battery_command():
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
-    assert fields["?배터리"] == "폰 배터리 잔량·충전 상태·온도 확인 (battery, 잔량)"
+    assert fields["?배터리"] == (
+        "봇 주인·허용된 사용자 전용: 폰 배터리 잔량·충전 상태·온도 확인 (battery, 잔량)"
+    )
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
 
@@ -7996,7 +8014,10 @@ def test_help_embed_lists_status_command_without_description_or_footer():
 
     embed = ctx.sent[-1][1]["embed"]
     fields = {field.name: field.value for field in embed.fields}
-    assert fields["?상태"] == "봇 핑 · 업타임 · 폰 상태 확인 (핑, status)"
+    assert fields["?상태"] == (
+        "봇 주인·허용된 사용자 전용: 봇 핑·업타임·폰 상태 확인 "
+        "(핑, status · ?상태 허용/해제/금지 로 공통 허용 관리)"
+    )
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     assert all(name.startswith("?") for name in fields)
@@ -11149,7 +11170,7 @@ def test_handle_update_rejects_non_owner_without_git_or_restart(monkeypatch, tmp
 
 
 # ---------------------------------------------------------------------------
-# 10-2) ?업데이트 허용 사용자 관리 (Bot UI 10.4)
+# 10-2) ?업데이트 허용 사용자 관리 (Bot UI 10.5)
 # ---------------------------------------------------------------------------
 def _make_update_allow_bot(monkeypatch, tmp_path, owner_id: int = 777):
     monkeypatch.delenv("UPDATE_ALLOWED_IDS", raising=False)
@@ -11204,7 +11225,8 @@ def test_parse_update_allowed_ids_env_parses_comma_separated():
 
 def test_format_update_allowed_list_shows_owner_extra_and_env():
     text = bot_module.format_update_allowed_list(777, {100}, {200})
-    assert text.startswith("?업데이트 허용 사용자")
+    assert text.startswith("?업데이트·?상태·?배터리 허용 사용자")
+    assert "- 함께 허용되는 명령: ?업데이트 · ?재시작 · ?상태 · ?배터리" in text
     assert "- 봇 주인: <@777>" in text
     assert "- 추가 허용: <@100>" in text
     assert "UPDATE_ALLOWED_IDS: <@200>" in text
@@ -11371,7 +11393,7 @@ def test_update_allow_and_revoke_commands_registered_with_korean_aliases(registe
     allow = registered_bot.get_command("업데이트허용")
     assert allow is not None
     assert allow.name == "업데이트허용"
-    assert set(allow.aliases) == {"업뎃허용", "allowupdate"}
+    assert set(allow.aliases) == {"업뎃허용", "상태허용", "allowupdate"}
     assert isinstance(allow, discord.ext.commands.HybridCommand)
     assert registered_bot.tree.get_command("업데이트허용") is not None
 
@@ -11382,6 +11404,8 @@ def test_update_allow_and_revoke_commands_registered_with_korean_aliases(registe
         "업데이트금지",
         "업뎃해제",
         "업뎃금지",
+        "상태해제",
+        "상태금지",
         "revokeupdate",
     }
     assert "업데이트금지" in revoke.aliases
@@ -11400,6 +11424,26 @@ def test_update_allow_and_revoke_commands_registered_with_korean_aliases(registe
     )
     assert ctx2.valid
     assert ctx2.command.name == "업데이트해제"
+
+    # `?상태허용` · `?상태해제` · `?상태금지` 도 같은 공통 허용 관리 별칭이다
+    ctx3 = asyncio.run(
+        registered_bot.get_context(_make_prefix_message("?상태허용"))
+    )
+    assert ctx3.valid
+    assert ctx3.command.name == "업데이트허용"
+
+    ctx4 = asyncio.run(
+        registered_bot.get_context(_make_prefix_message("?상태허용 <@123>"))
+    )
+    assert ctx4.valid
+    assert ctx4.command.name == "업데이트허용"
+
+    for alias in ("상태해제", "상태금지"):
+        ctx_revoke = asyncio.run(
+            registered_bot.get_context(_make_prefix_message(f"?{alias} <@123>"))
+        )
+        assert ctx_revoke.valid
+        assert ctx_revoke.command.name == "업데이트해제"
 
 
 def test_update_allow_does_not_grant_other_owner_only_permissions(monkeypatch, tmp_path):
@@ -11438,6 +11482,190 @@ def test_readme_env_and_gitignore_document_update_allow_commands():
 
     gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert ".update_allowed_users.json" in gitignore
+
+
+# ---------------------------------------------------------------------------
+# 10-4) ?상태·?배터리 공통 허용 제한 · ?상태허용 보기 (Bot UI 10.5)
+# ---------------------------------------------------------------------------
+def _make_status_gate_bot(monkeypatch, tmp_path, owner_id: int = 777):
+    bot = _make_update_allow_bot(monkeypatch, tmp_path, owner_id=owner_id)
+    _set_status_fake_metrics(monkeypatch)
+    return bot
+
+
+def test_status_and_battery_deny_non_allowed_user(monkeypatch, tmp_path):
+    bot = _make_status_gate_bot(monkeypatch, tmp_path)
+    bot_module.save_update_allowed_ids({100}, bot.update_allowed_users_path)
+
+    def fail_read(*args, **kwargs):
+        raise AssertionError(
+            "허용되지 않은 사용자의 ?배터리 호출에서는 배터리를 읽으면 안 됨"
+        )
+
+    monkeypatch.setattr(bot_module, "read_battery_status", fail_read)
+
+    status_ctx = FakeContext(FakeGuild(400, FakeVoiceClient()), channel=FakeChannel())
+    status_ctx.author.id = 300
+    asyncio.run(bot.handle_status(status_ctx))
+    assert status_ctx.sent == [
+        ((bot_module.UPDATE_OWNER_ONLY_MESSAGE,), {})
+    ]
+
+    battery_ctx = FakeContext(FakeGuild(401, FakeVoiceClient()), channel=FakeChannel())
+    battery_ctx.author.id = 300
+    asyncio.run(bot.handle_battery(battery_ctx))
+    assert battery_ctx.sent == [
+        ((bot_module.UPDATE_OWNER_ONLY_MESSAGE,), {})
+    ]
+
+    # 인자가 있어도 허용 관리 하위 명령이 아니면 똑같이 막힌다
+    other_ctx = FakeContext(FakeGuild(402, FakeVoiceClient()), channel=FakeChannel())
+    other_ctx.author.id = 300
+    asyncio.run(bot.handle_status(other_ctx, "오늘"))
+    assert other_ctx.sent == [
+        ((bot_module.UPDATE_OWNER_ONLY_MESSAGE,), {})
+    ]
+
+
+def test_status_and_battery_allow_owner_listed_and_env_users(monkeypatch, tmp_path):
+    bot = _make_status_gate_bot(monkeypatch, tmp_path, owner_id=777)
+    bot_module.save_update_allowed_ids({100}, bot.update_allowed_users_path)
+    monkeypatch.setenv("UPDATE_ALLOWED_IDS", "200")
+    monkeypatch.setattr(
+        bot_module,
+        "read_battery_status",
+        lambda *a, **k: {"capacity": 80, "status": "Discharging", "temp_c": 30.0},
+    )
+
+    for uid in (777, 100, 200):
+        status_ctx = FakeContext(
+            FakeGuild(403, FakeVoiceClient()), channel=FakeChannel()
+        )
+        status_ctx.author.id = uid
+        asyncio.run(bot.handle_status(status_ctx))
+        status_embed = status_ctx.sent[-1][1]["embed"]
+        assert status_embed.title.endswith("상태")
+
+        battery_ctx = FakeContext(
+            FakeGuild(404, FakeVoiceClient()), channel=FakeChannel()
+        )
+        battery_ctx.author.id = uid
+        asyncio.run(bot.handle_battery(battery_ctx))
+        battery_embed = battery_ctx.sent[-1][1]["embed"]
+        assert battery_embed.title == "🔋 배터리 상태"
+        assert battery_embed.description == "80% (사용 중) · 30.0°C"
+
+
+def test_owner_can_view_common_allow_list_via_status_allow_and_update_view(
+    monkeypatch, tmp_path
+):
+    bot = _make_update_allow_bot(monkeypatch, tmp_path, owner_id=777)
+    bot_module.save_update_allowed_ids({100}, bot.update_allowed_users_path)
+    monkeypatch.setenv("UPDATE_ALLOWED_IDS", "200")
+    ctx = FakeContext(FakeGuild(405, FakeVoiceClient()))
+    ctx.author.id = 777
+
+    # `?상태 허용` · `?상태 허용 보기` · `?상태 허용 목록` · `?상태 허용 list`
+    for option in ("허용", "허용 보기", "허용 목록", "허용 list"):
+        asyncio.run(bot.handle_status(ctx, option))
+        listing = ctx.sent[-1][0][0]
+        assert listing.startswith("?업데이트·?상태·?배터리 허용 사용자")
+        assert "- 함께 허용되는 명령: ?업데이트 · ?재시작 · ?상태 · ?배터리" in listing
+        assert "- 봇 주인: <@777>" in listing
+        assert "<@100>" in listing
+        assert "UPDATE_ALLOWED_IDS: <@200>" in listing
+        # 목록 보기일 뿐 상태 임베드는 보내지 않는다
+        assert "embed" not in ctx.sent[-1][1]
+
+    # `?상태허용` · `?상태허용 보기` · `?상태허용 목록` · `?상태허용 list`
+    for target in ("", "보기", "목록", "list"):
+        asyncio.run(bot.handle_update_allow(ctx, target))
+        listing = ctx.sent[-1][0][0]
+        assert listing.startswith("?업데이트·?상태·?배터리 허용 사용자")
+        assert "<@100>" in listing
+
+    # `?업데이트 허용 보기` · `?업데이트 허용 목록` · `?업데이트 허용 list` 도 목록 보기
+    for option in ("허용 보기", "허용 목록", "허용 list"):
+        asyncio.run(bot.handle_update(ctx, option))
+        listing = ctx.sent[-1][0][0]
+        assert listing.startswith("?업데이트·?상태·?배터리 허용 사용자")
+        assert "<@100>" in listing
+
+
+def test_non_owner_cannot_manage_status_allow_list(monkeypatch, tmp_path):
+    bot = _make_status_gate_bot(monkeypatch, tmp_path, owner_id=777)
+    bot_module.save_update_allowed_ids({100}, bot.update_allowed_users_path)
+
+    allowed_ctx = FakeContext(FakeGuild(406, FakeVoiceClient()), channel=FakeChannel())
+    allowed_ctx.author.id = 100
+    for option in ("허용", "허용 보기", "허용 <@200>", "해제 <@100>", "금지 <@100>"):
+        asyncio.run(bot.handle_status(allowed_ctx, option))
+        assert allowed_ctx.sent[-1][0][0] == bot_module.UPDATE_OWNER_ONLY_MESSAGE
+    assert bot_module.load_update_allowed_ids(bot.update_allowed_users_path) == {100}
+
+    # 허용된 사용자의 평범한 `?상태` 는 그대로 보인다
+    asyncio.run(bot.handle_status(allowed_ctx))
+    assert "embed" in allowed_ctx.sent[-1][1]
+
+
+def test_owner_can_allow_and_revoke_common_list_via_status_subcommands(
+    monkeypatch, tmp_path
+):
+    bot = _make_status_gate_bot(monkeypatch, tmp_path, owner_id=777)
+    monkeypatch.setattr(
+        bot_module,
+        "read_battery_status",
+        lambda *a, **k: {"capacity": 80, "status": "Discharging", "temp_c": 30.0},
+    )
+    ctx = FakeContext(FakeGuild(407, FakeVoiceClient()))
+    ctx.author.id = 777
+
+    asyncio.run(bot.handle_status(ctx, "허용 <@123456789012345678>"))
+    assert "추가했어요" in ctx.sent[-1][0][0]
+    assert bot_module.load_update_allowed_ids(bot.update_allowed_users_path) == {
+        123456789012345678
+    }
+
+    # 추가된 사람은 ?상태 · ?배터리를 쓸 수 있다
+    allowed_ctx = FakeContext(
+        FakeGuild(408, FakeVoiceClient()), channel=FakeChannel()
+    )
+    allowed_ctx.author.id = 123456789012345678
+    asyncio.run(bot.handle_status(allowed_ctx))
+    assert "embed" in allowed_ctx.sent[-1][1]
+    asyncio.run(bot.handle_battery(allowed_ctx))
+    assert "embed" in allowed_ctx.sent[-1][1]
+
+    # `?상태 금지` · `?상태 해제` 로 해제
+    asyncio.run(bot.handle_status(ctx, "금지 <@123456789012345678>"))
+    assert "뺐어요" in ctx.sent[-1][0][0]
+    assert bot_module.load_update_allowed_ids(bot.update_allowed_users_path) == set()
+
+    asyncio.run(bot.handle_status(ctx, "허용 222"))
+    assert bot_module.load_update_allowed_ids(bot.update_allowed_users_path) == {222}
+    asyncio.run(bot.handle_status(ctx, "해제 222"))
+    assert bot_module.load_update_allowed_ids(bot.update_allowed_users_path) == set()
+
+    # 해제된 사람은 다시 막힌다
+    denied_ctx = FakeContext(
+        FakeGuild(409, FakeVoiceClient()), channel=FakeChannel()
+    )
+    denied_ctx.author.id = 123456789012345678
+    asyncio.run(bot.handle_status(denied_ctx))
+    assert denied_ctx.sent[-1][0][0] == bot_module.UPDATE_OWNER_ONLY_MESSAGE
+
+
+def test_readme_documents_status_battery_shared_allow_list():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "?상태허용" in readme
+    assert "?상태허용 보기" in readme
+    assert "?상태 허용" in readme
+    assert "?상태 해제" in readme
+    assert "?상태 금지" in readme
+    assert "?상태해제" in readme
+    assert "?상태금지" in readme
+    assert "?업데이트 허용 보기" in readme
+    assert "공통 허용 목록" in readme
 
 
 @pytest.mark.parametrize(
@@ -12230,11 +12458,12 @@ def test_help_embed_lists_update_command_without_description_or_footer():
         "봇 주인 전용(허용 지정 사용자 포함): 깃허브 최신 코드 받아 재시작 (업뎃, update)"
     )
     assert fields["?업데이트허용 [@멘션|ID]"] == (
-        "봇 주인 전용: ?업데이트 허용 사용자 추가·목록 보기 (업뎃허용, allowupdate)"
+        "봇 주인 전용: ?업데이트·?상태·?배터리 공통 허용 사용자 추가·목록 보기 "
+        "(업뎃허용, 상태허용, allowupdate)"
     )
     assert fields["?업데이트해제 <@멘션|ID>"] == (
-        "봇 주인 전용: ?업데이트 허용 해제 "
-        "(업데이트금지, 업뎃해제, 업뎃금지, revokeupdate)"
+        "봇 주인 전용: ?업데이트·?상태·?배터리 공통 허용 해제 "
+        "(업데이트금지, 업뎃해제, 업뎃금지, 상태해제, 상태금지, revokeupdate)"
     )
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -12263,7 +12492,7 @@ def test_readme_and_env_example_document_update_command_and_owner_env():
 
 
 # ---------------------------------------------------------------------------
-# 10-3) ?재시작 · ?입장 (Bot UI 10.4)
+# 10-3) ?재시작 · ?입장 (Bot UI 10.5)
 # ---------------------------------------------------------------------------
 class _FakeJoinVoiceChannel:
     """?입장 테스트용 음성 채널. connect 호출과 권한 확인을 기록한다."""
@@ -12703,10 +12932,10 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
 
 def test_version_file_exists_with_10_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "10.4\n"
-    assert bot_module.load_bot_ui_version() == "10.4"
-    assert bot_module.format_bot_ui_version() == "Bot UI 10.4"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.4"
+    assert version_path.read_text(encoding="utf-8") == "10.5\n"
+    assert bot_module.load_bot_ui_version() == "10.5"
+    assert bot_module.format_bot_ui_version() == "Bot UI 10.5"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.5"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -12714,17 +12943,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  10.4  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "10.4"
+    version_file.write_text("  10.5  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "10.5"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "10.4"
+    assert bot_module.load_bot_ui_version() == "10.5"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "10.4"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "10.5"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "10.4"
+    assert bot_module.load_bot_ui_version(str(missing)) == "10.5"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -12736,13 +12965,13 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(10.4)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
+    # version 생략 시 VERSION 파일(10.5)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -12795,7 +13024,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -12834,7 +13063,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -12880,8 +13109,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*"
     assert bot._startup_greeting_sent is True
 
 
@@ -12932,7 +13161,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -13003,7 +13232,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 10.4"
+    assert _embed_fields(embed)["버전"] == "Bot UI 10.5"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -13022,7 +13251,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "10.4" in readme
+    assert "10.5" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -13036,7 +13265,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟏𝟎.𝟒*" in env_example
+    assert "*𝟏𝟎.𝟓*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -14267,14 +14496,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 10.4)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 10.5)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 10.4)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 10.5)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -14320,7 +14549,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 10.4)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 10.5)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -14366,7 +14595,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 10.4)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 10.5)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -14400,7 +14629,7 @@ def test_recent_update_names_are_reserved_for_shortcuts():
 
 
 # ---------------------------------------------------------------------------
-# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 10.4)
+# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 10.5)
 # ---------------------------------------------------------------------------
 class FakeWordChainUser:
     def __init__(self, user_id: int, display_name: str = "tester", bot: bool = False):

@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "10.4"
+DEFAULT_BOT_UI_VERSION = "10.5"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.4)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.5)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 10.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 10.5` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -5414,10 +5414,15 @@ UPDATE_ALLOWED_USERS_FILE_PATH = os.path.join(BASE_DIR, ".update_allowed_users.j
 # `?업데이트` 뒤에 붙여 쓸 수 있는 하위 명령 단어
 UPDATE_ALLOW_SUBCOMMANDS = {"허용", "추가", "allow", "add"}
 UPDATE_REVOKE_SUBCOMMANDS = {"해제", "금지", "제거", "삭제", "revoke", "deny", "remove"}
+# `?업데이트 허용 보기` · `?상태 허용 목록` · `?상태허용 list` 처럼 목록 보기를 뜻하는 말
+UPDATE_LIST_SUBCOMMANDS = {"보기", "목록", "list", "view", "확인"}
 UPDATE_TARGET_MENTION_RE = re.compile(r"^<@!?(\d+)>")
 UPDATE_TARGET_ID_RE = re.compile(r"^\d{1,25}$")
 
-UPDATE_ALLOWED_LIST_TITLE = "?업데이트 허용 사용자"
+UPDATE_ALLOWED_LIST_TITLE = "?업데이트·?상태·?배터리 허용 사용자"
+UPDATE_ALLOWED_SHARED_COMMANDS_LINE = (
+    "- 함께 허용되는 명령: ?업데이트 · ?재시작 · ?상태 · ?배터리"
+)
 UPDATE_ALLOWED_ADDED_MESSAGE = "✅ {mention} 님을 ?업데이트 허용 목록에 추가했어요."
 UPDATE_ALLOWED_ALREADY_MESSAGE = "ℹ️ {mention} 님은 이미 허용 목록에 있어요."
 UPDATE_ALLOWED_OWNER_ALREADY_MESSAGE = "봇 주인은 이미 ?업데이트 를 쓸 수 있어요."
@@ -5568,6 +5573,7 @@ def format_update_allowed_list(
     extra_line = ", ".join(extra) if extra else "없음"
     lines = [
         UPDATE_ALLOWED_LIST_TITLE,
+        UPDATE_ALLOWED_SHARED_COMMANDS_LINE,
         f"- 봇 주인: {owner_line}",
         f"- 추가 허용: {extra_line}",
     ]
@@ -9455,11 +9461,28 @@ class MusicBot(commands.Bot):
         embed.add_field(name="버전", value=format_bot_ui_version(), inline=False)
         return embed
 
-    async def handle_status(self, ctx: commands.Context) -> None:
+    async def handle_status(self, ctx: commands.Context, option: str = "") -> None:
+        """`?상태` — 봇 주인·공통 허용 사용자만. `?상태 허용|해제|금지 ...` 는 허용 관리로 보낸다."""
+        tokens = (option or "").strip().split(None, 1)
+        head = tokens[0] if tokens else ""
+        rest = tokens[1] if len(tokens) > 1 else ""
+        sub = head.lstrip("?").lower()
+        if sub in UPDATE_ALLOW_SUBCOMMANDS:
+            await self.handle_update_allow(ctx, rest)
+            return
+        if sub in UPDATE_REVOKE_SUBCOMMANDS:
+            await self.handle_update_revoke(ctx, rest)
+            return
+        if not await self.is_update_allowed(ctx.author):
+            await safe_send(ctx, UPDATE_OWNER_ONLY_MESSAGE)
+            return
         await safe_send(ctx, embed=self.build_status_embed())
 
     async def handle_battery(self, ctx: commands.Context) -> None:
-        """폰 배터리 잔량·충전 상태·온도를 보여 준다 (`?배터리` / `/배터리`)."""
+        """폰 배터리 잔량·충전 상태·온도를 보여 준다 (`?배터리` / `/배터리`). 봇 주인·공통 허용 사용자만."""
+        if not await self.is_update_allowed(ctx.author):
+            await safe_send(ctx, UPDATE_OWNER_ONLY_MESSAGE)
+            return
         try:
             battery = await asyncio.to_thread(read_battery_status)
         except Exception:
@@ -9472,7 +9495,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -9516,7 +9539,8 @@ class MusicBot(commands.Bot):
     async def is_update_allowed(self, user) -> bool:
         """봇 주인이거나 `.update_allowed_users.json` · UPDATE_ALLOWED_IDS 로 허용된 사용자인지.
 
-        오직 `?업데이트` 에만 쓰이며 다른 주인 전용 권한(단축어 전체 관리 등)에는 쓰지 않는다.
+        `?업데이트`·`?재시작`·`?상태`·`?배터리` 가 함께 쓰는 공통 허용 목록이다.
+        허용 목록 관리·단축어 전체 관리 같은 다른 주인 전용 권한에는 쓰지 않는다.
         """
         if await self.is_bot_owner(user):
             return True
@@ -9529,13 +9553,13 @@ class MusicBot(commands.Bot):
         return uid in allowed
 
     async def handle_update_allow(self, ctx: commands.Context, raw: str = "") -> None:
-        """봇 주인 전용: ?업데이트 허용 사용자 목록 보기·추가 (?업데이트허용)."""
+        """봇 주인 전용: 공통 허용 사용자 목록 보기·추가 (?업데이트허용 · ?상태허용)."""
         if not await self.is_bot_owner(ctx.author):
             await safe_send(ctx, UPDATE_OWNER_ONLY_MESSAGE)
             return
         text = (raw or "").strip()
         path = self.update_allowed_path()
-        if not text:
+        if not text or text.lower() in UPDATE_LIST_SUBCOMMANDS:
             await safe_send(
                 ctx,
                 format_update_allowed_list(
@@ -9574,7 +9598,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, UPDATE_ALLOWED_ADDED_MESSAGE.format(mention=mention))
 
     async def handle_update_revoke(self, ctx: commands.Context, raw: str = "") -> None:
-        """봇 주인 전용: ?업데이트 허용 사용자 해제 (?업데이트해제 · ?업데이트금지)."""
+        """봇 주인 전용: 공통 허용 사용자 해제 (?업데이트해제 · ?업데이트금지 · ?상태해제 · ?상태금지)."""
         if not await self.is_bot_owner(ctx.author):
             await safe_send(ctx, UPDATE_OWNER_ONLY_MESSAGE)
             return
@@ -11207,8 +11231,19 @@ HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
         "위키백과·웹 요약 및 나무위키·구글 링크 ({p}검색어 도 가능 · 위키, 사전, wiki)",
         True,
     ),
-    ("상태", "봇 핑 · 업타임 · 폰 상태 확인 (핑, status)", True),
-    ("배터리", "폰 배터리 잔량·충전 상태·온도 확인 (battery, 잔량)", True),
+    (
+        "상태",
+        (
+            "봇 주인·허용된 사용자 전용: 봇 핑·업타임·폰 상태 확인 "
+            "(핑, status · {p}상태 허용/해제/금지 로 공통 허용 관리)"
+        ),
+        True,
+    ),
+    (
+        "배터리",
+        "봇 주인·허용된 사용자 전용: 폰 배터리 잔량·충전 상태·온도 확인 (battery, 잔량)",
+        True,
+    ),
     ("버전", "현재 Bot UI 버전 확인 (version, ver)", True),
     (
         "최근업데이트",
@@ -11237,14 +11272,17 @@ HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
     ),
     (
         "업데이트허용 [@멘션|ID]",
-        "봇 주인 전용: ?업데이트 허용 사용자 추가·목록 보기 (업뎃허용, allowupdate)",
+        (
+            "봇 주인 전용: ?업데이트·?상태·?배터리 공통 허용 사용자 추가·목록 보기 "
+            "(업뎃허용, 상태허용, allowupdate)"
+        ),
         True,
     ),
     (
         "업데이트해제 <@멘션|ID>",
         (
-            "봇 주인 전용: ?업데이트 허용 해제 "
-            "(업데이트금지, 업뎃해제, 업뎃금지, revokeupdate)"
+            "봇 주인 전용: ?업데이트·?상태·?배터리 공통 허용 해제 "
+            "(업데이트금지, 업뎃해제, 업뎃금지, 상태해제, 상태금지, revokeupdate)"
         ),
         True,
     ),
@@ -11524,16 +11562,22 @@ async def search_command(ctx: commands.Context, *, query: str) -> None:
 @bot.hybrid_command(
     name="상태",
     aliases=["핑", "ping", "status"],
-    description="봇과 폰의 상태(핑·업타임·메모리·저장공간·배터리)를 확인합니다.",
+    description="봇 주인·허용된 사용자 전용: 봇과 폰의 상태(핑·업타임·메모리·저장공간·배터리)를 확인합니다.",
 )
-async def status_command(ctx: commands.Context) -> None:
-    await bot.handle_status(ctx)
+@app_commands.describe(
+    option=(
+        "비우면 상태 보기 · `허용 [@멘션|ID|보기]` · `해제 <@멘션|ID>` · `금지 <@멘션|ID>` "
+        "(허용 관리는 봇 주인 전용)"
+    )
+)
+async def status_command(ctx: commands.Context, *, option: str = "") -> None:
+    await bot.handle_status(ctx, option)
 
 
 @bot.hybrid_command(
     name="배터리",
     aliases=["battery", "잔량"],
-    description="봇이 돌아가는 폰의 배터리 잔량·충전 상태·온도를 확인합니다.",
+    description="봇 주인·허용된 사용자 전용: 봇이 돌아가는 폰의 배터리 잔량·충전 상태·온도를 확인합니다.",
 )
 async def battery_command(ctx: commands.Context) -> None:
     await bot.handle_battery(ctx)
@@ -11618,18 +11662,25 @@ async def update_command(ctx: commands.Context, *, option: str = "") -> None:
 
 @bot.hybrid_command(
     name="업데이트허용",
-    aliases=["업뎃허용", "allowupdate"],
-    description="봇 주인 전용: ?업데이트 를 허용할 사용자를 추가하거나 목록을 보여줍니다.",
+    aliases=["업뎃허용", "상태허용", "allowupdate"],
+    description="봇 주인 전용: ?업데이트·?상태·?배터리 공통 허용 사용자를 추가하거나 목록을 보여줍니다.",
 )
-@app_commands.describe(target="비우면 허용 목록 보기 · @멘션 또는 사용자 ID")
+@app_commands.describe(target="비우면 또는 `보기`·`목록`·`list` 면 허용 목록 보기 · @멘션 또는 사용자 ID")
 async def update_allow_command(ctx: commands.Context, *, target: str = "") -> None:
     await bot.handle_update_allow(ctx, target)
 
 
 @bot.hybrid_command(
     name="업데이트해제",
-    aliases=["업데이트금지", "업뎃해제", "업뎃금지", "revokeupdate"],
-    description="봇 주인 전용: ?업데이트 허용 사용자를 목록에서 뺍니다.",
+    aliases=[
+        "업데이트금지",
+        "업뎃해제",
+        "업뎃금지",
+        "상태해제",
+        "상태금지",
+        "revokeupdate",
+    ],
+    description="봇 주인 전용: ?업데이트·?상태·?배터리 공통 허용 사용자를 목록에서 뺍니다.",
 )
 @app_commands.describe(target="@멘션 또는 사용자 ID")
 async def update_revoke_command(ctx: commands.Context, *, target: str = "") -> None:
