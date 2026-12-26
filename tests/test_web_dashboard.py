@@ -493,7 +493,7 @@ def test_session_token_roundtrip_expiry_and_tampering():
 
     fresh = web_dashboard.create_session_token(SECRET_PASSWORD)
     fresh_expiry = int(fresh.partition(".")[0])
-    assert 0 < fresh_expiry - int(time.time()) <= 7 * 24 * 3600
+    assert 0 < fresh_expiry - int(time.time()) <= web_dashboard.SESSION_TTL_SECONDS
 
 
 # ---------------------------------------------------------------------------
@@ -533,7 +533,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v13.5" in page
+        assert "v14.0" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -620,7 +620,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 13.5"
+        assert payload["version"] == "Bot UI 14.0"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -771,7 +771,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 13.5"
+        assert payload["version"] == "Bot UI 14.0"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -814,9 +814,13 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         assert player["queue_count"] == 7
         assert player["queue_preview"] == [f"대기곡 {i}" for i in range(1, 6)]
 
-        # 공통 허용 사용자 = 주인 + 파일 + 환경변수
+        # 공통 허용 사용자 = 주인 + 파일 + 환경변수 (Bot UI 14.0: {id, name, is_owner} 객체)
         expected_allowed = [
-            str(uid)
+            {
+                "id": str(uid),
+                "name": str(uid),  # DummyBot 은 Discord 사용자를 찾을 수 없어 ID 폴백
+                "is_owner": uid == 111222333444555666,
+            }
             for uid in sorted([111222333444555666, 555444333222111000, 777, 888])
         ]
         assert payload["allowed_users"] == expected_allowed
@@ -831,7 +835,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v13.5" in page
+        assert "Bot UI" in page and "v14.0" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1026,7 +1030,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
     assert payload["low_battery_warning"] is False
     assert "low_battery_pct" not in payload
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 13.5"
+    assert payload["version"] == "Bot UI 14.0"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2216,7 +2220,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 13.5",
+        "Bot UI 14.0",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2235,7 +2239,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 13.5",
+        "Bot UI 14.0",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2456,7 +2460,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 13.5"
+        assert body["status"]["version"] == "Bot UI 14.0"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -3153,7 +3157,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "13.5"
+    assert stages[-1]["version"] == "14.0"
     assert bot.restart_calls == 1
 
 
@@ -3204,7 +3208,7 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
 # ---------------------------------------------------------------------------
 # Bot UI 12.1 — 소식(CHANGELOG · 관리자 공지) · 테마/설정 · Discord OAuth2
 # ---------------------------------------------------------------------------
-def test_changelog_api_returns_ordered_entries_starting_with_13_0(tmp_path):
+def test_changelog_api_returns_ordered_entries_starting_with_14_0(tmp_path):
     bot = DummyBot(tmp_path)
     server = make_server(bot, tmp_path)
 
@@ -3214,132 +3218,145 @@ def test_changelog_api_returns_ordered_entries_starting_with_13_0(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        # 최신 13.5 항목이 맨 위에 온다 — 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이
-        assert entries[0]["version"] == "13.5"
-        assert entries[0]["id"] == "v13.5"
-        assert entries[0]["title"].startswith("[Bot UI 13.5]")
-        assert "모바일 검색" in entries[0]["title"] and "오버레이" in entries[0]["title"]
-        assert any("mobile-search-fab" in change for change in entries[0]["changes"])
-        assert any("mobile-search-overlay" in change for change in entries[0]["changes"])
-        assert any("MAX_RECENT_SEARCHES = 8" in change for change in entries[0]["changes"])
-        assert any("visualViewport" in change for change in entries[0]["changes"])
-        assert any("live=1" in change for change in entries[0]["changes"])
+        # 최신 14.0 항목이 맨 위에 온다 — gzip · 30일 세션 · 유리 투명도 · 허용 사용자 웹 관리
+        assert entries[0]["version"] == "14.0"
+        assert entries[0]["id"] == "v14.0"
+        assert entries[0]["title"].startswith("[Bot UI 14.0]")
+        assert "gzip" in entries[0]["title"] and "유리 투명도" in entries[0]["title"]
+        assert any("_maybe_gzip_response" in change for change in entries[0]["changes"])
+        assert any("Content-Encoding: gzip" in change for change in entries[0]["changes"])
+        assert any("DISCORD_SESSION_TTL_SECONDS" in change for change in entries[0]["changes"])
+        assert any("botui_glass_opacity" in change for change in entries[0]["changes"])
+        assert any("/api/allowed-users" in change for change in entries[0]["changes"])
         assert entries[0]["date"] == "2026-12-26"
         assert entries[0]["tag"] == "업데이트" and entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 8
-        # 13.4 항목은 그대로 두 번째에 남아 있다 — 적응형 앰비언트 캔버스 + Blob object URL RAM 수정
-        assert entries[1]["version"] == "13.4"
-        assert entries[1]["id"] == "v13.4"
-        assert entries[1]["title"].startswith("[Bot UI 13.4]")
-        assert "적응형" in entries[1]["title"] and "960×540" in entries[1]["title"]
-        assert any("AMBIENT_TIER_CRISP" in change and "960×540" in change for change in entries[1]["changes"])
-        assert any("640×360" in change for change in entries[1]["changes"])
-        assert any("240×135" in change for change in entries[1]["changes"])
-        assert any("0.55" in change for change in entries[1]["changes"])
-        assert any("0.88" in change for change in entries[1]["changes"])
-        assert any("0.75" in change for change in entries[1]["changes"])
-        assert any("maxresdefault" in change for change in entries[1]["changes"])
-        assert any("toBlob" in change and "createObjectURL" in change for change in entries[1]["changes"])
-        assert any("revokeObjectURL" in change for change in entries[1]["changes"])
-        assert any("AMBIENT_CACHE_LIMIT = 3" in change for change in entries[1]["changes"])
-        assert any("canvas.width = 0" in change for change in entries[1]["changes"])
+        # 13.5 항목은 두 번째에 남아 있다 — 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이
+        assert entries[1]["version"] == "13.5"
+        assert entries[1]["id"] == "v13.5"
+        assert entries[1]["title"].startswith("[Bot UI 13.5]")
+        assert "모바일 검색" in entries[1]["title"] and "오버레이" in entries[1]["title"]
+        assert any("mobile-search-fab" in change for change in entries[1]["changes"])
+        assert any("mobile-search-overlay" in change for change in entries[1]["changes"])
+        assert any("MAX_RECENT_SEARCHES = 8" in change for change in entries[1]["changes"])
+        assert any("visualViewport" in change for change in entries[1]["changes"])
+        assert any("live=1" in change for change in entries[1]["changes"])
         assert entries[1]["date"] == "2026-12-26"
         assert entries[1]["tag"] == "업데이트" and entries[1]["custom"] is False
         assert len(entries[1]["changes"]) >= 8
-        # 13.3 항목은 그대로 세 번째에 남아 있다
-        assert entries[2]["version"] == "13.3"
-        assert entries[2]["id"] == "v13.3"
-        assert entries[2]["title"].startswith("[Bot UI 13.3]")
-        assert "컴팩트" in entries[2]["title"] and "그리드" in entries[2]["title"]
-        assert any("repeat(2, minmax(0, 1fr))" in change for change in entries[2]["changes"])
-        assert any("repeat(4, minmax(0, 1fr))" in change for change in entries[2]["changes"])
-        assert any("contain: layout paint" in change for change in entries[2]["changes"])
-        assert any("window.innerWidth > 640" in change for change in entries[2]["changes"])
-        assert any("Malgun Gothic" in change for change in entries[2]["changes"])
+        # 13.4 항목은 그대로 세 번째에 남아 있다 — 적응형 앰비언트 캔버스 + Blob object URL RAM 수정
+        assert entries[2]["version"] == "13.4"
+        assert entries[2]["id"] == "v13.4"
+        assert entries[2]["title"].startswith("[Bot UI 13.4]")
+        assert "적응형" in entries[2]["title"] and "960×540" in entries[2]["title"]
+        assert any("AMBIENT_TIER_CRISP" in change and "960×540" in change for change in entries[2]["changes"])
+        assert any("640×360" in change for change in entries[2]["changes"])
+        assert any("240×135" in change for change in entries[2]["changes"])
+        assert any("0.55" in change for change in entries[2]["changes"])
+        assert any("0.88" in change for change in entries[2]["changes"])
+        assert any("0.75" in change for change in entries[2]["changes"])
+        assert any("maxresdefault" in change for change in entries[2]["changes"])
+        assert any("toBlob" in change and "createObjectURL" in change for change in entries[2]["changes"])
+        assert any("revokeObjectURL" in change for change in entries[2]["changes"])
+        assert any("AMBIENT_CACHE_LIMIT = 3" in change for change in entries[2]["changes"])
+        assert any("canvas.width = 0" in change for change in entries[2]["changes"])
         assert entries[2]["date"] == "2026-12-26"
         assert entries[2]["tag"] == "업데이트" and entries[2]["custom"] is False
         assert len(entries[2]["changes"]) >= 8
-        # 13.2 · 13.1 · 13.0 · 12.5 · 12.4 · 12.3 · 12.2 · 12.1 · 12.0 항목은 그대로 남아 있다
-        assert entries[3]["version"] == "13.2"
-        assert entries[3]["id"] == "v13.2"
-        assert entries[3]["title"].startswith("[Bot UI 13.2]")
-        assert "슬라이딩" in entries[3]["title"] and "세그먼트" in entries[3]["title"]
-        assert any("#motion-preview" in change for change in entries[3]["changes"])
-        assert any("seg-glass-pill" in change for change in entries[3]["changes"])
-        assert any("translate3d" in change for change in entries[3]["changes"])
-        assert any("data-src" in change for change in entries[3]["changes"])
-        assert any("renderPlayer" in change for change in entries[3]["changes"])
-        assert any("syncSearchAddButtons" in change for change in entries[3]["changes"])
+        # 13.3 항목은 그대로 네 번째에 남아 있다
+        assert entries[3]["version"] == "13.3"
+        assert entries[3]["id"] == "v13.3"
+        assert entries[3]["title"].startswith("[Bot UI 13.3]")
+        assert "컴팩트" in entries[3]["title"] and "그리드" in entries[3]["title"]
+        assert any("repeat(2, minmax(0, 1fr))" in change for change in entries[3]["changes"])
+        assert any("repeat(4, minmax(0, 1fr))" in change for change in entries[3]["changes"])
+        assert any("contain: layout paint" in change for change in entries[3]["changes"])
+        assert any("window.innerWidth > 640" in change for change in entries[3]["changes"])
+        assert any("Malgun Gothic" in change for change in entries[3]["changes"])
         assert entries[3]["date"] == "2026-12-26"
-        assert entries[3]["date_text"] == "12. 26."
-        assert entries[3]["date_full"] == "2026년 12월 26일"
         assert entries[3]["tag"] == "업데이트" and entries[3]["custom"] is False
         assert len(entries[3]["changes"]) >= 8
-        assert entries[4]["version"] == "13.1"
-        assert entries[4]["id"] == "v13.1"
-        assert entries[4]["title"].startswith("[Bot UI 13.1]")
-        assert "초경량" in entries[4]["title"] and "라이트" in entries[4]["title"]
-        assert any('createElement("canvas")' in change for change in entries[4]["changes"])
-        assert any("192×108" in change for change in entries[4]["changes"])
-        assert any("crossOrigin" in change for change in entries[4]["changes"])
-        assert any("PROGRESS_TICK_MS" in change for change in entries[4]["changes"])
-        assert any("renderUptime" in change for change in entries[4]["changes"])
-        assert any("AMBIENT_CACHE_LIMIT" in change for change in entries[4]["changes"])
-        assert any("#e7edf6" in change for change in entries[4]["changes"])
-        assert any("#27272a" in change for change in entries[4]["changes"])
-        assert any("nav-glass-pill" in change for change in entries[4]["changes"])
-        assert any("mtab-glass-pill" in change for change in entries[4]["changes"])
+        # 13.2 · 13.1 · 13.0 · 12.5 · 12.4 · 12.3 · 12.2 · 12.1 · 12.0 항목은 그대로 남아 있다
+        assert entries[4]["version"] == "13.2"
+        assert entries[4]["id"] == "v13.2"
+        assert entries[4]["title"].startswith("[Bot UI 13.2]")
+        assert "슬라이딩" in entries[4]["title"] and "세그먼트" in entries[4]["title"]
+        assert any("#motion-preview" in change for change in entries[4]["changes"])
+        assert any("seg-glass-pill" in change for change in entries[4]["changes"])
+        assert any("translate3d" in change for change in entries[4]["changes"])
+        assert any("data-src" in change for change in entries[4]["changes"])
+        assert any("renderPlayer" in change for change in entries[4]["changes"])
+        assert any("syncSearchAddButtons" in change for change in entries[4]["changes"])
         assert entries[4]["date"] == "2026-12-26"
         assert entries[4]["date_text"] == "12. 26."
         assert entries[4]["date_full"] == "2026년 12월 26일"
+        assert entries[4]["tag"] == "업데이트" and entries[4]["custom"] is False
         assert len(entries[4]["changes"]) >= 8
-        assert entries[5]["version"] == "13.0"
-        assert entries[5]["id"] == "v13.0"
-        assert entries[5]["title"].startswith("[Bot UI 13.0]")
-        assert "리퀴드 글래스" in entries[5]["title"]
+        assert entries[5]["version"] == "13.1"
+        assert entries[5]["id"] == "v13.1"
+        assert entries[5]["title"].startswith("[Bot UI 13.1]")
+        assert "초경량" in entries[5]["title"] and "라이트" in entries[5]["title"]
+        assert any('createElement("canvas")' in change for change in entries[5]["changes"])
+        assert any("192×108" in change for change in entries[5]["changes"])
+        assert any("crossOrigin" in change for change in entries[5]["changes"])
+        assert any("PROGRESS_TICK_MS" in change for change in entries[5]["changes"])
+        assert any("renderUptime" in change for change in entries[5]["changes"])
+        assert any("AMBIENT_CACHE_LIMIT" in change for change in entries[5]["changes"])
+        assert any("#e7edf6" in change for change in entries[5]["changes"])
+        assert any("#27272a" in change for change in entries[5]["changes"])
         assert any("nav-glass-pill" in change for change in entries[5]["changes"])
-        assert any("저사양 그래픽 모드" in change for change in entries[5]["changes"])
-        assert any("maxresdefault" in change for change in entries[5]["changes"])
-        assert any("is-closing" in change for change in entries[5]["changes"])
-        assert entries[6]["version"] == "12.5"
-        assert entries[6]["id"] == "v12.5"
-        assert entries[6]["title"].startswith("[Bot UI 12.5]")
-        assert "리퀴드 글래스" in entries[6]["title"] and "검색창" in entries[6]["title"]
-        assert any("520px" in change for change in entries[6]["changes"])
-        assert any("backdrop-filter" in change for change in entries[6]["changes"])
-        assert any(".dashboard_sessions.json" in change for change in entries[6]["changes"])
-        assert any("Escape" in change for change in entries[6]["changes"])
-        assert entries[7]["version"] == "12.4"
-        assert entries[7]["id"] == "v12.4"
-        assert entries[7]["title"].startswith("[Bot UI 12.4]")
-        assert "WebSocket" in entries[7]["title"] and "검색" in entries[7]["title"]
-        assert any("WebSocket" in change and "/ws/control" in change for change in entries[7]["changes"])
-        assert any("250ms" in change for change in entries[7]["changes"])
-        assert any("지연 Track" in change for change in entries[7]["changes"])
-        assert entries[8]["version"] == "12.3"
-        assert entries[8]["id"] == "v12.3"
-        assert entries[8]["title"].startswith("[Bot UI 12.3]")
-        assert "검색" in entries[8]["title"] and "재생" in entries[8]["title"]
-        assert any("음성 채널" in change for change in entries[8]["changes"])
-        assert entries[9]["version"] == "12.2"
-        assert entries[9]["id"] == "v12.2"
-        assert "72시간" in entries[9]["title"]
-        assert "가동률" in entries[9]["title"]
-        assert entries[10]["version"] == "12.1"
-        assert entries[10]["id"] == "v12.1"
-        assert "설정" in entries[10]["title"]
-        assert entries[11]["version"] == "12.0"
-        assert entries[11]["id"] == "v12.0"
-        assert "배속" in entries[11]["title"]
+        assert any("mtab-glass-pill" in change for change in entries[5]["changes"])
+        assert entries[5]["date"] == "2026-12-26"
+        assert entries[5]["date_text"] == "12. 26."
+        assert entries[5]["date_full"] == "2026년 12월 26일"
+        assert len(entries[5]["changes"]) >= 8
+        assert entries[6]["version"] == "13.0"
+        assert entries[6]["id"] == "v13.0"
+        assert entries[6]["title"].startswith("[Bot UI 13.0]")
+        assert "리퀴드 글래스" in entries[6]["title"]
+        assert any("nav-glass-pill" in change for change in entries[6]["changes"])
+        assert any("저사양 그래픽 모드" in change for change in entries[6]["changes"])
+        assert any("maxresdefault" in change for change in entries[6]["changes"])
+        assert any("is-closing" in change for change in entries[6]["changes"])
+        assert entries[7]["version"] == "12.5"
+        assert entries[7]["id"] == "v12.5"
+        assert entries[7]["title"].startswith("[Bot UI 12.5]")
+        assert "리퀴드 글래스" in entries[7]["title"] and "검색창" in entries[7]["title"]
+        assert any("520px" in change for change in entries[7]["changes"])
+        assert any("backdrop-filter" in change for change in entries[7]["changes"])
+        assert any(".dashboard_sessions.json" in change for change in entries[7]["changes"])
+        assert any("Escape" in change for change in entries[7]["changes"])
+        assert entries[8]["version"] == "12.4"
+        assert entries[8]["id"] == "v12.4"
+        assert entries[8]["title"].startswith("[Bot UI 12.4]")
+        assert "WebSocket" in entries[8]["title"] and "검색" in entries[8]["title"]
+        assert any("WebSocket" in change and "/ws/control" in change for change in entries[8]["changes"])
+        assert any("250ms" in change for change in entries[8]["changes"])
+        assert any("지연 Track" in change for change in entries[8]["changes"])
+        assert entries[9]["version"] == "12.3"
+        assert entries[9]["id"] == "v12.3"
+        assert entries[9]["title"].startswith("[Bot UI 12.3]")
+        assert "검색" in entries[9]["title"] and "재생" in entries[9]["title"]
+        assert any("음성 채널" in change for change in entries[9]["changes"])
+        assert entries[10]["version"] == "12.2"
+        assert entries[10]["id"] == "v12.2"
+        assert "72시간" in entries[10]["title"]
+        assert "가동률" in entries[10]["title"]
+        assert entries[11]["version"] == "12.1"
+        assert entries[11]["id"] == "v12.1"
+        assert "설정" in entries[11]["title"]
+        assert entries[12]["version"] == "12.0"
+        assert entries[12]["id"] == "v12.0"
+        assert "배속" in entries[12]["title"]
         versions = [entry["version"] for entry in entries if entry["version"]]
-        assert versions[:11] == ["13.5", "13.4", "13.3", "13.2", "13.1", "13.0", "12.5", "12.4", "12.3", "12.2", "12.1"]
+        assert versions[:12] == ["14.0", "13.5", "13.4", "13.3", "13.2", "13.1", "13.0", "12.5", "12.4", "12.3", "12.2", "12.1"]
         assert "12.0" in versions
         for expected in ("11.0", "10.5", "10.4", "10.3", "10.2", "10.1"):
             assert expected in versions
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "13.5"
+        assert body["latest_version"] == "14.0"
 
     run_with_client(server, scenario)
 
@@ -3768,7 +3785,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
         assert 'href="/api/auth/login"' in gate
         assert "Discord로 로그인" in gate
         assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
-        assert "리마인" in gate and "v13.5" in gate
+        assert "리마인" in gate and "v14.0" in gate
         assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
         assert 'id="login-theme-toggle"' in gate
         assert "다크" in gate and "라이트" in gate
@@ -6388,7 +6405,7 @@ def test_dashboard_13_4_glass_blur_slider_and_reset():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 13.5 — 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이 · 최근 검색 8개 · 키보드 추적
+# Bot UI 14.0 — 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이 · 최근 검색 8개 · 키보드 추적
 # ---------------------------------------------------------------------------
 def test_dashboard_13_5_mobile_search_fab_and_overlay():
     import esprima
@@ -6496,3 +6513,325 @@ def test_dashboard_13_5_mobile_search_fab_and_overlay():
         assert scripts
         for script in scripts:
             esprima.parseScript(script)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 14.0 — gzip · 30일 세션 · 유리 투명도 · 허용 사용자 웹 관리 · WS 사용자 유지
+# ---------------------------------------------------------------------------
+def test_dashboard_14_0_gzip_compression_on_main_pages(tmp_path):
+    bot, guild, _vc, _state = make_playing_bot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        # GET / — Accept-Encoding: gzip 이면 Content-Encoding: gzip 으로 압축돼 온다
+        resp = await client.get("/", headers={"Accept-Encoding": "gzip"})
+        assert resp.status == 200
+        assert resp.headers.get("Content-Encoding") == "gzip"
+        assert "Accept-Encoding" in resp.headers.get("Vary", "")
+        compressed_len = int(resp.headers["Content-Length"])
+        html = (await resp.read()).decode("utf-8")
+        assert "<!DOCTYPE html>" in html and "Bot UI" in html
+        plain_resp = await client.get("/", headers={"Accept-Encoding": "identity"})
+        assert plain_resp.headers.get("Content-Encoding") is None
+        plain_len = len(await plain_resp.read())
+        assert compressed_len * 2 < plain_len  # ~500KB HTML → ~75KB
+        assert len(html.encode("utf-8")) == plain_len
+
+        # /admin 별칭도 같은 대시보드를 gzip 으로 보낸다
+        admin_resp = await client.get("/admin", headers={"Accept-Encoding": "gzip"})
+        assert admin_resp.status == 200
+        assert admin_resp.headers.get("Content-Encoding") == "gzip"
+        assert len(await admin_resp.read()) == plain_len
+
+        # /login 페이지도 gzip
+        login_resp = await client.get("/login", headers={"Accept-Encoding": "gzip"})
+        assert login_resp.status == 200
+        assert login_resp.headers.get("Content-Encoding") == "gzip"
+
+        # /api/status JSON 도 gzip
+        status_resp = await client.get(
+            "/api/status?guild_id=" + str(guild.id),
+            headers={"Accept-Encoding": "gzip"},
+        )
+        assert status_resp.status == 200
+        assert status_resp.headers.get("Content-Encoding") == "gzip"
+        assert "Accept-Encoding" in status_resp.headers.get("Vary", "")
+        status = await status_resp.json()
+        assert status["ok"] is True and status["player"]["current"]["title"] == "아이유 - 좋은날"
+
+        # gzip 을 받지 않는 요청에는 Content-Encoding 을 붙이지 않는다
+        status_plain = await client.get(
+            "/api/status?guild_id=" + str(guild.id),
+            headers={"Accept-Encoding": "identity"},
+        )
+        assert status_plain.headers.get("Content-Encoding") is None
+        assert (await status_plain.json())["ok"] is True
+
+        # WebSocket("/ws/control") 은 gzip 미들웨어와 무관하게 계속 동작한다
+        ws = await client.ws_connect("/ws/control", headers={"Accept-Encoding": "gzip"})
+        await ws.send_json({"type": "ping"})
+        assert (await ws.receive_json())["type"] == "pong"
+        await ws.close()
+
+    run_with_client(server, scenario)
+
+
+def test_dashboard_14_0_session_path_anchored_and_30_day_ttl(tmp_path, monkeypatch):
+    assert web_dashboard.SESSION_TTL_SECONDS == 30 * 24 * 60 * 60
+    assert web_dashboard.DISCORD_SESSION_TTL_SECONDS == 30 * 24 * 60 * 60
+    expected = os.path.join(
+        os.path.dirname(os.path.abspath(web_dashboard.__file__)),
+        ".dashboard_sessions.json",
+    )
+    assert web_dashboard.resolve_sessions_path() == expected
+    # 실행 cwd 가 바뀌어도 세션 파일은 언제나 web_dashboard.py 옆 폴더 (cwd 기준 아님)
+    monkeypatch.chdir(tmp_path)
+    assert web_dashboard.resolve_sessions_path() == expected
+
+    bot = DummyBot(tmp_path)
+    server = make_server(bot, tmp_path)
+    assert os.path.isabs(server.sessions_path)
+    assert server.sessions_path == str(tmp_path / ".dashboard_sessions.json")
+
+    async def scenario(client):
+        # 로그인 쿠키: Max-Age=30일 · HTTPS 프록시 헤더면 Secure 포함 · 속성 일관
+        resp = await do_login(client, headers={"X-Forwarded-Proto": "https"})
+        assert resp.status == 303
+        set_cookie = resp.headers.get("Set-Cookie", "")
+        assert f"Max-Age={30 * 24 * 60 * 60}" in set_cookie
+        assert "Path=/" in set_cookie
+        assert "HttpOnly" in set_cookie
+        assert "SameSite=Lax" in set_cookie
+        assert "Secure" in set_cookie
+
+        # CF-Visitor: https 도 Secure 로 인식한다
+        resp_cf = await do_login(client, headers={"CF-Visitor": '{"scheme":"https"}'})
+        assert resp_cf.status == 303
+        assert "Secure" in resp_cf.headers.get("Set-Cookie", "")
+
+    run_with_client(server, scenario)
+
+
+def test_dashboard_14_0_glass_opacity_slider_and_perf_copy():
+    import esprima
+
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html(
+            "Bot UI 14.0", authenticated=auth, bot_name="리마인"
+        )
+        # ⚙️ 설정 › 배경 효과 안에 유리 투명도 (0~100%) 슬라이더
+        assert '<label for="glass-opacity-slider">유리 투명도</label><span class="ambient-value" id="glass-opacity-value">72%</span>' in page
+        assert 'id="glass-opacity-slider" min="0" max="100" step="1" value="72" aria-label="유리 투명도"' in page
+        assert page.index('id="glass-blur-slider"') < page.index('id="glass-opacity-slider"') < page.index('id="ambient-reset-btn"')
+        # localStorage 키 · 기본 72% · 표면 변수 전부
+        assert 'var GLASS_OPACITY_KEY = "botui_glass_opacity";' in page
+        assert "var GLASS_OPACITY_DEFAULT = 72;" in page
+        assert "var GLASS_OPACITY_MAX = 100;" in page
+        for surface in (
+            "--surface-card", "--surface-sidebar", "--surface-topbar", "--surface-player",
+            "--surface-header", "--surface-tabbar", "--surface-mini", "--surface-sheet",
+            "--surface-modal", "--surface-dropdown",
+        ):
+            assert f'"{surface}"' in page, surface
+        assert "--card-bg: var(--surface-card);" in page
+        assert "--sidebar-bg: var(--surface-sidebar);" in page
+        assert "--topbar-bg: var(--surface-topbar);" in page
+        assert "--player-bar-bg: var(--surface-player);" in page
+        # 슬라이더 · 테마 전환 · 기본값 리셋 연결
+        assert 'glassOpacitySlider.addEventListener("input", function () { applyGlassOpacity(glassOpacitySlider.value, true, false); });' in page
+        assert "applyGlassOpacity(readStored(GLASS_OPACITY_KEY) || GLASS_OPACITY_DEFAULT, false);" in page
+        assert "removeStored(GLASS_OPACITY_KEY);" in page
+        assert "applyGlassOpacity(GLASS_OPACITY_DEFAULT, false, true);" in page
+        assert "readStored(GLASS_OPACITY_KEY)" in page
+        # 저사양 그래픽 모드 설명 최신화
+        assert "배경 이미지·유리 블러·애니메이션·그림자를 모두 꺼서 CPU·GPU 부담을 확 낮춰요." in page
+        assert "최대 18px로 제한해" not in page
+
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        assert scripts
+        for script in scripts:
+            esprima.parseScript(script)
+
+
+def test_dashboard_14_0_allowed_users_web_management_api(tmp_path):
+    bot, guild, _vc, _state = make_playing_bot(tmp_path)
+
+    class FakeUser:
+        def __init__(self, display_name):
+            self.display_name = display_name
+
+    bot.get_user = lambda uid: (
+        FakeUser("성빈")
+        if uid == 967552228317601792
+        else (FakeUser("윤재") if uid == 1174661376665456743 else None)
+    )
+    server = make_server(bot, tmp_path)
+    path = tmp_path / ".update_allowed_users.json"
+
+    async def scenario(client):
+        # 비관리자 요청은 401 이고 파일을 만들지 않는다
+        unauth_add = await client.post(
+            "/api/allowed-users", json={"user_id": "967552228317601792"}
+        )
+        assert unauth_add.status == 401
+        assert not path.exists()
+        unauth_del = await client.delete("/api/allowed-users/967552228317601792")
+        assert unauth_del.status == 401
+
+        assert (await do_login(client)).status == 303
+
+        # 숫자가 아닌 ID 거부
+        bad = await client.post("/api/allowed-users", json={"user_id": "abc"})
+        assert bad.status == 400
+        assert not path.exists()
+
+        # 추가 → 파일에 원자적으로 저장 + {id, name, is_owner} 로 돌려준다
+        added = await client.post(
+            "/api/allowed-users", json={"user_id": "967552228317601792"}
+        )
+        assert added.status == 200
+        body = await added.json()
+        assert body["ok"] is True
+        assert body["added"] == "967552228317601792"
+        assert json.loads(path.read_text(encoding="utf-8"))["allowed_user_ids"] == [
+            967552228317601792
+        ]
+        entries = {u["id"]: u for u in body["allowed_users"]}
+        assert entries["967552228317601792"] == {
+            "id": "967552228317601792",
+            "name": "성빈",
+            "is_owner": False,
+        }
+        assert entries["111222333444555666"]["is_owner"] is True
+        assert body["status"]["allowed_users"] == body["allowed_users"]
+        assert body["status"]["authenticated"] is True
+
+        # 두 번째 사용자 추가 · 중복 추가도 멱등
+        again = await client.post(
+            "/api/allowed-users", json={"user_id": 1174661376665456743}
+        )
+        assert again.status == 200
+        assert set(json.loads(path.read_text(encoding="utf-8"))["allowed_user_ids"]) == {
+            967552228317601792,
+            1174661376665456743,
+        }
+        dup = await client.post(
+            "/api/allowed-users", json={"user_id": "1174661376665456743"}
+        )
+        assert dup.status == 200
+        assert sorted(json.loads(path.read_text(encoding="utf-8"))["allowed_user_ids"]) == [
+            967552228317601792,
+            1174661376665456743,
+        ]
+
+        # 봇 주인은 해제할 수 없다 (400) · 파일은 그대로
+        owner_del = await client.delete("/api/allowed-users/111222333444555666")
+        assert owner_del.status == 400
+        assert 111222333444555666 not in json.loads(
+            path.read_text(encoding="utf-8")
+        )["allowed_user_ids"]
+        assert 967552228317601792 in json.loads(
+            path.read_text(encoding="utf-8")
+        )["allowed_user_ids"]
+
+        # 삭제 → 파일과 상태에서 함께 사라진다
+        removed = await client.delete("/api/allowed-users/967552228317601792")
+        assert removed.status == 200
+        removed_body = await removed.json()
+        assert removed_body["ok"] is True and removed_body["was_present"] is True
+        assert removed_body["removed"] == "967552228317601792"
+        assert json.loads(path.read_text(encoding="utf-8"))["allowed_user_ids"] == [
+            1174661376665456743
+        ]
+        entries2 = {u["id"]: u for u in removed_body["status"]["allowed_users"]}
+        assert "967552228317601792" not in entries2
+        assert entries2["1174661376665456743"]["name"] == "윤재"
+
+        # 관리자 /api/status 도 같은 형식 · 이름이 풀려 있다
+        status = await (await client.get("/api/status")).json()
+        sample = {u["id"]: u for u in status["allowed_users"]}
+        assert sample["111222333444555666"]["is_owner"] is True
+        assert sample["1174661376665456743"] == {
+            "id": "1174661376665456743",
+            "name": "윤재",
+            "is_owner": False,
+        }
+
+    run_with_client(server, scenario)
+
+
+def test_dashboard_14_0_ws_status_push_keeps_discord_user(tmp_path):
+    import esprima
+
+    bot, guild, _vc, _state = make_playing_bot(tmp_path)
+    server = make_server(
+        bot,
+        tmp_path,
+        environ={
+            "DISCORD_CLIENT_ID": "cid",
+            "DISCORD_CLIENT_SECRET": "csecret",
+        },
+    )
+
+    async def scenario(client):
+        login_resp = await do_login(client)
+        assert login_resp.status == 303
+        admin_cookie = login_resp.headers.get("Set-Cookie", "").split(";", 1)[0]
+        discord_token = server.create_discord_session(
+            {
+                "id": "555444333222111000",
+                "username": "seongbeen13",
+                "display_name": "seoungbeen",
+                "avatar_url": "",
+            },
+            [str(guild.id)],
+        )
+        cookie_header = (
+            admin_cookie
+            + "; "
+            + web_dashboard.DISCORD_SESSION_COOKIE_NAME
+            + "="
+            + discord_token
+        )
+
+        ws = await client.ws_connect("/ws/control", headers={"Cookie": cookie_header})
+        await ws.send_json({"type": "subscribe", "guild_id": str(guild.id)})
+        assert (await ws.receive_json())["type"] == "subscribed"
+
+        # 봇이 보내는 WebSocket 상태 푸시에도 로그인한 Discord 사용자가 실려 온다
+        # (이전에는 user 가 빠져 클라이언트가 "관리자 / 관리자"로 덮어썼다)
+        sent = await server.broadcast_status(guild.id)
+        assert sent == 1
+        pushed = await ws.receive_json()
+        assert pushed["type"] == "status"
+        assert pushed["status"]["authenticated"] is True
+        assert pushed["status"]["user"] == {
+            "id": "555444333222111000",
+            "username": "seongbeen13",
+            "display_name": "seoungbeen",
+            "avatar_url": "",
+        }
+        assert pushed["status"]["discord_oauth"]["configured"] is True
+
+        # HTTP /api/status 도 같은 Discord 사용자
+        status = await (
+            await client.get("/api/status", headers={"Cookie": cookie_header})
+        ).json()
+        assert status["authenticated"] is True
+        assert status["user"]["display_name"] == "seoungbeen"
+        await ws.close()
+
+    run_with_client(server, scenario)
+
+    # 클라이언트 renderAccount: user 키가 빠진 페이로드에서도 마지막 Discord 사용자를 유지
+    page = web_dashboard.render_dashboard_html(
+        "Bot UI 14.0", authenticated=True, bot_name="리마인"
+    )
+    assert "var accountUser = null;" in page
+    assert 'if (data && Object.prototype.hasOwnProperty.call(data, "user")) {' in page
+    assert "accountUser = data.user || null;" in page
+    assert "var user = accountUser;" in page
+    scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+    assert scripts
+    for script in scripts:
+        esprima.parseScript(script)

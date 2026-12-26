@@ -2,7 +2,7 @@
 
 `discord.py` 가 이미 의존하는 `aiohttp` 만으로 동작하는 작은 웹 서버예요.
 - 공개 뮤직 대시보드 (`GET /`) — 로그인 없이 검색·추가·재생 제어·탐색(seek)·대기열·볼륨·서버/음성 채널 선택
-- 관리자 로그인 (`GET /login`, `POST /login`, `POST /logout`) + HMAC 서명 세션 쿠키(7일)
+- 관리자 로그인 (`GET /login`, `POST /login`, `POST /logout`) + HMAC 서명 세션 쿠키(30일)
 - 실시간 상태 API (`GET /api/status?guild_id=...`) — 공개 필드(서버·음성 채널·재생 상태)는 누구나,
   핑·업타임·배터리·RAM·저장공간·이전 꺼짐·허용 사용자는 관리자만
 - 검색 API (`GET /api/search`, `POST /api/search`) — YouTube youtubei 직통 검색 + 10분 TTL 캐시 (최대 5곡, 실패 시 yt-dlp flat 폴백 · Bot UI 12.3)
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import gzip
 import hashlib
 import hmac
 import html
@@ -51,7 +52,8 @@ DISABLED_ENV_VALUES = {"0", "false", "off", "no", "n", "꺼짐", "아니오", "�
 DASHBOARD_LOGIN_PATH = "/login"
 DASHBOARD_LOGOUT_PATH = "/logout"
 SESSION_COOKIE_NAME = "botui_dashboard_session"
-SESSION_TTL_SECONDS = 7 * 24 * 60 * 60          # 7일
+# Bot UI 14.0: "로그인 자꾸 풀림" 수정 — 관리자·Discord 세션을 30일로 유지한다
+SESSION_TTL_SECONDS = 30 * 24 * 60 * 60         # 30일
 SESSION_MESSAGE_PREFIX = "botui-dashboard-session"
 # Bot UI 12.5: 봇 재시작(?업데이트 · ?재시작) 뒤에도 로그인이 풀리지 않도록
 # Discord OAuth2 세션·관리자 세션을 .dashboard_sessions.json 에 영속 저장한다 (0600 · gitignore)
@@ -59,6 +61,9 @@ SESSIONS_FILENAME = ".dashboard_sessions.json"
 SESSIONS_STORE_VERSION = 1
 MAX_PERSISTED_DISCORD_SESSIONS = 500
 RANDOM_PASSWORD_BYTES = 12                      # token_urlsafe(12) → 16글자 랜덤 비밀번호
+# Bot UI 14.0: gzip 압축 — 큰 HTML/JSON 응답을 6~7배 작게 보낸다
+GZIP_MIN_BYTES = 512
+GZIP_RESPONSE_PATHS = {"/", "/admin", "/login", "/api/status"}
 
 AUTO_REFRESH_SECONDS = 1.5
 QUEUE_PREVIEW_LIMIT = 5
@@ -286,9 +291,30 @@ def is_secure_request(request: web.Request) -> bool:
         if request.secure:
             return True
         forwarded = request.headers.get("X-Forwarded-Proto", "")
-        return forwarded.split(",")[0].strip().lower() == "https"
+        if forwarded.split(",")[0].strip().lower() == "https":
+            return True
+        # Cloudflare Tunnel 은 CF-Visitor: {"scheme":"https"} 도 함께 보낸다
+        visitor = request.headers.get("CF-Visitor", "")
+        if visitor:
+            try:
+                if str(json.loads(visitor).get("scheme") or "").strip().lower() == "https":
+                    return True
+            except (ValueError, TypeError, AttributeError):
+                pass
+        return False
     except Exception:
         return False
+
+
+def session_cookie_kwargs(request: web.Request, max_age: int) -> Dict[str, Any]:
+    """Bot UI 14.0: 로그인·OAuth 쿠키에 항상 같은 속성을 싣는다 (Path=/ · HttpOnly · SameSite=Lax · Secure)."""
+    return {
+        "max_age": int(max_age),
+        "path": "/",
+        "httponly": True,
+        "samesite": "Lax",
+        "secure": is_secure_request(request),
+    }
 
 
 def is_authenticated(request: web.Request) -> bool:
@@ -330,10 +356,11 @@ def resolve_notices_path(base_dir: Optional[str] = None) -> str:
 def resolve_sessions_path(base_dir: Optional[str] = None) -> str:
     """Bot UI 12.5: 로그인 세션 영속 파일 `.dashboard_sessions.json` 경로.
 
-    기본은 `.dashboard_secret` 과 같은 폴더(봇 저장소)이고 `.gitignore` 에 들어 있어
-    깃허브에 올라가지 않는다.
+    Bot UI 14.0: 기본은 언제나 이 파일(`web_dashboard.py`) 옆 폴더로 고정한다 —
+    봇을 다른 작업 디렉터리에서 실행해도 세션 파일을 cwd 기준으로 찾지 않는다.
+    `.dashboard_secret` 과 같은 폴더이고 `.gitignore` 에 들어 있어 깃허브에 올라가지 않는다.
     """
-    root = base_dir or os.path.dirname(os.path.abspath(__file__))
+    root = os.path.abspath(base_dir) if base_dir else DASHBOARD_BASE_DIR
     return os.path.join(root, SESSIONS_FILENAME)
 
 
@@ -733,7 +760,8 @@ DISCORD_OAUTH_SCOPES = "identify guilds"
 DISCORD_STATE_COOKIE_NAME = "botui_discord_state"
 DISCORD_SESSION_COOKIE_NAME = "botui_discord_session"
 DISCORD_STATE_TTL_SECONDS = 600
-DISCORD_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
+# Bot UI 14.0: Discord 로그인이 일주일마다 풀리지 않도록 30일 유지
+DISCORD_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 DISCORD_OAUTH_TIMEOUT_SECONDS = 10.0
 DISCORD_AVATAR_URL_TEMPLATE = (
     "https://cdn.discordapp.com/avatars/{user_id}/{avatar_hash}.{ext}?size=128"
@@ -1414,6 +1442,110 @@ def collect_allowed_users(bot: Any) -> List[str]:
     return [str(uid) for uid in sorted(ids)]
 
 
+def _discord_user_display_name(user: Any) -> str:
+    """Discord User/Member 에서 화면에 보여 줄 닉네임을 꺼낸다 (없으면 빈 문자열)."""
+    if user is None:
+        return ""
+    for attr in ("display_name", "global_name", "name"):
+        try:
+            value = getattr(user, attr, None)
+            if attr == "name" and value is None and isinstance(user, dict):
+                value = user.get("name")
+        except Exception:
+            value = None
+        if isinstance(value, str):
+            text = value.strip()
+            if text:
+                return text
+    for key in ("display_name", "global_name", "name"):
+        if isinstance(user, dict):
+            value = str(user.get(key) or "").strip()
+            if value:
+                return value
+    return ""
+
+
+def resolve_allowed_user_name(bot: Any, user_id: str) -> str:
+    """Bot UI 14.0: 허용 사용자 ID → 봇 캐시/서버 멤버의 표시 이름. 못 찾으면 ID 그대로."""
+    try:
+        uid = int(str(user_id).strip())
+    except (TypeError, ValueError):
+        return str(user_id)
+    getter = getattr(bot, "get_user", None)
+    if callable(getter):
+        try:
+            name = _discord_user_display_name(getter(uid))
+        except Exception:
+            name = ""
+        if name:
+            return name
+    try:
+        guilds = list(getattr(bot, "guilds", []) or [])
+    except Exception:
+        guilds = []
+    for guild in guilds:
+        member_getter = getattr(guild, "get_member", None)
+        if not callable(member_getter):
+            continue
+        try:
+            name = _discord_user_display_name(member_getter(uid))
+        except Exception:
+            name = ""
+        if name:
+            return name
+    return str(uid)
+
+
+def normalize_allowed_user_id(raw: Any) -> Optional[str]:
+    """Bot UI 14.0: 업데이트 허용 사용자 ID 입력을 검증한다 (숫자 1~25자리)."""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return str(raw) if raw > 0 else None
+    text = str(raw).strip()
+    if not text:
+        return None
+    if not (text.isascii() and text.isdigit()):
+        return None
+    if len(text) > 25 or int(text) <= 0:
+        return None
+    return str(int(text))
+
+
+def collect_allowed_user_entries(bot: Any) -> List[Dict[str, Any]]:
+    """Bot UI 14.0: 허용 사용자 목록을 `{id, name, is_owner}` 로 풀어 내려 준다.
+
+    이름을 찾을 수 없으면 예전처럼 ID 문자열을 name 폴백으로 넣는다.
+    """
+    bot_mod = _bot_module()
+    owner_ids: Set[int] = set()
+    resolver = getattr(bot, "resolve_owner_id_for_update_list", None)
+    if callable(resolver):
+        try:
+            owner_id = resolver()
+            if isinstance(owner_id, int) and owner_id > 0:
+                owner_ids.add(owner_id)
+        except Exception:
+            pass
+    env_owner = getattr(bot_mod, "BOT_OWNER_ID", 0)
+    if isinstance(env_owner, int) and env_owner > 0:
+        owner_ids.add(env_owner)
+    entries: List[Dict[str, Any]] = []
+    for uid_text in collect_allowed_users(bot):
+        try:
+            uid = int(uid_text)
+        except (TypeError, ValueError):
+            continue
+        entries.append(
+            {
+                "id": uid_text,
+                "name": resolve_allowed_user_name(bot, uid_text),
+                "is_owner": uid in owner_ids,
+            }
+        )
+    return entries
+
+
 def build_last_shutdown_text(bot: Any) -> str:
     """`?상태` 의 '이전 꺼짐' 문구와 같은 형식으로 마지막 꺼짐을 설명한다."""
     bot_mod = _bot_module()
@@ -1740,7 +1872,7 @@ def build_status_payload(
     payload["ram"] = build_ram_payload(memory)
     payload["disk"] = build_disk_payload(disk)
     payload["battery"] = build_battery_payload(battery)
-    payload["allowed_users"] = collect_allowed_users(bot)
+    payload["allowed_users"] = collect_allowed_user_entries(bot)
     # Bot UI 13.4: 잔량 % 는 관리자 인증 응답에만 (같은 판독값으로 공개 불리언도 맞춘다)
     low_battery = evaluate_low_battery_warning(bot_mod, battery)
     payload["low_battery_warning"] = bool(low_battery.get("low_battery_warning"))
@@ -3210,6 +3342,41 @@ async def run_bot_update(bot: Any, on_state: Optional[Callable[[Dict[str, Any]],
 # ---------------------------------------------------------------------------
 # aiohttp 앱
 # ---------------------------------------------------------------------------
+def _maybe_gzip_response(request: web.Request, response: web.StreamResponse) -> bool:
+    """Bot UI 14.0: 큰 HTML/JSON 응답을 gzip 으로 압축한다 (~500KB → ~75KB).
+
+    `GET /` 의 인라인 HTML/CSS/JS 덩어리를 Cloudflare 터널에서도 6~7배 빠르게 받는다.
+    WebSocket·작은 응답·이미 압축된 응답은 건드리지 않는다.
+    """
+    if request.method not in ("GET", "HEAD"):
+        return False
+    path = request.path.rstrip("/") or "/"
+    if path not in GZIP_RESPONSE_PATHS:
+        return False
+    if not isinstance(response, web.Response):
+        return False
+    if response.body is None or response.headers.get("Content-Encoding"):
+        return False
+    if response.status < 200 or response.status in (204, 304):
+        return False
+    accept = (request.headers.get("Accept-Encoding") or "").lower()
+    if "gzip" not in accept:
+        return False
+    raw = response.body
+    if len(raw) < GZIP_MIN_BYTES:
+        return False
+    compressed = gzip.compress(raw, compresslevel=6)
+    response.body = compressed
+    response.headers["Content-Encoding"] = "gzip"
+    response.headers["Content-Length"] = str(len(compressed))
+    existing_vary = response.headers.get("Vary", "")
+    if "accept-encoding" not in existing_vary.lower():
+        response.headers["Vary"] = (
+            f"{existing_vary}, Accept-Encoding" if existing_vary else "Accept-Encoding"
+        )
+    return True
+
+
 @web.middleware
 async def security_headers_middleware(request: web.Request, handler):
     try:
@@ -3220,6 +3387,11 @@ async def security_headers_middleware(request: web.Request, handler):
         raise
     for key, value in SECURITY_HEADERS.items():
         response.headers.setdefault(key, value)
+    # Bot UI 14.0: gzip 압축은 보안 헤더를 붙인 뒤에 (WebSocket 응답은 해당 없음)
+    try:
+        _maybe_gzip_response(request, response)
+    except Exception:
+        logger.debug("응답 gzip 압축을 건너썼어요", exc_info=True)
     return response
 
 
@@ -3255,6 +3427,9 @@ class DashboardServer:
         self.host = host if host is not None else resolve_dashboard_host(environ)
         self.port = port if port is not None else resolve_dashboard_port(environ)
         self.secret_path = secret_path or resolve_dashboard_secret_path()
+        if not os.path.isabs(self.secret_path):
+            # Bot UI 14.0: 상대 경로가 들어와도 실행 cwd 가 아니라 web_dashboard.py 옆 기준
+            self.secret_path = os.path.join(DASHBOARD_BASE_DIR, self.secret_path)
         self._environ = environ
         # 관리자 소식(.notices.json)은 .dashboard_secret 과 같은 폴더에 저장한다
         self.notices_path = notices_path or resolve_notices_path(
@@ -3262,9 +3437,18 @@ class DashboardServer:
         )
         self.changelog_path = changelog_path or resolve_changelog_path()
         # Bot UI 12.5: 로그인 세션 영속 저장 파일 (같은 폴더 · .gitignore · 0600)
-        self.sessions_path = sessions_path or resolve_sessions_path(
-            os.path.dirname(os.path.abspath(self.secret_path))
-        )
+        # Bot UI 14.0: 절대경로로 고정 — 실행 cwd 가 달라도 항상 같은 파일을 읽고 쓴다.
+        # 기본값은 언제나 web_dashboard.py 옆(DASHBOARD_BASE_DIR)이고, 테스트·호출자가
+        # 비밀 파일 경로를 넘기면 그 옆 폴더에 둔다.
+        if sessions_path:
+            resolved_sessions = sessions_path
+            if not os.path.isabs(resolved_sessions):
+                resolved_sessions = os.path.join(DASHBOARD_BASE_DIR, resolved_sessions)
+        else:
+            resolved_sessions = resolve_sessions_path(
+                os.path.dirname(os.path.abspath(self.secret_path))
+            )
+        self.sessions_path = os.path.abspath(resolved_sessions)
         # Discord OAuth2 서버 세션 저장소 (쿠키에는 임의 토큰만, access token 은 저장·노출하지 않는다)
         self._discord_sessions: Dict[str, Dict[str, Any]] = {}
         # Bot UI 12.5: 관리자 세션(토큰 해시 → 만료) · 로그아웃으로 취소된 해시
@@ -3484,6 +3668,8 @@ class DashboardServer:
         app.router.add_post(DASHBOARD_LOGIN_PATH, self.handle_login_submit)
         app.router.add_post(DASHBOARD_LOGOUT_PATH, self.handle_logout)
         app.router.add_get("/", self.handle_dashboard_page)
+        # Bot UI 14.0: /admin 별칭도 같은 대시보드(관리 페이지 탭 포함)를 연다
+        app.router.add_get("/admin", self.handle_dashboard_page)
         app.router.add_get("/api/status", self.handle_status)
         app.router.add_get("/api/search", self.handle_search_get)
         app.router.add_post("/api/search", self.handle_search_post)
@@ -3494,6 +3680,9 @@ class DashboardServer:
         app.router.add_get("/api/changelog", self.handle_changelog)
         app.router.add_post("/api/notices", self.handle_notice_create)
         app.router.add_delete("/api/notices/{notice_id}", self.handle_notice_delete)
+        # Bot UI 14.0: 관리자 전용 업데이트 허용 사용자 추가·삭제
+        app.router.add_post("/api/allowed-users", self.handle_allowed_user_add)
+        app.router.add_delete("/api/allowed-users/{user_id}", self.handle_allowed_user_delete)
         app.router.add_get("/api/auth/login", self.handle_discord_login)
         app.router.add_get("/api/auth/callback", self.handle_discord_callback)
         app.router.add_post("/api/logout", self.handle_api_logout)
@@ -3605,11 +3794,7 @@ class DashboardServer:
         response.set_cookie(
             SESSION_COOKIE_NAME,
             token,
-            max_age=SESSION_TTL_SECONDS,
-            path="/",
-            httponly=True,
-            samesite="Lax",
-            secure=is_secure_request(request),
+            **session_cookie_kwargs(request, SESSION_TTL_SECONDS),
         )
         return response
 
@@ -3880,6 +4065,13 @@ class DashboardServer:
                 self._revoked_admin_sessions[token_hash] = int(expiry)
         if pruned:
             self._save_persisted_sessions()
+        # Bot UI 14.0: 어떤 세션 파일을 불러왔는지 짧게 남긴다 (토큰 원문·해시는 절대 남기지 않는다)
+        logger.info(
+            "대시보드 세션 파일 불러움: %s (Discord %d · 관리자 %d)",
+            path,
+            len(self._discord_sessions),
+            len(self._admin_sessions),
+        )
 
     def _save_persisted_sessions(self) -> bool:
         """세션을 `.dashboard_sessions.json` 에 원자적으로 저장한다 (0600 권한).
@@ -3984,9 +4176,14 @@ class DashboardServer:
     def get_discord_session(self, request: web.Request) -> Optional[Dict[str, Any]]:
         token = request.cookies.get(DISCORD_SESSION_COOKIE_NAME)
         if not token:
+            # Bot UI 14.0: 쿠키가 없는 조회는 디버그로만 남긴다 (토큰 값은 로그에 쓰지 않는다)
+            logger.debug("Discord 세션 쿠키 없음 — 로그인 전 요청으로 처리")
             return None
         self._prune_persisted_sessions()
-        return self._discord_sessions.get(token)
+        session = self._discord_sessions.get(token)
+        if session is None:
+            logger.debug("Discord 세션 쿠키 조회 실패 — 만료되었거나 저장소에 없는 세션")
+        return session
 
     def _discard_discord_session(self, request: web.Request) -> None:
         token = request.cookies.get(DISCORD_SESSION_COOKIE_NAME)
@@ -4092,11 +4289,7 @@ class DashboardServer:
         response.set_cookie(
             DISCORD_STATE_COOKIE_NAME,
             state,
-            max_age=DISCORD_STATE_TTL_SECONDS,
-            path="/",
-            httponly=True,
-            samesite="Lax",
-            secure=is_secure_request(request),
+            **session_cookie_kwargs(request, DISCORD_STATE_TTL_SECONDS),
         )
         return response
 
@@ -4169,11 +4362,7 @@ class DashboardServer:
         response.set_cookie(
             DISCORD_SESSION_COOKIE_NAME,
             session_token,
-            max_age=DISCORD_SESSION_TTL_SECONDS,
-            path="/",
-            httponly=True,
-            samesite="Lax",
-            secure=is_secure_request(request),
+            **session_cookie_kwargs(request, DISCORD_SESSION_TTL_SECONDS),
         )
         response.del_cookie(DISCORD_STATE_COOKIE_NAME, path="/")
         return response
@@ -4242,6 +4431,148 @@ class DashboardServer:
             # Bot UI 13.4: 새 업데이트 여부는 관리자 인증 응답에만 (5분 캐시 · 백그라운드 확인 — 응답을 막지 않는다)
             self._attach_admin_update_info(payload)
         return json_response(payload)
+
+    # ----- Bot UI 14.0: 관리자 전용 업데이트 허용 사용자 추가·해제 -----
+    def _allowed_users_path(self) -> str:
+        """`.update_allowed_users.json` 경로 — 봇 인스턴스가 가진 경로를 우선한다."""
+        bot_mod = _bot_module()
+        getter = getattr(self.bot, "update_allowed_path", None)
+        if callable(getter):
+            try:
+                path = getter()
+                if isinstance(path, str) and path.strip():
+                    return path
+            except Exception:
+                pass
+        instance_path = getattr(self.bot, "update_allowed_users_path", None)
+        if isinstance(instance_path, str) and instance_path.strip():
+            return instance_path
+        return bot_mod.UPDATE_ALLOWED_USERS_FILE_PATH
+
+    def _allowed_owner_ids(self) -> Set[int]:
+        """허용 목록에서 해제할 수 없는 봇 주인 ID 집합."""
+        bot_mod = _bot_module()
+        owners: Set[int] = set()
+        resolver = getattr(self.bot, "resolve_owner_id_for_update_list", None)
+        if callable(resolver):
+            try:
+                owner_id = resolver()
+                if isinstance(owner_id, int) and owner_id > 0:
+                    owners.add(owner_id)
+            except Exception:
+                pass
+        env_owner = getattr(bot_mod, "BOT_OWNER_ID", 0)
+        if isinstance(env_owner, int) and env_owner > 0:
+            owners.add(env_owner)
+        return owners
+
+    async def _build_admin_status_payload(
+        self, request: web.Request, *, guild_id: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """허용 사용자 변경 뒤 화면에 돌려 줄 관리자 인증 상태 스냅샷."""
+        authenticated = self.is_admin_authenticated(request)
+        visible_guild_ids = self.visible_guild_ids_for(request)
+        user_payload = self.discord_user_payload(request)
+        payload = await asyncio.to_thread(
+            build_status_payload,
+            self.bot,
+            authenticated=authenticated,
+            guild_id=guild_id,
+            visible_guild_ids=visible_guild_ids,
+            discord_user_id=(user_payload or {}).get("id") or None,
+        )
+        payload["ok"] = True
+        payload["user"] = user_payload
+        payload["discord_oauth"] = self._discord_oauth_info()
+        if authenticated:
+            payload["last_update"] = self.get_last_update()
+            self._attach_admin_update_info(payload)
+        return payload
+
+    async def handle_allowed_user_add(self, request: web.Request) -> web.Response:
+        """관리자 전용 — `POST /api/allowed-users` `{user_id}` → `.update_allowed_users.json` 에 추가."""
+        if not self.is_admin_authenticated(request):
+            return _error_response("관리자 로그인이 필요해요.", 401)
+        data, error = await self._read_json_object(request)
+        if error is not None:
+            return error
+        user_id = normalize_allowed_user_id(data.get("user_id", data.get("id")))
+        if not user_id:
+            return _error_response("숫자로 된 Discord 사용자 ID를 입력해 주세요.", 400)
+        bot_mod = _bot_module()
+        path = self._allowed_users_path()
+        try:
+            ids = set(bot_mod.load_update_allowed_ids(path))
+            ids.add(int(user_id))
+            if not bot_mod.save_update_allowed_ids(ids, path):
+                return _error_response("허용 목록을 저장하지 못했어요.", 500)
+        except OSError:
+            logger.exception("업데이트 허용 사용자를 저장하지 못했어요")
+            return _error_response("허용 목록을 저장하지 못했어요.", 500)
+        guild_id = coerce_guild_id(data.get("guild_id"))
+        status_payload = await self._build_admin_status_payload(
+            request, guild_id=guild_id
+        )
+        name = resolve_allowed_user_name(self.bot, user_id)
+        label = name if name != user_id else user_id
+        return json_response(
+            {
+                "ok": True,
+                "added": user_id,
+                "message": f"✅ {label} 님을 업데이트 허용 사용자에 추가했어요.",
+                "allowed_users": status_payload.get("allowed_users") or [],
+                "status": status_payload,
+            }
+        )
+
+    async def handle_allowed_user_delete(self, request: web.Request) -> web.Response:
+        """관리자 전용 — `DELETE /api/allowed-users/{user_id}`. 봇 주인은 해제할 수 없다(400)."""
+        if not self.is_admin_authenticated(request):
+            return _error_response("관리자 로그인이 필요해요.", 401)
+        user_id = normalize_allowed_user_id(request.match_info.get("user_id"))
+        if not user_id:
+            return _error_response("숫자로 된 Discord 사용자 ID가 필요해요.", 400)
+        if int(user_id) in self._allowed_owner_ids():
+            return _error_response("봇 주인은 허용 목록에서 해제할 수 없어요.", 400)
+        bot_mod = _bot_module()
+        path = self._allowed_users_path()
+        try:
+            ids = set(bot_mod.load_update_allowed_ids(path))
+            was_present = int(user_id) in ids
+            ids.discard(int(user_id))
+            if not bot_mod.save_update_allowed_ids(ids, path):
+                return _error_response("허용 목록을 저장하지 못했어요.", 500)
+        except OSError:
+            logger.exception("업데이트 허용 사용자를 해제하지 못했어요")
+            return _error_response("허용 목록을 저장하지 못했어요.", 500)
+        guild_id = coerce_guild_id(request.query.get("guild_id"))
+        status_payload = await self._build_admin_status_payload(
+            request, guild_id=guild_id
+        )
+        name = resolve_allowed_user_name(self.bot, user_id)
+        label = name if name != user_id else user_id
+        if was_present:
+            message = f"✅ {label} 님을 업데이트 허용 사용자에서 해제했어요."
+        else:
+            try:
+                env_locked = int(user_id) in bot_mod.parse_update_allowed_ids_env()
+            except Exception:
+                env_locked = False
+            message = (
+                f"ℹ️ {label} 님은 .env 의 UPDATE_ALLOWED_IDS 에 있어 계속 허용돼요."
+                if env_locked
+                else f"ℹ️ {label} 님은 허용 목록에 없어요."
+            )
+        return json_response(
+            {
+                "ok": True,
+                "removed": user_id,
+                "was_present": was_present,
+                "message": message,
+                "allowed_users": status_payload.get("allowed_users") or [],
+                "status": status_payload,
+            }
+        )
 
     async def _serve_search(self, query: Any, *, live: bool = False) -> web.Response:
         try:
@@ -4439,11 +4770,14 @@ class DashboardServer:
         return self.get_discord_session(request) is not None
 
     def _ws_client_context(self, request: web.Request) -> Dict[str, Any]:
-        user = self.discord_user_payload(request) or {}
+        discord_user = self.discord_user_payload(request)
+        user = discord_user or {}
         return {
             "authenticated": self.is_admin_authenticated(request),
             "visible_guild_ids": self.visible_guild_ids_for(request),
             "discord_user_id": user.get("id") or None,
+            # Bot UI 14.0: WS 상태 푸시마다 실어 보낼 로그인한 Discord 사용자 정보 (토큰 없음)
+            "discord_user": dict(discord_user) if discord_user else None,
             # 이 클라이언트가 실시간으로 보고 있는 서버 (None = 아직 구독 전)
             "guild_id": None,
         }
@@ -4704,7 +5038,8 @@ class DashboardServer:
             payload = cache.get(key)
             if payload is None:
                 if status_payload is not None and len(clients) == 1:
-                    payload = status_payload
+                    # 다른 클라이언트와 공유하지 않도록 얕은 사본을 만들어 사용자 정보를 맞춘다
+                    payload = dict(status_payload)
                 else:
                     try:
                         payload = await asyncio.to_thread(
@@ -4723,6 +5058,12 @@ class DashboardServer:
                     if authenticated:
                         payload["last_update"] = self.get_last_update()
                         self._attach_admin_update_info(payload)
+                # Bot UI 14.0: WS 상태 푸시에도 로그인한 Discord 사용자 정보를 항상 싣는다
+                # (이전에는 빠져 있어서 applyStatus → renderAccount 가 계정 카드를 "관리자 / 관리자"로 덮어썼다)
+                client_user = meta.get("discord_user")
+                payload["user"] = dict(client_user) if isinstance(client_user, dict) else None
+                if "discord_oauth" not in payload:
+                    payload["discord_oauth"] = self._discord_oauth_info()
                 cache[key] = payload
             gid_text = str(gid) if gid is not None else None
             if await self._ws_send(
@@ -4955,6 +5296,9 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   /* Bot UI 13.5: 모바일 전체 화면 검색 오버레이·하단 입력 알약 표면 (유리 블러 없이 반투명 단색) */
   --surface-search-overlay: rgba(11,12,16,0.98);
   --surface-search-pill: rgba(28,30,36,0.96);
+  /* Bot UI 14.0: 유리 투명도 슬라이더가 조절하는 주요 표면 별칭 (실제 값은 --surface-* 가 덮어쓴다) */
+  --card-bg: var(--surface-card); --sidebar-bg: var(--surface-sidebar);
+  --topbar-bg: var(--surface-topbar); --player-bar-bg: var(--surface-player);
 }
 /* Bot UI 12.5: 애니메이션 느낌 3단계 — 차분한 / 컴포트(기본) / 활발한 */
 [data-motion="calm"] {
@@ -6608,6 +6952,10 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
       <div class="ambient-control-head"><label for="glass-blur-slider">유리 블러</label><span class="ambient-value" id="glass-blur-value">10px</span></div>
       <input type="range" class="ambient-range" id="glass-blur-slider" min="0" max="24" step="1" value="10" aria-label="유리 블러">
     </div>
+    <div class="ambient-control">
+      <div class="ambient-control-head"><label for="glass-opacity-slider">유리 투명도</label><span class="ambient-value" id="glass-opacity-value">72%</span></div>
+      <input type="range" class="ambient-range" id="glass-opacity-slider" min="0" max="100" step="1" value="72" aria-label="유리 투명도">
+    </div>
     <button type="button" class="btn-ghost ambient-reset" id="ambient-reset-btn">기본값</button>
   </div>
   <div class="settings-section">
@@ -6625,7 +6973,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     <label class="perf-toggle" for="perf-mode-toggle">
       <span class="perf-toggle-text">
         <span class="perf-toggle-title">저사양 그래픽 모드</span>
-        <span class="perf-toggle-desc">유리 블러(backdrop-filter)를 모두 끄고 배경 블러를 최대 18px로 제한해 GPU 점유를 크게 낮춰요. 오래된 노트북·휴대폰에 좋아요.</span>
+        <span class="perf-toggle-desc">배경 이미지·유리 블러·애니메이션·그림자를 모두 꺼서 CPU·GPU 부담을 확 낮춰요.</span>
       </span>
       <input type="checkbox" class="perf-switch" id="perf-mode-toggle" role="switch" aria-label="저사양 그래픽 모드">
     </label>
@@ -7009,6 +7357,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     scheduleSegGlassPills();
     // Bot UI 12.5: 배경 진하기를 직접 맞춤하지 않았으면 테마 기본값(다크 60% · 라이트 32%)을 따른다
     syncAmbientOpacityForTheme();
+    // Bot UI 14.0: 테마가 바뀌면 유리 투명도도 그 테마의 표면 색으로 다시 계산한다
+    applyGlassOpacity(readStored(GLASS_OPACITY_KEY) || GLASS_OPACITY_DEFAULT, false);
     // Bot UI 13.1: 저사양 그래픽 모드의 정적 그라데이션도 테마를 따라간다
     if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(0); }
   }
@@ -7107,6 +7457,53 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (glassBlurValue) { glassBlurValue.textContent = value + "px"; }
     if (persist) { storeValue(GLASS_BLUR_KEY, String(value)); }
   }
+  // Bot UI 14.0: 유리 투명도 슬라이더 (0~100% · 기본 72%) — 주요 카드·사이드바·상단바·플레이어 바 표면의 알파를 실시간 조절
+  // 낮을수록 더 투명한 Liquid Glass, 높을수록 더 뽀얗고 단단한 프로스트 유리
+  var GLASS_OPACITY_KEY = "botui_glass_opacity";
+  var GLASS_OPACITY_DEFAULT = 72;
+  var GLASS_OPACITY_MAX = 100;
+  var glassOpacitySlider = $("glass-opacity-slider");
+  var glassOpacityValue = $("glass-opacity-value");
+  var GLASS_SURFACES = {
+    dark: [
+      ["--surface-card", 18, 20, 26, 0.72], ["--surface-sidebar", 14, 15, 20, 0.78],
+      ["--surface-topbar", 11, 12, 16, 0.78], ["--surface-player", 14, 15, 20, 0.74],
+      ["--surface-header", 11, 12, 16, 0.78], ["--surface-tabbar", 11, 12, 16, 0.90],
+      ["--surface-mini", 18, 20, 26, 0.78], ["--surface-sheet", 20, 22, 28, 0.86],
+      ["--surface-modal", 22, 24, 30, 0.74], ["--surface-dropdown", 18, 20, 26, 0.86]
+    ],
+    light: [
+      ["--surface-card", 255, 255, 255, 0.82], ["--surface-sidebar", 255, 255, 255, 0.84],
+      ["--surface-topbar", 255, 255, 255, 0.82], ["--surface-player", 255, 255, 255, 0.84],
+      ["--surface-header", 255, 255, 255, 0.84], ["--surface-tabbar", 255, 255, 255, 0.90],
+      ["--surface-mini", 255, 255, 255, 0.84], ["--surface-sheet", 255, 255, 255, 0.92],
+      ["--surface-modal", 255, 255, 255, 0.86], ["--surface-dropdown", 255, 255, 255, 0.90]
+    ]
+  };
+  function clampGlassOpacity(raw, fallback) {
+    var n = Number(raw);
+    if (!isFinite(n)) { return fallback; }
+    return Math.max(0, Math.min(GLASS_OPACITY_MAX, Math.round(n)));
+  }
+  function applyGlassOpacity(percent, persist, restoreDefault) {
+    var value = clampGlassOpacity(percent, GLASS_OPACITY_DEFAULT);
+    var rootStyle = document.documentElement.style;
+    if (restoreDefault || value === GLASS_OPACITY_DEFAULT) {
+      GLASS_SURFACES.dark.concat(GLASS_SURFACES.light).forEach(function (row) {
+        rootStyle.removeProperty(row[0]);
+      });
+    } else {
+      var theme = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+      var scale = value / GLASS_OPACITY_DEFAULT;
+      GLASS_SURFACES[theme].forEach(function (row) {
+        var alpha = Math.max(0, Math.min(1, row[4] * scale));
+        rootStyle.setProperty(row[0], "rgba(" + row[1] + "," + row[2] + "," + row[3] + "," + alpha.toFixed(3) + ")");
+      });
+    }
+    if (glassOpacitySlider) { glassOpacitySlider.value = String(value); }
+    if (glassOpacityValue) { glassOpacityValue.textContent = value + "%"; }
+    if (persist) { storeValue(GLASS_OPACITY_KEY, String(value)); }
+  }
   function clampAmbientPercent(raw, fallback) {
     var n = Number(raw);
     if (!isFinite(n)) { return fallback; }
@@ -7164,6 +7561,13 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     } else if (glassBlurSlider) {
       glassBlurSlider.value = String(GLASS_BLUR_DEFAULT);
     }
+    var savedGlassOpacity = readStored(GLASS_OPACITY_KEY);
+    if (savedGlassOpacity !== "") {
+      applyGlassOpacity(savedGlassOpacity, false);
+    } else if (glassOpacitySlider) {
+      glassOpacitySlider.value = String(GLASS_OPACITY_DEFAULT);
+      if (glassOpacityValue) { glassOpacityValue.textContent = GLASS_OPACITY_DEFAULT + "%"; }
+    }
     updateAmbientLabels();
   }
   if (ambientBlurSlider) {
@@ -7175,16 +7579,21 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   if (glassBlurSlider) {
     glassBlurSlider.addEventListener("input", function () { applyGlassBlur(glassBlurSlider.value, true, false); });
   }
+  if (glassOpacitySlider) {
+    glassOpacitySlider.addEventListener("input", function () { applyGlassOpacity(glassOpacitySlider.value, true, false); });
+  }
   if (ambientResetBtn) {
     ambientResetBtn.addEventListener("click", function () {
       removeStored(AMBIENT_BLUR_KEY);
       removeStored(AMBIENT_OPACITY_KEY);
       removeStored(GLASS_BLUR_KEY);
+      removeStored(GLASS_OPACITY_KEY);
       document.documentElement.style.removeProperty("--ambient-blur");
       document.documentElement.style.removeProperty("--ambient-opacity");
       if (ambientBlurSlider) { ambientBlurSlider.value = String(AMBIENT_DEFAULT_BLUR); }
       if (ambientOpacitySlider) { ambientOpacitySlider.value = String(defaultAmbientOpacity()); }
       applyGlassBlur(GLASS_BLUR_DEFAULT, false, true);
+      applyGlassOpacity(GLASS_OPACITY_DEFAULT, false, true);
       updateAmbientLabels();
       if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(0); }
     });
@@ -7263,8 +7672,14 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     box.appendChild(fb);
   }
   var accountRenderKey = "";
+  // Bot UI 14.0: 상태 페이로드에 user 키가 빠져 있어도(예: 예전 WebSocket 푸시) 로그인한
+  // Discord 사용자를 잃지 않는다. 명시적 user: null(로그아웃)일 때만 비운다.
+  var accountUser = null;
   function renderAccount(data) {
-    var user = data.user || null;
+    if (data && Object.prototype.hasOwnProperty.call(data, "user")) {
+      accountUser = data.user || null;
+    }
+    var user = accountUser;
     var oauth = data.discord_oauth || {};
     var isAdmin = data.authenticated === true;
     // Bot UI 13.2: 계정 표시가 그대로면 DOM·아바타를 다시 그리지 않는다
@@ -10303,6 +10718,11 @@ ADMIN_PANEL_AUTH_HTML = """<div class="panel-head" data-admin-authenticated="1">
   <div class="card-head"><h2>👥 업데이트 허용 사용자</h2></div>
   <p class="sub">이 사용자들은 디스코드에서 ?업데이트·?재시작·?상태를 쓸 수 있어요. (봇 주인 + 지정 인원)</p>
   <div id="allowed-users" class="chips"></div>
+  <form class="allowed-add-form" id="allowed-user-form" autocomplete="off">
+    <label class="sr-only" for="allowed-user-input">Discord ID 입력</label>
+    <input id="allowed-user-input" class="notice-input allowed-add-input" type="text" inputmode="numeric" maxlength="25" placeholder="Discord ID 입력" aria-label="Discord ID 입력">
+    <button type="submit" class="btn-white allowed-add-btn" id="allowed-user-add">+ 추가</button>
+  </form>
 </section>
 <section class="card" aria-label="소식 작성">
   <div class="card-head"><h2>📢 소식 작성</h2><span class="count">관리자 공지 · 업데이트</span></div>
@@ -10381,7 +10801,18 @@ ADMIN_STYLE_CSS = """#shutdown-card .big { font-size: clamp(14px, 1.8vw, 18px); 
 .notice-item-meta { min-width: 0; flex: 1 1 auto; }
 .notice-item-title { font-size: 0.84rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .notice-item-sub { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
-.notice-item .btn-x { flex: 0 0 auto; width: auto; padding: 0 10px; font-size: 0.74rem; font-weight: 700; }"""
+.notice-item .btn-x { flex: 0 0 auto; width: auto; padding: 0 10px; font-size: 0.74rem; font-weight: 700; }
+/* Bot UI 14.0: 업데이트 허용 사용자 — 닉네임 (ID) 칩 · 주인 배지 · × 해제 · Discord ID 인라인 추가 */
+.allowed-add-form { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.allowed-add-input { flex: 1 1 auto; min-width: 0; }
+.allowed-add-btn { flex: 0 0 auto; height: 38px; padding: 0 14px; white-space: nowrap; }
+.allowed-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 6px 5px 10px; border-radius: 999px; }
+.allowed-chip-name { font-weight: 700; color: var(--text); }
+.allowed-chip-id { font-size: 0.72rem; color: var(--muted-2); font-variant-numeric: tabular-nums; }
+.allowed-owner-badge { padding: 1px 7px; border-radius: 999px; font-size: 0.66rem; font-weight: 800; color: #f59e0b; background: rgba(245,158,11,0.14); border: 1px solid rgba(245,158,11,0.32); }
+.allowed-chip-x { appearance: none; border: 0; background: transparent; color: var(--muted-2); width: 22px; height: 22px; border-radius: 50%; cursor: pointer; font-size: 0.9rem; line-height: 1; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.allowed-chip-x:hover { color: var(--danger); background: var(--danger-bg); }
+.allowed-chip-x:disabled { opacity: 0.25; cursor: default; }"""
 
 ADMIN_SCRIPT_JS = """
   // 웹 업데이트 진행 단계·결과를 관리 페이지에 계속 보여 준다 (토스트처럼 사라지지 않는다)
@@ -10439,6 +10870,138 @@ ADMIN_SCRIPT_JS = """
 
   var pendingConfirm = null;
 
+  // Bot UI 14.0: 업데이트 허용 사용자 — {id, name, is_owner} 객체·예전 ID 문자열 둘 다 받는다
+  function normalizeAllowedUser(item) {
+    if (item && typeof item === "object") {
+      var id = String(item.id || "").trim();
+      var name = String(item.name || "").trim() || id;
+      return { id: id, name: name, is_owner: !!item.is_owner };
+    }
+    var rawId = String(item || "").trim();
+    return { id: rawId, name: rawId, is_owner: false };
+  }
+  function allowedUsersKey(users) {
+    return (users || []).map(function (item) {
+      var u = normalizeAllowedUser(item);
+      return u.id + ":" + u.name + ":" + (u.is_owner ? "1" : "0");
+    }).join(",");
+  }
+  function renderAllowedUsers(users) {
+    var allowedBox = $("allowed-users");
+    if (!allowedBox) { return; }
+    allowedBox.replaceChildren();
+    var list = (users || []).map(normalizeAllowedUser).filter(function (u) { return !!u.id; });
+    if (!list.length) {
+      var none = document.createElement("span");
+      none.className = "sub";
+      none.textContent = "허용된 사용자가 없어요.";
+      allowedBox.appendChild(none);
+      return;
+    }
+    list.forEach(function (u) {
+      var chip = document.createElement("span");
+      chip.className = "chip allowed-chip" + (u.is_owner ? " is-owner" : "");
+      chip.setAttribute("data-user-id", u.id);
+      if (u.name && u.name !== u.id) {
+        var nameEl = document.createElement("span");
+        nameEl.className = "allowed-chip-name";
+        nameEl.textContent = u.name;
+        chip.appendChild(nameEl);
+        var idEl = document.createElement("span");
+        idEl.className = "allowed-chip-id";
+        idEl.textContent = "(" + u.id + ")";
+        chip.appendChild(idEl);
+      } else {
+        var rawEl = document.createElement("span");
+        rawEl.className = "allowed-chip-name allowed-chip-id";
+        rawEl.textContent = u.id;
+        chip.appendChild(rawEl);
+      }
+      if (u.is_owner) {
+        var badge = document.createElement("span");
+        badge.className = "allowed-owner-badge";
+        badge.textContent = "주인";
+        chip.appendChild(badge);
+      }
+      var removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "allowed-chip-x";
+      removeBtn.textContent = "×";
+      removeBtn.title = u.is_owner ? "봇 주인은 해제할 수 없어요" : "허용 사용자 해제";
+      removeBtn.setAttribute("aria-label", (u.is_owner ? "봇 주인 " : "") + u.id + " 허용 해제");
+      removeBtn.hidden = u.is_owner;
+      removeBtn.disabled = u.is_owner;
+      if (!u.is_owner) {
+        removeBtn.addEventListener("click", function () { removeAllowedUser(u.id, removeBtn); });
+      }
+      chip.appendChild(removeBtn);
+      allowedBox.appendChild(chip);
+    });
+  }
+  async function removeAllowedUser(userId, button) {
+    if (!userId) { return; }
+    if (button) { button.disabled = true; }
+    try {
+      var res = await fetch("/api/allowed-users/" + encodeURIComponent(userId), {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" }
+      });
+      var body = {};
+      try { body = await res.json(); } catch (err) { body = {}; }
+      if (!res.ok || body.ok === false) {
+        showToast(body.error || "허용 사용자를 해제하지 못했어요.", "error");
+        if (button) { button.disabled = false; }
+        return;
+      }
+      showToast(body.message || "✅ 허용 사용자를 해제했어요.", "ok");
+      if (body.status) { applyStatus(body.status); }
+      else if (typeof refreshStatus === "function") { refreshStatus(true); }
+    } catch (err) {
+      showToast("서버에 연결하지 못했어요.", "error");
+      if (button) { button.disabled = false; }
+    }
+  }
+  async function addAllowedUser(rawId, inputEl, button) {
+    var userId = String(rawId || "").trim();
+    if (!/^\\d{1,25}$/.test(userId)) {
+      showToast("숫자로 된 Discord 사용자 ID를 입력해 주세요.", "error");
+      if (inputEl) { inputEl.focus(); }
+      return;
+    }
+    if (button) { button.disabled = true; }
+    try {
+      var res = await fetch("/api/allowed-users", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify({ user_id: userId })
+      });
+      var body = {};
+      try { body = await res.json(); } catch (err) { body = {}; }
+      if (!res.ok || body.ok === false) {
+        showToast(body.error || "허용 사용자를 추가하지 못했어요.", "error");
+        return;
+      }
+      showToast(body.message || "✅ 허용 사용자를 추가했어요.", "ok");
+      if (inputEl) { inputEl.value = ""; }
+      if (body.status) { applyStatus(body.status); }
+      else if (typeof refreshStatus === "function") { refreshStatus(true); }
+    } catch (err) {
+      showToast("서버에 연결하지 못했어요.", "error");
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+  function initAllowedUsersForm() {
+    var form = $("allowed-user-form");
+    if (!form) { return; }
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      addAllowedUser($("allowed-user-input") ? $("allowed-user-input").value : "", $("allowed-user-input"), $("allowed-user-add"));
+    });
+  }
+
   var adminPartsRenderKey = "";
   function applyAdminParts(data) {
     if (data.authenticated !== true) { return; }
@@ -10453,7 +11016,7 @@ ADMIN_SCRIPT_JS = """
       bat.available ? "1" : "0", bat.low ? "1" : "0", String(bat.capacity), bat.status_label || "", String(bat.temp_c), bat.text || "",
       ram.available ? "1" : "0", String(ram.percent), ram.text || "",
       disk.available ? "1" : "0", String(disk.free_gb), String(disk.used_percent), String(disk.total_gb),
-      (data.allowed_users || []).join(",")
+      allowedUsersKey(data.allowed_users)
     ].join("|");
     if (adminPartsKey === adminPartsRenderKey) { return; }
     adminPartsRenderKey = adminPartsKey;
@@ -10513,21 +11076,7 @@ ADMIN_SCRIPT_JS = """
 
     var allowedBox = $("allowed-users");
     if (allowedBox) {
-      allowedBox.replaceChildren();
-      var users = data.allowed_users || [];
-      if (!users.length) {
-        var none = document.createElement("span");
-        none.className = "sub";
-        none.textContent = "허용된 사용자가 없어요.";
-        allowedBox.appendChild(none);
-      } else {
-        users.forEach(function (uid) {
-          var chip = document.createElement("span");
-          chip.className = "chip";
-          chip.textContent = uid;
-          allowedBox.appendChild(chip);
-        });
-      }
+      renderAllowedUsers(data.allowed_users || []);
     }
   }
 
@@ -10687,6 +11236,7 @@ ADMIN_SCRIPT_JS = """
 
   function initAdminParts() {
     initNoticeManager();
+    initAllowedUsersForm();
     $("restart-btn").addEventListener("click", function () { openConfirm("restart"); });
     $("update-btn").addEventListener("click", function () { openConfirm("update"); });
     $("confirm-no").addEventListener("click", closeConfirm);

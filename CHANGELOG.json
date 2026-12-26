@@ -2,6 +2,27 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v14.0",
+      "version": "14.0",
+      "tag": "업데이트",
+      "title": "[Bot UI 14.0] ⚡ gzip 7배 빠른 로딩 · 30일 로그인 세션 · 유리 투명도 슬라이더 · 업데이트 허용 사용자 웹 관리",
+      "date": "2026-12-26",
+      "summary": "불러오는 시간이 길고 로그인이 자꾸 풀리던 문제를 한 번에 잡았어요. 대시보드 HTML·CSS·JS 를 한 파일에 담은 큰 응답을 gzip 으로 압축해 첫 로딩이 6~7배 빨라지고, 관리자·Discord 로그인 세션을 30일 동안 유지해요. 세션 파일은 언제나 봇 파일 옆의 `.dashboard_sessions.json` 에 절대경로로 저장하고, WebSocket 실시간 상태 푸시에도 로그인한 Discord 사용자 정보를 항상 실어 보내 계정 카드가 '관리자 / 관리자'로 덮이지 않게 했어요. ⚙️ 설정 › 배경 효과에는 0~100% `유리 투명도` 슬라이더가 생겨 카드·사이드바·상단바·플레이어 바의 유리를 투명하게도 뽀얗게도 조절할 수 있고, 관리 페이지의 `업데이트 허용 사용자` 카드에서는 이제 숫자 대신 `닉네임 (ID)` 칩을 보고 웹에서 바로 추가·해제할 수 있어요.",
+      "changes": [
+        "gzip 응답 압축 — `_maybe_gzip_response` 미들웨어가 `Accept-Encoding: gzip` 요청의 `GET /` · `/admin` · `/login` · `/api/status` 응답을 `Content-Encoding: gzip` 으로 압축한다 (~500KB 인라인 HTML/CSS/JS → ~75KB, 6~7배 빠른 첫 로딩)",
+        "gzip 안전 처리 — `Accept-Encoding: gzip` 이 없는 요청·WebSocket·작은 응답(512B 미만)·이미 압축된 응답은 건드리지 않고 `Vary: Accept-Encoding` 를 붙여 캐시가 엇갈리지 않는다",
+        "30일 로그인 세션 — `DISCORD_SESSION_TTL_SECONDS` 와 `SESSION_TTL_SECONDS` 를 7일 → 30일(30 * 86400초)로 늘려 '로그인 자꾸 풀림'을 수정",
+        "세션 경로 고정 — `resolve_sessions_path()` 는 언제나 `web_dashboard.py` 옆(`DASHBOARD_BASE_DIR`)의 `.dashboard_sessions.json` 절대경로를 쓰고, `DashboardServer.sessions_path` 도 절대경로로 고정해 실행 cwd 가 달라도 같은 세션 파일을 읽는다",
+        "쿠키 속성 통일 — `session_cookie_kwargs()` 로 관리자 로그인·Discord OAuth state·Discord 세션 쿠키에 모두 `Path=/; HttpOnly; SameSite=Lax; Secure`(X-Forwarded-Proto · CF-Visitor https 인식)를 일관되게 싣는다",
+        "세션 진단 로그 — 세션 파일을 불러올 때 Discord·관리자 세션 개수를 info 로, 쿠키 조회 실패를 debug 로 남기되 토큰 원문·해시는 절대 로그에 쓰지 않는다",
+        "Discord 사용자 표시 수정 — WebSocket `/ws/control` 상태 푸시 payload 에 로그인 사용자(`user`)를 항상 실어 보내고, 클라이언트 `renderAccount(data)` 는 `user` 키가 빠진 상태에서도 마지막으로 알던 Discord 사용자를 유지해 계정 카드가 '관리자 / 관리자'로 덮이지 않는다",
+        "유리 투명도 슬라이더 — ⚙️ 설정 › 배경 효과에 `유리 투명도`(0~100% · 기본 72% · `localStorage` `botui_glass_opacity`) 추가. `--surface-card` · `--surface-sidebar` · `--surface-topbar` · `--surface-player` · `--surface-header` · `--surface-tabbar` · `--surface-mini` · `--surface-sheet` · `--surface-modal` · `--surface-dropdown` 의 알파를 실시간으로 조절하고 `기본값` 버튼 리셋에도 연결",
+        "저사양 그래픽 모드 설명 최신화 — '배경 이미지·유리 블러·애니메이션·그림자를 모두 꺼서 CPU·GPU 부담을 확 낮춰요.'",
+        "업데이트 허용 사용자 웹 관리 — 관리 페이지 카드에서 `닉네임 (ID)` 칩 · `주인` 배지 · `×` 해제 버튼 · `Discord ID 입력 → + 추가` 인라인 폼을 표시. `/api/status.allowed_users` 는 `{id, name, is_owner}` 객체로 내려오고, `POST /api/allowed-users` · `DELETE /api/allowed-users/{user_id}` 는 관리자 전용(미인증 401 · 봇 주인 삭제 400)으로 `.update_allowed_users.json` 에 원자적으로 저장한다",
+        "`/admin` 별칭 라우트 — `GET /admin` 도 `GET /` 과 같은 대시보드(관리 페이지 탭 포함)를 연다"
+      ]
+    },
+    {
       "id": "v13.5",
       "version": "13.5",
       "tag": "업데이트",
