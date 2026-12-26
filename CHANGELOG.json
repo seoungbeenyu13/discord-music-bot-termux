@@ -2,6 +2,27 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v14.2",
+      "version": "14.2",
+      "tag": "업데이트",
+      "title": "[Bot UI 14.2] ✨ 사이드바 탭별 한 줄 설명 · 초투명 유리 가독성 · Intel Arc GPU 100% 완전 제거",
+      "date": "2026-12-27",
+      "summary": "왼쪽 사이드바의 네 탭(뮤직 대시보드·소식·상태·관리 페이지)에 무엇을 할 수 있는지 한 줄 설명을 붙이고, '이 대시보드에서 할 수 있는 것' 접이식 안내를 추가했어요. 유리 투명도를 낮춰 배경 아트워크가 비쳐도 '접속 서버' 라벨과 사이드바 글씨가 또렷하게 읽히도록 다크 모드 대비와 그림자를 보강하고, 라이트 모드는 무거운 그림자 없이 짙은 슬레이트 글씨로 정리했어요. 함께, 2025 LG Gram(2560×1440 Intel Arc)에서 v14.1 이 여전히 GPU 100%를 치던 원인을 모두 걷어냈어요. 닫혀 있는 설정 모달·검색 결과 패널의 backdrop-filter 를 none 으로 두고 실제로 열렸을 때만 유리 블러를 켜며, 앰비언트 레이어는 translateZ(0) 만 쓰고 filter·mix-blend-mode 없이 둬요. 저사양 그래픽 모드에서는 앰비언트 배경을 display:none 으로 완전히 숨기고 모든 카드·사이드바·플레이어 바·버튼의 그림자·블러·애니메이션을 끄며, 숨김·유휴 상태의 무한 펄스 애니메이션을 정지해요. 진행률 막대는 width % 대신 transform: scaleX() 로 그리고 바뀐 값만 DOM 에 써서 2560×1440 창에서도 1초마다 레이아웃 스래시가 없어요. 로그인 게이트의 풀스크린 radial-gradient 2겹과 라이트 모드 body 고정 그라데이션도 단색 배경으로 바꿨어요.",
+      "changes": [
+        "사이드바 탭별 한 줄 설명 — 각 네비게이션 버튼 라벨 아래에 `.nav-desc` 를 추가: 뮤직 대시보드 → `검색 · 대기열 · 재생 제어`, 소식 → `업데이트 내역 · 공지`, 상태 → `72시간 가동률 · 핑`, 관리 페이지 → `배터리 · 재시작 · 권한`. `.nav-text` 세로 배치와 0.64rem 컴팩트 타이포로 Fold/PC 사이드바가 빽빽해지지 않으며, `@media (max-width: 640px)` 에서 `.nav-desc, .side-guide { display: none; }` 로 모바일 하단 탭 바에는 전혀 나오지 않는다",
+        "`이 대시보드에서 할 수 있는 것` 접이식 기능 안내 — 사이드바 내비게이션 아래 `.side-guide` 버튼(`#side-guide-btn`, `aria-expanded`, `aria-controls`)과 `#side-guide-pop` 영역을 추가해 뮤직·소식·상태·관리에서 할 수 있는 일을 4줄로 보여 준다. `setSideGuideOpen()` 이 열림 상태를 동기화하고 Escape 로 닫는다",
+        "초투명 Liquid Glass 가독성 — `.side-label`, `.nav-btn`/`.nav-item`, `.nav-desc`, `.brand-sub`/`.bot-sub`, `.side-account-sub`, `.sync`, `.side-foot`, `.side-guide-btn`, `.side-guide-pop` 을 한 묶음으로 다크 모드 고대비 알파(0.82~0.94)와 `text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55)` 를 적용해 유리 투명도를 낮춰도 `접속 서버` 라벨이 사라지지 않는다. 라이트 모드는 `text-shadow: none` + 짙은 슬레이트(#0f172a~#475569) 글씨로 무거운 그림자 없이 대비를 확보한다",
+        "숨은 backdrop-filter 제거 — `.settings-modal` 기본 상태(닫힘·visibility: hidden)에 `backdrop-filter: none; -webkit-backdrop-filter: none;` 을 두고 `.settings-modal.open:not(.is-closing)` 일 때만 `var(--glass-blur)` 를 켠다. `.search-results-panel` 도 기본은 none, `.search-results-panel:not([hidden]):not(.is-closing)` 일 때만 유리 블러를 쓴다. 페이지 전체에서 `backdrop-filter: var(--glass-blur)` 는 실제로 보이는 이 두 규칙에만 존재한다",
+        "앰비언트 레이어 정리 — `.ambient-layer` 를 `transform: translateZ(0)` 로 두고 `filter`·`mix-blend-mode` 를 전혀 쓰지 않으며 `contain: strict` 정적 비트맵 그대로다. 저사양 모드(`html[data-perf=\"lite\"]`)에서는 `.ambient-bg`·`.ambient-layer`·`.ambient-scrim` 을 `display: none !important` 로 완전히 숨기고 `animation: none !important; backdrop-filter: none !important` 까지 함께 끈다",
+        "저사양 모드 box-shadow 완전 제거 — 기존 카드·사이드바·플레이어 바 목록에 더해 `.search-input`, `.select`, `.btn-text`, `.btn-x`, `.side-settings-btn`, `.settings-close`, `.play-btn`, `.pb-icon`, `.mini-btn`, `.mtab`, `.st-refresh`, `.news-row`, `.news-back`, `.mh-settings`, `.search-btn`, `.mini-player`, `.now-sheet`, `.settings-modal`, `.search-results-panel`, `.toast`, `.side-guide-btn`, `.progress-knob`, `.battery-warning`, `.perf-switch` 등 남아 있던 모든 버튼·입력·카드의 `box-shadow: none !important` 와 `transition/animation: none !important` 를 적용한다",
+        "무한 펄스 애니메이션은 보일 때만 — `searchPulse`·`pillPulse` 는 `.search-results-panel[hidden]`·`.search-results-panel.is-closing`·`.now-pill[hidden]`·`.now-sheet:not(.open) .now-pill.loading`·`html[data-idle=\"1\"]` 에서 `animation: none !important` 로 완전히 정지한다. 저사양 모드에서도 두 펄스를 모두 끈다",
+        "진행률 막대 합성 전용 갱신 — `.progress-fill`·`.mini-progress-fill` 을 `width: 0%` 대신 `width: 100%; transform: scaleX(0); transform-origin: left center;` 로 바꾸고, `renderProgress()` 가 `scaleX(...)` 만 갱신한다. `progressPaint` 캐시로 초·퍼센트·슬라이더 값이 그대로면 DOM 을 건드리지 않고, `progressTick()` 은 재생 중·뮤직 탭·화면 표시 중일 때만 돈다 (2560×1440 레이아웃 스래시 방지)",
+        "풀스크린 그라데이션 제거 — 로그인 게이트 `.login-gate::before` 의 100vw×100vh `radial-gradient` 2겹을 `background: var(--bg)` 단색으로 바꾸고, 라이트 모드 `body` 의 `fixed` 고정 그라데이션도 `#eef2f8` 단색 배경이 이기도록 덮었다 (`CSS.supports` 분기 없음)",
+        "테스트 — `test_dashboard_14_2_sidebar_feature_guide_contrast_and_gpu_traps` 추가 (탭별 nav-desc 문구·모바일 숨김·기이드 토글·다크/라이트 대비 규칙·조건부 backdrop-filter·translateZ(0)·lite display/box-shadow·숨김/유휴 펄스 정지·scaleX 진행률·radial-gradient 부재 + QuickJS 부팅 스모크와 사이드 가이드 클릭 토글 확인). 13.0 테스트의 backdrop-filter·ambient-layer 단언도 새 구조에 맞게 갱신",
+        "버전 14.2 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟒.𝟐) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신"
+      ]
+    },
+    {
       "id": "v14.1",
       "version": "14.1",
       "tag": "업데이트",

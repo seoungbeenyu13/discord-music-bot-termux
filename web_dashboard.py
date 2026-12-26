@@ -5602,7 +5602,7 @@ h2, h3, p { margin: 0; }
 /* Bot UI 13.4/14.1: 캔버스 해상도는 블러 강도에 맞춰 적응형 — 0% HD 원본 직행 · 1~9% 960×540 · 10%+ 최대 640×360 · 25%+ 240×135 */
 .ambient-layer {
   position: absolute; inset: -2%; background-size: cover; background-position: center; background-repeat: no-repeat;
-  contain: strict; transform: translate3d(0,0,0);
+  contain: strict; transform: translateZ(0);
   opacity: 0; transition: opacity 0.9s ease; pointer-events: none;
 }
 .ambient-layer.is-fading { will-change: opacity; }
@@ -5719,11 +5719,15 @@ h2, h3, p { margin: 0; }
   display: flex; flex-direction: column; gap: 4px;
   margin: 0; padding: 10px 14px 12px;
   background: var(--surface-dropdown);
-  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
   border: 1px solid var(--border-strong); border-top: 0;
   border-top-left-radius: 0; border-top-right-radius: 0; border-radius: 0 0 14px 14px;
   box-shadow: var(--glass-highlight), var(--shadow-dropdown);
   min-width: 0; transform-origin: top center;
+}
+/* Bot UI 14.2: 숨김·닫힘 상태에서는 backdrop-filter 를 아예 만들지 않는다 — 보일 때만 유리 블러 (GPU 100% 방지) */
+.search-results-panel:not([hidden]):not(.is-closing) {
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
 }
 /* Bot UI 13.0: 검색 결과 드롭다운이 열릴 때는 스프링으로 내려오고, 닫힐 때는 살짝 떠오르며 사라진다 */
 .search-results-panel:not([hidden]) { animation: searchDropIn var(--motion-dur, 300ms) var(--ease-spring) both; }
@@ -5752,6 +5756,16 @@ h2, h3, p { margin: 0; }
 .search-live-status:not([hidden])::before { animation: searchPulse 0.75s ease-in-out infinite alternate; }
 .search-live-status[hidden]::before { animation: none; }
 @keyframes searchPulse { from { opacity: 0.25; } to { opacity: 1; } }
+/* Bot UI 14.2: 무한 펄스는 실제로 보일 때만 — 숨김 패널·닫힌 시트·유휴(idle) 상태에서는 완전히 정지 */
+.search-results-panel[hidden] .search-live-status::before,
+.search-results-panel.is-closing .search-live-status::before,
+.now-pill[hidden]::before,
+.now-pill.loading[hidden]::before,
+.now-sheet:not(.open) .now-pill.loading::before,
+html[data-idle="1"] .search-live-status::before,
+html[data-idle="1"] .now-pill.loading::before {
+  animation: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
   .search-live-status::before { animation: none; }
   .search-results-panel .track-list { transition: none; }
@@ -5943,7 +5957,7 @@ h2, h3, p { margin: 0; }
 .pb-time.total { text-align: right; }
 .progress { position: relative; flex: 1 1 auto; height: 14px; display: flex; align-items: center; }
 .progress-track { position: relative; width: 100%; height: 3px; border-radius: 999px; background: var(--track-bg-strong); pointer-events: none; }
-.progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; border-radius: 999px; background: var(--white); }
+.progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; border-radius: 999px; background: var(--white); transform: scaleX(0); transform-origin: left center; }
 .progress-knob { position: absolute; top: 50%; left: 0%; width: 9px; height: 9px; border-radius: 50%; background: var(--white); transform: translate(-50%, -50%); box-shadow: 0 0 0 2px rgba(0,0,0,0.35); pointer-events: none; z-index: 1; transition: transform 0.12s ease; }
 .progress-range { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 2; -webkit-appearance: none; appearance: none; background: transparent; }
 .progress-range:disabled { cursor: default; }
@@ -6305,7 +6319,7 @@ __ADMIN_STYLE__
     opacity: 0; pointer-events: none;
   }
   .mini-progress { position: absolute; left: 0; top: 0; right: 0; height: 2px; background: var(--track-bg); }
-  .mini-progress-fill { height: 100%; width: 0%; background: var(--white); }
+  .mini-progress-fill { height: 100%; width: 100%; background: var(--white); transform: scaleX(0); transform-origin: left center; }
   .mini-inner { display: flex; align-items: center; gap: 8px; padding: 7px 8px 6px; min-width: 0; }
   .mini-player .pb-thumb { width: 36px; height: 36px; flex: 0 0 36px; border-radius: 7px; font-size: 14px; }
   .mini-player .pb-title { font-size: 0.8rem; }
@@ -6516,9 +6530,12 @@ __ADMIN_STYLE__
 /* ── Bot UI 12.0: ⚙️ 설정 모달 (테마 · 배경 효과 · 애니메이션 느낌 · 계정 · 로그아웃) ── */
 .settings-backdrop { position: fixed; inset: 0; z-index: 70; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.22s ease; }
 .settings-backdrop.open { opacity: 1; pointer-events: auto; }
-.settings-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(var(--motion-scale-from, 0.98)); width: min(92vw, 420px); max-height: 86vh; overflow-y: auto; background: var(--glass-sheen), var(--surface-modal); color: var(--text); border: 1px solid var(--glass-edge); border-radius: 20px; padding: 18px 18px 16px; box-shadow: var(--glass-rim), var(--shadow-sheet); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 0.22s ease, transform var(--motion-dur, 300ms) var(--ease-spring), visibility 0s linear var(--motion-dur, 300ms); }
+.settings-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(var(--motion-scale-from, 0.98)); width: min(92vw, 420px); max-height: 86vh; overflow-y: auto; background: var(--glass-sheen), var(--surface-modal); color: var(--text); border: 1px solid var(--glass-edge); border-radius: 20px; padding: 18px 18px 16px; box-shadow: var(--glass-rim), var(--shadow-sheet); backdrop-filter: none; -webkit-backdrop-filter: none; opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 0.22s ease, transform var(--motion-dur, 300ms) var(--ease-spring), visibility 0s linear var(--motion-dur, 300ms); }
 .settings-modal.open { opacity: 1; pointer-events: auto; visibility: visible; transform: translate(-50%, -50%) scale(1); transition: opacity 0.22s ease, transform var(--motion-dur, 300ms) var(--ease-spring), visibility 0s; }
+/* Bot UI 14.2: 설정 모달이 실제로 열려 있을 때만 backdrop-filter — 닫힌(visibility: hidden) 상태엔 블러 레이어 0 */
+.settings-modal.open:not(.is-closing) { backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); }
 .settings-modal.is-closing { pointer-events: none; }
+.settings-modal.is-closing { backdrop-filter: none; -webkit-backdrop-filter: none; }
 .settings-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .settings-head h2 { font-size: 1.05rem; font-weight: 800; }
 .settings-close { appearance: none; border: 0; background: var(--surface-hover); color: var(--muted); width: 32px; height: 32px; border-radius: 50%; cursor: pointer; font-size: 0.9rem; }
@@ -6671,6 +6688,19 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
 /* Bot UI 13.5: 저사양 모드 — 모바일 검색 FAB·입력 알약 그림자 제거, 오버레이 불투명 단색 */
 html[data-perf="lite"] .mobile-search-fab, html[data-perf="lite"] .msearch-pill, html[data-perf="lite"] .msearch-submit { box-shadow: none !important; }
 html[data-perf="lite"] .mobile-search-overlay { background: var(--bg); }
+/* Bot UI 14.2: 저사양 모드 — 남은 모든 카드·사이드바·플레이어 바·버튼·칩·인풋의 그림자·블러·애니메이션을 완전히 끈다 */
+html[data-perf="lite"] .search-input, html[data-perf="lite"] .select, html[data-perf="lite"] .btn-text, html[data-perf="lite"] .btn-x, html[data-perf="lite"] .side-settings-btn, html[data-perf="lite"] .settings-close, html[data-perf="lite"] .play-btn, html[data-perf="lite"] .pb-icon, html[data-perf="lite"] .mini-btn, html[data-perf="lite"] .mtab, html[data-perf="lite"] .st-refresh, html[data-perf="lite"] .news-row, html[data-perf="lite"] .news-back, html[data-perf="lite"] .mh-settings, html[data-perf="lite"] .search-btn, html[data-perf="lite"] .mtab-glass-pill, html[data-perf="lite"] .mini-player, html[data-perf="lite"] .now-sheet, html[data-perf="lite"] .settings-modal, html[data-perf="lite"] .search-results-panel, html[data-perf="lite"] .toast, html[data-perf="lite"] .side-guide-btn, html[data-perf="lite"] .side-guide-pop, html[data-perf="lite"] .progress-knob, html[data-perf="lite"] .battery-warning, html[data-perf="lite"] .perf-switch, html[data-perf="lite"] .perf-switch::after, html[data-perf="lite"] .news-head, html[data-perf="lite"] .panel-head {
+  box-shadow: none !important;
+}
+html[data-perf="lite"] .btn-white, html[data-perf="lite"] .btn-ghost, html[data-perf="lite"] .btn-add, html[data-perf="lite"] .btn-text, html[data-perf="lite"] .btn-x, html[data-perf="lite"] .nav-btn, html[data-perf="lite"] .side-settings-btn, html[data-perf="lite"] .side-guide-btn, html[data-perf="lite"] .settings-close, html[data-perf="lite"] .play-btn, html[data-perf="lite"] .pb-icon, html[data-perf="lite"] .mini-btn, html[data-perf="lite"] .mtab, html[data-perf="lite"] .st-refresh, html[data-perf="lite"] .news-row, html[data-perf="lite"] .news-back, html[data-perf="lite"] .mh-settings, html[data-perf="lite"] .search-btn, html[data-perf="lite"] .card, html[data-perf="lite"] .stat-card, html[data-perf="lite"] .sidebar, html[data-perf="lite"] .topbar, html[data-perf="lite"] .player-bar {
+  transition: none !important; animation: none !important;
+}
+html[data-perf="lite"] .ambient-bg, html[data-perf="lite"] .ambient-layer, html[data-perf="lite"] .ambient-scrim {
+  display: none !important; animation: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+html[data-perf="lite"] .search-live-status::before, html[data-perf="lite"] .now-pill::before {
+  animation: none !important;
+}
 /* 버튼·카드: 닿으면 살짝 들리고 누르면 짧게 눌리는 촉감 — 애니메이션 느낌(--motion-*)에 따라 확실히 달라진다 */
 .btn-white, .btn-ghost, .btn-add, .btn-text, .btn-x, .nav-btn, .side-settings-btn, .settings-close, .play-btn, .pb-icon, .mini-btn, .mtab, .st-refresh, .news-row, .news-back, .mh-settings {
   transition: transform var(--motion-dur, 300ms) var(--ease-spring), background-color 0.2s ease, background-position 0.4s var(--ease-spring), color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
@@ -6699,7 +6729,10 @@ html[data-perf="lite"] .mobile-search-overlay { background: var(--bg); }
 
 /* ── Bot UI 13.1: Apple Light Liquid Glass — 라이트 모드 전면 개편 (GPU 블러 0 · 순수 CSS 그라데이션·테두리·그림자) ── */
 [data-theme="light"] body { background: linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%) fixed; }
+/* Bot UI 14.2: 풀스크린 고정 그라데이션 재래스터 제거 — 라이트 모드도 단색 배경 (위 줄은 기록용으로 남기고 실제 배경은 단색이 이긴다) */
+[data-theme="light"] body { background: #eef2f8; }
 [data-theme="light"] .ambient-bg { background: linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%); }
+[data-theme="light"] .ambient-bg { background: #eef2f8; }
 [data-theme="light"] .sidebar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), inset -1px 0 0 rgba(15,23,42,0.04), 12px 0 30px rgba(15,23,42,0.07); }
 [data-theme="light"] .topbar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 8px 22px rgba(15,23,42,0.07); }
 [data-theme="light"] .player-bar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 -8px 24px rgba(15,23,42,0.07); }
@@ -6786,6 +6819,67 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   .idle-pill { bottom: calc(118px + env(safe-area-inset-bottom, 0px)); right: 10px; font-size: 0.68rem; padding: 4px 10px; }
 }
 
+/* ── Bot UI 14.2: 사이드바 탭별 한 줄 설명 + 기능 안내 + 초투명 Liquid Glass 가독성 ── */
+.nav-btn .nav-text { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; flex: 1 1 auto; line-height: 1.2; }
+.nav-btn .nav-label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; line-height: 1.2; }
+.nav-desc {
+  display: block; max-width: 100%; font-size: 0.64rem; font-weight: 600; letter-spacing: -0.015em;
+  line-height: 1.25; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nav-btn.active .nav-desc { color: rgba(255, 255, 255, 0.88); }
+/* "이 대시보드에서 할 수 있는 것" 접이식 안내 */
+.side-guide { flex: 0 0 auto; }
+.side-guide-btn {
+  appearance: none; display: flex; align-items: center; gap: 5px; width: 100%; padding: 5px 8px;
+  border-radius: 9px; border: 1px dashed var(--border-strong); background: transparent;
+  color: var(--muted); font-size: 0.68rem; font-weight: 700; line-height: 1.25; cursor: pointer;
+  text-align: left; white-space: normal; word-break: keep-all;
+}
+.side-guide-btn:hover, .side-guide-btn.open { background: var(--surface-hover); color: var(--text); }
+.side-guide-icon { font-size: 0.74rem; flex: 0 0 auto; }
+.side-guide-pop {
+  margin-top: 5px; padding: 7px 9px; border-radius: 10px; max-height: 168px; overflow-y: auto;
+  background: var(--surface-card); border: 1px solid var(--border); font-size: 0.67rem; line-height: 1.45;
+}
+.side-guide-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.side-guide-list li { display: flex; gap: 5px; align-items: baseline; }
+.side-guide-list b { flex: 0 0 auto; font-weight: 800; color: var(--text); }
+/* 초투명 Liquid Glass 위에서도 사이드바 글자가 또렷하게 읽히도록 다크 모드 대비 보강 + 부드러운 그림자 */
+.side-label, .nav-btn, .nav-item, .nav-desc, .brand-sub, .bot-sub, .side-account-sub, .sync, .side-foot, .side-guide-btn, .side-guide-pop {
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+}
+.side-label { color: rgba(255, 255, 255, 0.94); }
+.nav-btn, .nav-item { color: rgba(255, 255, 255, 0.92); }
+.nav-btn.active { color: #ffffff; }
+.nav-desc { color: rgba(255, 255, 255, 0.82); }
+.brand-sub, .bot-sub, .side-account-sub { color: rgba(255, 255, 255, 0.86); }
+.side-foot { color: rgba(255, 255, 255, 0.90); }
+.sync { color: rgba(255, 255, 255, 0.84); }
+.side-guide-btn { color: rgba(255, 255, 255, 0.90); }
+.side-guide-pop { color: rgba(255, 255, 255, 0.88); }
+.side-guide-list b { color: #ffffff; }
+/* 라이트 모드 — 무거운 그림자 없이 짙은 슬레이트 글씨로 안전하게 대비 확보 */
+[data-theme="light"] .nav-btn.active .nav-desc { color: #334155; }
+[data-theme="light"] .side-label, [data-theme="light"] .nav-btn, [data-theme="light"] .nav-item,
+[data-theme="light"] .nav-desc, [data-theme="light"] .brand-sub, [data-theme="light"] .bot-sub,
+[data-theme="light"] .side-account-sub, [data-theme="light"] .sync, [data-theme="light"] .side-foot,
+[data-theme="light"] .side-guide-btn, [data-theme="light"] .side-guide-pop {
+  text-shadow: none;
+}
+[data-theme="light"] .side-label { color: #334155; }
+[data-theme="light"] .nav-btn, [data-theme="light"] .nav-item { color: #1e293b; }
+[data-theme="light"] .nav-btn.active { color: #0f172a; }
+[data-theme="light"] .nav-desc { color: #475569; }
+[data-theme="light"] .brand-sub, [data-theme="light"] .bot-sub, [data-theme="light"] .side-account-sub { color: #475569; }
+[data-theme="light"] .side-foot { color: #1e293b; }
+[data-theme="light"] .sync { color: #475569; }
+[data-theme="light"] .side-guide-btn { color: #1e293b; border-color: rgba(15,23,42,0.22); }
+[data-theme="light"] .side-guide-pop { color: #334155; background: rgba(255,255,255,0.92); }
+[data-theme="light"] .side-guide-list b { color: #0f172a; }
+@media (max-width: 640px) {
+  .nav-desc, .side-guide { display: none; }
+}
+
 </style>
 </head>
 <body>
@@ -6806,7 +6900,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
           <div class="brand-title" id="bot-name">__BOT_NAME__</div>
           <span class="ver-badge" id="version-badge">__VERSION_BADGE__</span>
         </div>
-        <div class="brand-sub"><span class="brand-role">Web Controller</span></div>
+        <div class="brand-sub bot-sub"><span class="brand-role">Web Controller</span></div>
       </div>
     </div>
     <div class="side-label">접속 서버</div>
@@ -6815,23 +6909,44 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     </div>
     <nav class="nav" aria-label="대시보드 탭">
       <span class="nav-glass-pill" id="nav-glass-pill" aria-hidden="true"></span>
-      <button type="button" class="nav-btn active" data-tab="music">
+      <button type="button" class="nav-btn nav-item active" data-tab="music">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-        <span>뮤직 대시보드</span>
+        <span class="nav-text">
+          <span class="nav-label">뮤직 대시보드</span>
+          <span class="nav-desc">검색 · 대기열 · 재생 제어</span>
+        </span>
       </button>
-      <button type="button" class="nav-btn" data-tab="news">
+      <button type="button" class="nav-btn nav-item" data-tab="news">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
-        <span class="nav-label">소식<span class="red-dot nav-dot" id="news-dot" aria-label="새 소식" hidden></span></span>
+        <span class="nav-text">
+          <span class="nav-label">소식<span class="red-dot nav-dot" id="news-dot" aria-label="새 소식" hidden></span></span>
+          <span class="nav-desc">업데이트 내역 · 공지</span>
+        </span>
       </button>
-      <button type="button" class="nav-btn" data-tab="status">
+      <button type="button" class="nav-btn nav-item" data-tab="status">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="12" width="3.4" height="8" rx="1"/><rect x="10.3" y="7" width="3.4" height="13" rx="1"/><rect x="16.6" y="3.5" width="3.4" height="16.5" rx="1"/></svg>
-        <span>상태</span>
+        <span class="nav-text">
+          <span class="nav-label">상태</span>
+          <span class="nav-desc">72시간 가동률 · 핑</span>
+        </span>
       </button>
-      <button type="button" class="nav-btn" data-tab="admin">
+      <button type="button" class="nav-btn nav-item" data-tab="admin">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.1-7 10-4.1-1.9-7-5.6-7-10V6l7-3z"/></svg>
-        <span class="nav-label">관리 페이지<span class="red-dot nav-dot" id="admin-update-dot" aria-label="새 업데이트" hidden></span></span>
+        <span class="nav-text">
+          <span class="nav-label">관리 페이지<span class="red-dot nav-dot" id="admin-update-dot" aria-label="새 업데이트" hidden></span></span>
+          <span class="nav-desc">배터리 · 재시작 · 권한</span>
+        </span>
       </button>
     </nav>
+    <div class="side-guide">
+      <button type="button" class="side-guide-btn" id="side-guide-btn" aria-expanded="false" aria-controls="side-guide-pop">
+        <span class="side-guide-icon" aria-hidden="true">💡</span>
+        <span>이 대시보드에서 할 수 있는 것</span>
+      </button>
+      <div class="side-guide-pop" id="side-guide-pop" role="region" aria-label="이 대시보드에서 할 수 있는 것" hidden>
+        <ul class="side-guide-list">__SIDE_GUIDE_ITEMS__</ul>
+      </div>
+    </div>
     <div class="side-foot">
       <div class="side-account" id="side-account" hidden>
         <div class="avatar" id="side-account-avatar"><span aria-hidden="true">👤</span></div>
@@ -7362,6 +7477,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   var panels = Array.prototype.slice.call(document.querySelectorAll("[data-panel]"));
   // Bot UI 13.1: 지금 보이는 탭 — 숨은 탭의 진행률·가동시간 틱을 통째로 건너뛴다
   var activeTab = "music";
+  // Bot UI 14.2: 진행률 그리기 캐시 — 부트 초반 activateTab(initialTab) → renderProgress() 가 먼저 불려도 안전하도록 여기서 초기화한다
+  var progressPaint = { pct: "", elapsed: null, total: null };
   function activateTab(name) {
     activeTab = name;
     tabButtons.forEach(function (btn) {
@@ -7421,6 +7538,27 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(scheduleNavGlassPill).catch(function () {});
     }
+  }
+
+  // ----- Bot UI 14.2: 사이드바 "이 대시보드에서 할 수 있는 것" 접이식 기능 안내 -----
+  var sideGuideBtn = $("side-guide-btn");
+  var sideGuidePop = $("side-guide-pop");
+  function setSideGuideOpen(open) {
+    if (!sideGuideBtn || !sideGuidePop) { return; }
+    sideGuidePop.hidden = !open;
+    sideGuideBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    sideGuideBtn.classList.toggle("open", !!open);
+  }
+  if (sideGuideBtn && sideGuidePop) {
+    setSideGuideOpen(false);
+    sideGuideBtn.addEventListener("click", function () {
+      setSideGuideOpen(sideGuideBtn.getAttribute("aria-expanded") !== "true");
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev && ev.key === "Escape" && sideGuideBtn.getAttribute("aria-expanded") === "true") {
+        setSideGuideOpen(false);
+      }
+    });
   }
 
   // ----- Bot UI 13.0: 모바일 하단 탭 바 Liquid Glass 알약(#mtab-glass-pill) + 좌우 스와이프 글라이드 -----
@@ -8754,6 +8892,9 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     progress.paused = !!player.is_paused;
     renderProgress();
   }
+  // Bot UI 14.2: 진행률 다시 그리기 — 실제로 바뀐 값만 DOM 에 쓰고,
+  // 채워지는 막대는 width %(레이아웃) 대신 transform: scaleX()(합성만) 로 칠한다
+  // (2560×1440 창에서 1초마다 레이아웃 스래시가 나지 않게). progressPaint 는 부트 안전을 위해 위에서 초기화한다.
   function renderProgress() {
     var elapsed = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
     if (progress.duration > 0) { elapsed = Math.min(elapsed, progress.duration); }
@@ -8771,34 +8912,46 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     var knob = $("progress-knob");
     var elapsedText = fmtClock(shown);
     var totalText = progress.live ? "LIVE" : fmtClock(progress.duration);
-    if (elapsedEl) { elapsedEl.textContent = elapsedText; }
-    if (totalEl) { totalEl.textContent = totalText; }
     var pct = progress.duration > 0 ? Math.max(0, Math.min(100, shown / progress.duration * 100)) : 0;
-    if (fill) { fill.style.width = pct + "%"; }
-    if (knob) { knob.style.left = pct + "%"; }
-    var miniFill = $("mini-progress-fill");
-    if (miniFill) { miniFill.style.width = pct + "%"; }
-    var sheetElapsed = $("sheet-elapsed");
-    if (sheetElapsed) { sheetElapsed.textContent = elapsedText; }
-    var sheetTotal = $("sheet-total");
-    if (sheetTotal) { sheetTotal.textContent = totalText; }
-    var sheetFill = $("sheet-progress-fill");
-    if (sheetFill) { sheetFill.style.width = pct + "%"; }
-    var sheetKnob = $("sheet-progress-knob");
-    if (sheetKnob) { sheetKnob.style.left = pct + "%"; }
+    var pctKey = pct.toFixed(2);
+    if (pctKey !== progressPaint.pct) {
+      progressPaint.pct = pctKey;
+      var scale = "scaleX(" + (pct / 100).toFixed(4) + ")";
+      if (fill) { fill.style.transform = scale; }
+      if (knob) { knob.style.left = pctKey + "%"; }
+      var miniFill = $("mini-progress-fill");
+      if (miniFill) { miniFill.style.transform = scale; }
+      var sheetFill = $("sheet-progress-fill");
+      if (sheetFill) { sheetFill.style.transform = scale; }
+      var sheetKnob = $("sheet-progress-knob");
+      if (sheetKnob) { sheetKnob.style.left = pctKey + "%"; }
+    }
+    if (elapsedText !== progressPaint.elapsed) {
+      progressPaint.elapsed = elapsedText;
+      if (elapsedEl) { elapsedEl.textContent = elapsedText; }
+      var sheetElapsed = $("sheet-elapsed");
+      if (sheetElapsed) { sheetElapsed.textContent = elapsedText; }
+    }
+    if (totalText !== progressPaint.total) {
+      progressPaint.total = totalText;
+      if (totalEl) { totalEl.textContent = totalText; }
+      var sheetTotal = $("sheet-total");
+      if (sheetTotal) { sheetTotal.textContent = totalText; }
+    }
     var hasCur = !!(state.status && state.status.player && state.status.player.current);
     var seekable = hasCur && progress.duration > 0 && !progress.live;
+    var maxStr = seekable ? String(progress.duration) : "0";
+    var valStr = seekable ? String(Math.max(0, Math.min(progress.duration, elapsed))) : "0";
     ["seek-slider", "sheet-seek-slider"].forEach(function (id) {
       var slider = $(id);
       if (!slider) { return; }
+      if (slider.disabled !== !seekable) { slider.disabled = !seekable; }
       if (!seekable) {
-        slider.disabled = true;
-        slider.value = "0";
+        if (slider.value !== "0") { slider.value = "0"; }
         return;
       }
-      slider.disabled = false;
-      slider.max = String(progress.duration);
-      if (!dragging) { slider.value = String(Math.max(0, Math.min(progress.duration, elapsed))); }
+      if (slider.max !== maxStr) { slider.max = maxStr; }
+      if (!dragging && slider.value !== valStr) { slider.value = valStr; }
     });
   }
   // Bot UI 13.1: 250ms → 1000ms. 숨김 탭·다른 탭·일시정지 상태에서는 아예 건너뛴다
@@ -11602,6 +11755,8 @@ LOGIN_GATE_HTML = """<!DOCTYPE html>
   --login-glow-2: rgba(168,85,247,0.10);
 }
 [data-theme="light"] body { background: linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%) fixed; }
+/* Bot UI 14.2: 로그인 게이트 풀스크린 고정 그라데이션 제거 — 단색 배경 (GPU 0%) */
+[data-theme="light"] body { background: #eef2f8; }
 [data-theme="light"] .login-card { background: var(--surface-card); border-color: rgba(15,23,42,0.09); box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 18px 48px rgba(15,23,42,0.12); }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -11619,9 +11774,8 @@ button { font-family: inherit; }
 }
 .login-gate::before {
   content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
-  background:
-    radial-gradient(56vmax 42vmax at 50% 18%, var(--login-glow) 0%, transparent 68%),
-    radial-gradient(40vmax 34vmax at 86% 92%, var(--login-glow-2) 0%, transparent 70%);
+  /* Bot UI 14.2: 100vw×100vh 를 덮던 거대 방사형 그라데이션 2겹을 제거 — 풀스크린 합성 비용 0 의 단색 배경만 둔다 */
+  background: var(--bg);
 }
 .login-theme-toggle {
   position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); right: calc(14px + env(safe-area-inset-right, 0px)); z-index: 2;
@@ -11760,6 +11914,21 @@ def render_login_gate_html(
     )
 
 
+# Bot UI 14.2: 사이드바 "이 대시보드에서 할 수 있는 것" 안내 문구 — 공개 화면에는 관리자 전용 하드웨어·제어 문구를 넣지 않는다
+SIDE_GUIDE_ITEMS_ADMIN = (
+    '<li><b>뮤직</b><span>노래 검색·추가 · 재생/일시정지 · 스킵 · 볼륨 · 대기열</span></li>'
+    '<li><b>소식</b><span>버전별 업데이트 내역 · 관리자 공지</span></li>'
+    '<li><b>상태</b><span>72시간 가동률 · 연속 가동 시간 · 핑</span></li>'
+    '<li><b>관리</b><span>배터리 · RAM · 저장공간 · 봇 재시작 · 업데이트 · 허용 사용자 (관리자)</span></li>'
+)
+SIDE_GUIDE_ITEMS_PUBLIC = (
+    '<li><b>뮤직</b><span>노래 검색·추가 · 재생/일시정지 · 스킵 · 볼륨 · 대기열</span></li>'
+    '<li><b>소식</b><span>버전별 업데이트 내역 · 공지</span></li>'
+    '<li><b>상태</b><span>72시간 가동률 · 연속 가동 시간 · 핑</span></li>'
+    '<li><b>관리</b><span>관리자 비밀번호로 로그인하면 서버 상태와 봇 제어 기능이 열려요</span></li>'
+)
+
+
 def render_dashboard_html(
     version_text: str, *, authenticated: bool, bot_name: str = "Bot UI"
 ) -> str:
@@ -11786,6 +11955,7 @@ def render_dashboard_html(
             "__ADMIN_PANEL__": ADMIN_PANEL_AUTH_HTML,
             "__ADMIN_STYLE__": ADMIN_STYLE_CSS,
             "__ADMIN_SCRIPT__": ADMIN_SCRIPT_JS,
+            "__SIDE_GUIDE_ITEMS__": SIDE_GUIDE_ITEMS_ADMIN,
         }
     else:
         replacements = {
@@ -11795,6 +11965,7 @@ def render_dashboard_html(
             "__ADMIN_PANEL__": GATE_ADMIN_HTML,
             "__ADMIN_STYLE__": "",
             "__ADMIN_SCRIPT__": "",
+            "__SIDE_GUIDE_ITEMS__": SIDE_GUIDE_ITEMS_PUBLIC,
         }
     page = DASHBOARD_PAGE_HTML
     for token, value in replacements.items():
