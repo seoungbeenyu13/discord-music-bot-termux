@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "10.3"
+DEFAULT_BOT_UI_VERSION = "10.4"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.4)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 10.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 10.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -5348,6 +5348,17 @@ class GuildState:
 UPDATE_OWNER_ONLY_MESSAGE = "봇 주인만 사용할 수 있는 명령어예요."
 UPDATE_ALREADY_LATEST_MESSAGE = "이미 최신 버전이에요."
 
+# 봇 주인 전용 재시작 (?재시작) — git pull 없이 봇만 재시작 (?업데이트 와 같은 권한)
+RESTART_ANNOUNCE_MESSAGE = "🔄 봇을 재시작할게요."
+RESTART_FAILED_MESSAGE = (
+    "❌ 봇을 재시작하지 못했어요. 터미널에서 봇을 다시 켜 주세요. ({detail})"
+)
+
+# 음성 채널 입장 (?입장) — 봇을 호출자가 있는 음성 채널로 부른다
+JOIN_NO_VOICE_MESSAGE = "먼저 음성 채널에 들어가 주세요."
+JOIN_ALREADY_MESSAGE = "이미 같은 음성 채널에 있어요."
+JOIN_SUCCESS_MESSAGE = "🔊 **{channel}** 채널에 입장했어요."
+
 # 진행률 구간 (fetch 0~85%):
 #   Enumerating 0~5% → Counting 5~15% → Compressing 15~30%
 #   → Receiving 30~75% → Resolving 75~85%
@@ -7725,6 +7736,41 @@ class MusicBot(commands.Bot):
             await safe_send(ctx, f"❌ 음성 채널에 연결하지 못했어요: {exc}")
             return None
 
+    async def handle_join(self, ctx: commands.Context) -> None:
+        """`?입장` — 봇을 호출자가 있는 음성 채널로 부르고 결과를 알려준다."""
+        guild = ctx.guild
+        if guild is None:
+            await safe_send(ctx, "서버에서만 사용할 수 있는 명령어예요.")
+            return
+        author = ctx.author
+        if (
+            not isinstance(author, discord.Member)
+            or author.voice is None
+            or author.voice.channel is None
+        ):
+            await safe_send(ctx, JOIN_NO_VOICE_MESSAGE)
+            return
+
+        channel = author.voice.channel
+        vc = guild.voice_client
+        if vc is not None and vc.is_connected():
+            vc_channel = getattr(vc, "channel", None)
+            if vc_channel is not None and vc_channel.id == channel.id:
+                await safe_send(ctx, JOIN_ALREADY_MESSAGE)
+                return
+
+        # 이미 다른 채널에 있으면 ensure_voice 가 이동하고, 없으면 새로 연결한다.
+        # 권한 부족·연결 오류 안내는 ensure_voice 가 사용자에게 보낸다.
+        joined = await self.ensure_voice(ctx)
+        if joined is None:
+            return
+        await safe_send(
+            ctx,
+            JOIN_SUCCESS_MESSAGE.format(
+                channel=safe_plain_text(getattr(channel, "name", None), 50)
+            ),
+        )
+
     # ----- 임베드 -----
     def build_now_playing_embed(self, state: GuildState) -> discord.Embed:
         track = state.current
@@ -9426,7 +9472,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -9568,6 +9614,29 @@ class MusicBot(commands.Bot):
         except Exception:
             logger.exception("재시작 전 종료 정리 중 오류 — 그래도 재시작합니다")
         restart_process()
+
+    async def handle_restart(self, ctx: commands.Context) -> None:
+        """`?재시작` — git pull 없이 봇만 재시작한다 (?업데이트 허용 사용자와 같은 권한)."""
+        if not await self.is_update_allowed(ctx.author):
+            await safe_send(ctx, UPDATE_OWNER_ONLY_MESSAGE)
+            return
+        # 안내 메시지 전송이 실패해도 재시작 자체는 막지 않는다.
+        try:
+            await safe_send(ctx, RESTART_ANNOUNCE_MESSAGE)
+        except Exception as exc:
+            logger.warning("재시작 안내 메시지 전송 실패 — 무시하고 재시작: %s", exc)
+        # 재시작 후 시작 환영 메시지를 이 채널로 보내도록 기록한다 (?업데이트 와 동일).
+        channel_id = getattr(getattr(ctx, "channel", None), "id", None)
+        if channel_id is not None:
+            save_startup_channel_id(channel_id, self.status_file_path)
+        try:
+            await self.restart_after_update()
+        except Exception as exc:
+            logger.exception("봇 재시작 실패")
+            await safe_send(
+                ctx,
+                RESTART_FAILED_MESSAGE.format(detail=safe_plain_text(str(exc), 80)),
+            )
 
     async def handle_update(self, ctx: commands.Context, option: str = "") -> None:
         # `?업데이트 금지 @유저` · `?업데이트 해제 @유저` · `?업데이트 허용 @유저` 처럼
@@ -11115,6 +11184,7 @@ HELP_MUSIC_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
         ),
         False,
     ),
+    ("입장", "봇을 내 음성 채널로 부르기 (들어와, 소환)", True),
     ("나가기", "음성 채널에서 나가기", True),
 )
 
@@ -11175,6 +11245,14 @@ HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
         (
             "봇 주인 전용: ?업데이트 허용 해제 "
             "(업데이트금지, 업뎃해제, 업뎃금지, revokeupdate)"
+        ),
+        True,
+    ),
+    (
+        "재시작",
+        (
+            "봇 주인 전용(허용 지정 사용자 포함): 깃허브 최신 코드 받기 없이 "
+            "봇만 재시작 (restart, 리스타트, 리부트)"
         ),
         True,
     ),
@@ -11379,6 +11457,15 @@ async def leave_command(ctx: commands.Context) -> None:
 
 
 @bot.hybrid_command(
+    name="입장",
+    aliases=["들어와", "소환"],
+    description="봇을 지금 들어가 있는 음성 채널로 부르고 입장시킵니다.",
+)
+async def join_command(ctx: commands.Context) -> None:
+    await bot.handle_join(ctx)
+
+
+@bot.hybrid_command(
     name="단축어",
     aliases=["shortcut", "단축"],
     description="노래·플레이리스트를 짧은 명령어로 바로 재생하는 사용자별 개인 단축어를 설정합니다.",
@@ -11547,6 +11634,15 @@ async def update_allow_command(ctx: commands.Context, *, target: str = "") -> No
 @app_commands.describe(target="@멘션 또는 사용자 ID")
 async def update_revoke_command(ctx: commands.Context, *, target: str = "") -> None:
     await bot.handle_update_revoke(ctx, target)
+
+
+@bot.hybrid_command(
+    name="재시작",
+    aliases=["restart", "리스타트", "리부트"],
+    description="봇 주인 전용: 깃허브 업데이트 없이 봇만 재시작합니다. (?업데이트 허용 사용자 포함)",
+)
+async def restart_command(ctx: commands.Context) -> None:
+    await bot.handle_restart(ctx)
 
 
 @bot.hybrid_command(

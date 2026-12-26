@@ -3491,7 +3491,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 10.3"
+    assert lines[1] == "음악 명령어 · Bot UI 10.4"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3585,7 +3585,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 10.3"
+    assert embed.title == "음악 명령어 · Bot UI 10.4"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3611,6 +3611,7 @@ HELP_MUSIC_FIELDS = {
     "?볼륨 [0~100]",
     "?셔플",
     "?단축어 설정 <이름> <검색어|URL>",
+    "?입장",
     "?나가기",
 }
 HELP_FEATURE_FIELDS = {
@@ -3628,30 +3629,31 @@ HELP_FEATURE_FIELDS = {
     "?업데이트",
     "?업데이트허용 [@멘션|ID]",
     "?업데이트해제 <@멘션|ID>",
+    "?재시작",
 }
 
 
 def test_bot_ui_10_0_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "10.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.3"
-    assert bot_module.load_bot_ui_version() == "10.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 10.3"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*"
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "10.4"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.4"
+    assert bot_module.load_bot_ui_version() == "10.4"
+    assert bot_module.format_bot_ui_version() == "Bot UI 10.4"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 10.3"
+    assert embed.title == "음악 명령어 · Bot UI 10.4"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
     assert set(fields) == HELP_MUSIC_FIELDS
-    assert len(fields) == 11
+    assert len(fields) == 12
     # 기본값(인자 없음)도 음악 탭이다
     assert set(_embed_fields(bot_module.build_help_embed())) == HELP_MUSIC_FIELDS
     # 기능 명령어는 음악 탭에 없다
@@ -3670,12 +3672,12 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 10.3"
+    assert embed.title == "기능 명령어 · Bot UI 10.4"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
     assert set(fields) == HELP_FEATURE_FIELDS
-    assert len(fields) == 14
+    assert len(fields) == 15
     # 음악 명령어는 기능 탭에 없다
     assert not (set(fields) & HELP_MUSIC_FIELDS)
     for music_name in ("?재생", "?스킵", "?나가기", "?대기열", "?볼륨", "?단축어"):
@@ -3704,7 +3706,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 10.3"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 10.4"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3715,24 +3717,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 10.3"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 10.4"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 10.3", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 10.3", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 10.3", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 10.3", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 10.3", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 10.3", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 10.3", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 10.3", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 10.3", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 10.3", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 10.3", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 10.4", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 10.4", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -11147,7 +11149,7 @@ def test_handle_update_rejects_non_owner_without_git_or_restart(monkeypatch, tmp
 
 
 # ---------------------------------------------------------------------------
-# 10-2) ?업데이트 허용 사용자 관리 (Bot UI 10.3)
+# 10-2) ?업데이트 허용 사용자 관리 (Bot UI 10.4)
 # ---------------------------------------------------------------------------
 def _make_update_allow_bot(monkeypatch, tmp_path, owner_id: int = 777):
     monkeypatch.delenv("UPDATE_ALLOWED_IDS", raising=False)
@@ -12261,6 +12263,380 @@ def test_readme_and_env_example_document_update_command_and_owner_env():
 
 
 # ---------------------------------------------------------------------------
+# 10-3) ?재시작 · ?입장 (Bot UI 10.4)
+# ---------------------------------------------------------------------------
+class _FakeJoinVoiceChannel:
+    """?입장 테스트용 음성 채널. connect 호출과 권한 확인을 기록한다."""
+
+    def __init__(
+        self,
+        channel_id=555,
+        name="일반",
+        connect_error=None,
+        can_connect=True,
+        can_speak=True,
+    ):
+        self.id = channel_id
+        self.name = name
+        self.connect_error = connect_error
+        self.connect_calls = []
+        self.permission_checks = []
+        self._perms = types.SimpleNamespace(connect=can_connect, speak=can_speak)
+
+    def permissions_for(self, member):
+        self.permission_checks.append(member)
+        return self._perms
+
+    async def connect(self, **kwargs):
+        self.connect_calls.append(kwargs)
+        if self.connect_error is not None:
+            raise self.connect_error
+        vc = FakeVoiceClient()
+        vc.channel = self
+        return vc
+
+
+class _FakeJoinVoiceClient(FakeVoiceClient):
+    """?입장 테스트용 음성 클라이언트 — move_to 기록."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.move_calls = []
+
+    async def move_to(self, channel) -> None:
+        self.move_calls.append(channel)
+        self.channel = channel
+
+
+class _FakeVoiceMember(discord.Member):
+    """isinstance(author, discord.Member) 를 통과하는 가짜 멤버."""
+
+    def __init__(self, channel=None, member_id: int = 1, name: str = "tester") -> None:
+        self._fake_voice = types.SimpleNamespace(channel=channel)
+        self._fake_id = member_id
+        self._fake_name = name
+
+    @property
+    def voice(self):
+        return self._fake_voice
+
+    @property
+    def id(self):
+        return self._fake_id
+
+    @property
+    def display_name(self):
+        return self._fake_name
+
+    @property
+    def name(self):
+        return self._fake_name
+
+
+class _FakeJoinGuild:
+    def __init__(self, guild_id: int = 350, vc=None, me=None) -> None:
+        self.id = guild_id
+        self.voice_client = vc
+        self.me = me
+
+
+def test_restart_and_join_commands_registered_as_hybrid_with_aliases(
+    registered_bot, monkeypatch
+):
+    restart = registered_bot.get_command("재시작")
+    assert restart is not None and restart.name == "재시작"
+    assert set(restart.aliases) == {"restart", "리스타트", "리부트"}
+    assert isinstance(restart, discord.ext.commands.HybridCommand)
+    assert restart.app_command is not None
+    assert restart.app_command.name == "재시작"
+    assert registered_bot.tree.get_command("재시작") is not None
+
+    join = registered_bot.get_command("입장")
+    assert join is not None and join.name == "입장"
+    assert set(join.aliases) == {"들어와", "소환"}
+    assert isinstance(join, discord.ext.commands.HybridCommand)
+    assert join.app_command is not None
+    assert join.app_command.name == "입장"
+    assert registered_bot.tree.get_command("입장") is not None
+
+    # 별칭이 다른 명령과 겹치지 않는다 (?join 은 기존 ?참가 별칭으로 남는다)
+    owners = {}
+    for existing in registered_bot.commands:
+        for alias in [existing.name, *existing.aliases]:
+            owners.setdefault(alias, set()).add(existing.name)
+    assert owners["재시작"] == {"재시작"}
+    assert owners["restart"] == {"재시작"}
+    assert owners["입장"] == {"입장"}
+    assert owners["들어와"] == {"입장"}
+    assert owners["소환"] == {"입장"}
+    assert owners["join"] == {"참가"}
+
+    called = []
+
+    async def fake_handle_restart(context):
+        called.append(("restart", None))
+
+    async def fake_handle_join(context):
+        called.append(("join", None))
+
+    monkeypatch.setattr(registered_bot, "handle_restart", fake_handle_restart)
+    monkeypatch.setattr(registered_bot, "handle_join", fake_handle_join)
+
+    for content in ["?재시작", "?restart", "?리스타트", "?리부트"]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid, content
+        assert ctx.command.name == "재시작"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert called[-1] == ("restart", None)
+
+    for content in ["?입장", "?들어와", "?소환"]:
+        ctx = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert ctx.valid, content
+        assert ctx.command.name == "입장"
+        asyncio.run(registered_bot.invoke(ctx))
+        assert called[-1] == ("join", None)
+
+    for reserved in ["재시작", "restart", "입장", "들어와", "소환"]:
+        display, error = bot_module.validate_shortcut_name(reserved)
+        assert display is None
+        assert "이미 있는 명령어" in error
+
+
+def test_handle_restart_rejects_non_allowed_user_without_restart(monkeypatch, tmp_path):
+    bot = _make_update_allow_bot(monkeypatch, tmp_path, owner_id=777)
+    restarts = []
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    async def fail_git(*args, **kwargs):
+        raise AssertionError("?재시작 에서 git 을 실행하면 안 됨")
+
+    monkeypatch.setattr(bot_module, "_run_git", fail_git)
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fail_git)
+
+    ctx = FakeContext(FakeGuild(351, FakeVoiceClient()))
+    ctx.author.id = 300
+    # 서버 관리자 권한이 있어도 ?재시작 은 ?업데이트 허용 사용자만 쓸 수 있다
+    ctx.author.guild_permissions = types.SimpleNamespace(
+        administrator=True, manage_guild=True
+    )
+
+    asyncio.run(bot.handle_restart(ctx))
+
+    assert ctx.sent[-1][0][0] == "봇 주인만 사용할 수 있는 명령어예요."
+    assert len(ctx.sent) == 1
+    assert restarts == []
+
+
+def test_handle_restart_owner_announces_and_restarts_without_git(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path, owner_id=777)
+    restarts = []
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    async def fail_git(*args, **kwargs):
+        raise AssertionError("git pull/fetch 를 실행하면 안 됨")
+
+    monkeypatch.setattr(bot_module, "_run_git", fail_git)
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fail_git)
+
+    ctx = FakeContext(
+        FakeGuild(352, FakeVoiceClient()), channel=FakeChannel(4242)
+    )
+    ctx.author.id = 777
+
+    asyncio.run(bot.handle_restart(ctx))
+
+    assert restarts == ["restart"]
+    assert ctx.sent[0][0][0] == "🔄 봇을 재시작할게요."
+    record = bot_module.read_status_record(bot.status_file_path)
+    assert record["startup_channel_id"] == 4242
+    assert "stopped_at" in record
+
+
+def test_handle_restart_allows_listed_and_env_users(monkeypatch, tmp_path):
+    bot = _make_update_allow_bot(monkeypatch, tmp_path, owner_id=777)
+    bot_module.save_update_allowed_ids({100}, bot.update_allowed_users_path)
+    monkeypatch.setenv("UPDATE_ALLOWED_IDS", "200")
+    restarts = []
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    listed_ctx = FakeContext(FakeGuild(353, FakeVoiceClient()))
+    listed_ctx.author.id = 100
+    asyncio.run(bot.handle_restart(listed_ctx))
+    assert listed_ctx.sent[0][0][0] == "🔄 봇을 재시작할게요."
+    assert restarts == ["restart"]
+
+    env_ctx = FakeContext(FakeGuild(354, FakeVoiceClient()))
+    env_ctx.author.id = 200
+    asyncio.run(bot.handle_restart(env_ctx))
+    assert env_ctx.sent[0][0][0] == "🔄 봇을 재시작할게요."
+    assert restarts == ["restart", "restart"]
+
+
+def test_handle_restart_send_failure_does_not_block_restart(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path, owner_id=777)
+    restarts = []
+    monkeypatch.setattr(bot_module, "restart_process", lambda: restarts.append("restart"))
+
+    ctx = FakeContext(FakeGuild(355, FakeVoiceClient()), channel=None)
+    ctx.author.id = 777
+    ctx.send_error = RuntimeError("send boom")
+
+    asyncio.run(bot.handle_restart(ctx))
+
+    assert restarts == ["restart"]
+    assert ctx.sent == []
+
+
+def test_handle_restart_failure_reports_friendly_message(monkeypatch, tmp_path):
+    bot = _make_owner_update_bot(monkeypatch, tmp_path, owner_id=777)
+
+    async def failing_restart():
+        raise RuntimeError("restart boom")
+
+    monkeypatch.setattr(bot, "restart_after_update", failing_restart)
+
+    ctx = FakeContext(FakeGuild(356, FakeVoiceClient()))
+    ctx.author.id = 777
+
+    asyncio.run(bot.handle_restart(ctx))
+
+    assert ctx.sent[0][0][0] == "🔄 봇을 재시작할게요."
+    assert ctx.sent[-1][0][0].startswith("❌ 봇을 재시작하지 못했어요.")
+    assert "restart boom" in ctx.sent[-1][0][0]
+
+
+def test_handle_join_without_voice_channel_asks_to_join_first():
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(_FakeJoinGuild())
+
+    # 음성 채널 정보가 없는 일반 사용자
+    asyncio.run(bot.handle_join(ctx))
+    assert ctx.sent[-1][0][0] == "먼저 음성 채널에 들어가 주세요."
+
+    # 음성 채널에 들어가 있지 않은 멤버
+    ctx2 = FakeContext(_FakeJoinGuild())
+    ctx2.author = _FakeVoiceMember(channel=None)
+    asyncio.run(bot.handle_join(ctx2))
+    assert ctx2.sent[-1][0][0] == "먼저 음성 채널에 들어가 주세요."
+
+
+def test_handle_join_connects_when_bot_is_not_in_voice():
+    bot = bot_module.MusicBot()
+    channel = _FakeJoinVoiceChannel(channel_id=601, name="노래방")
+    guild = _FakeJoinGuild(guild_id=357, vc=None, me=None)
+    ctx = FakeContext(guild)
+    ctx.author = _FakeVoiceMember(channel=channel)
+
+    asyncio.run(bot.handle_join(ctx))
+
+    assert len(channel.connect_calls) == 1
+    assert channel.connect_calls[0] == {
+        "timeout": 25.0,
+        "reconnect": True,
+        "self_deaf": True,
+    }
+    assert ctx.sent[-1][0][0] == "🔊 **노래방** 채널에 입장했어요."
+    assert len(ctx.sent) == 1
+
+
+def test_handle_join_reports_already_in_same_channel_without_reconnecting():
+    bot = bot_module.MusicBot()
+    channel = _FakeJoinVoiceChannel(channel_id=602, name="노래방")
+    vc = _FakeJoinVoiceClient()
+    vc.channel = channel
+    guild = _FakeJoinGuild(guild_id=358, vc=vc)
+    ctx = FakeContext(guild)
+    ctx.author = _FakeVoiceMember(channel=channel)
+
+    asyncio.run(bot.handle_join(ctx))
+
+    assert ctx.sent[-1][0][0] == "이미 같은 음성 채널에 있어요."
+    assert channel.connect_calls == []
+    assert vc.move_calls == []
+
+
+def test_handle_join_moves_bot_from_other_channel():
+    bot = bot_module.MusicBot()
+    other = _FakeJoinVoiceChannel(channel_id=603, name="다른방")
+    target = _FakeJoinVoiceChannel(channel_id=604, name="노래방")
+    vc = _FakeJoinVoiceClient()
+    vc.channel = other
+    guild = _FakeJoinGuild(guild_id=359, vc=vc)
+    ctx = FakeContext(guild)
+    ctx.author = _FakeVoiceMember(channel=target)
+
+    asyncio.run(bot.handle_join(ctx))
+
+    assert vc.move_calls == [target]
+    assert target.connect_calls == []
+    assert ctx.sent[-1][0][0] == "🔊 **노래방** 채널에 입장했어요."
+
+
+def test_handle_join_permission_denied_uses_ensure_voice_message():
+    bot = bot_module.MusicBot()
+    channel = _FakeJoinVoiceChannel(channel_id=605, name="노래방", can_connect=False)
+    guild = _FakeJoinGuild(guild_id=360, vc=None, me=object())
+    ctx = FakeContext(guild)
+    ctx.author = _FakeVoiceMember(channel=channel)
+
+    asyncio.run(bot.handle_join(ctx))
+
+    assert channel.connect_calls == []
+    assert len(ctx.sent) == 1
+    assert ctx.sent[-1][0][0].startswith("🎙️ 봇이 이 음성 채널에")
+    assert "권한" in ctx.sent[-1][0][0]
+
+
+def test_handle_join_connect_error_does_not_send_success():
+    bot = bot_module.MusicBot()
+    channel = _FakeJoinVoiceChannel(
+        channel_id=606,
+        name="노래방",
+        connect_error=discord.ClientException("connect boom"),
+    )
+    guild = _FakeJoinGuild(guild_id=361, vc=None, me=None)
+    ctx = FakeContext(guild)
+    ctx.author = _FakeVoiceMember(channel=channel)
+
+    asyncio.run(bot.handle_join(ctx))
+
+    assert len(ctx.sent) == 1
+    assert ctx.sent[-1][0][0] == "❌ 음성 채널에 연결하지 못했어요: connect boom"
+
+
+def test_handle_join_without_guild_says_server_only():
+    bot = bot_module.MusicBot()
+    ctx = FakeContext(None)
+
+    asyncio.run(bot.handle_join(ctx))
+
+    assert ctx.sent[-1][0][0] == "서버에서만 사용할 수 있는 명령어예요."
+
+
+def test_help_and_readme_document_restart_and_join_commands():
+    music = _embed_fields(bot_module.build_help_embed("music"))
+    assert "?입장" in music
+    for token in ("들어와", "소환"):
+        assert token in music["?입장"]
+    features = _embed_fields(bot_module.build_help_embed("features"))
+    assert "?재시작" in features
+    for token in ("restart", "리스타트", "리부트", "봇 주인 전용"):
+        assert token in features["?재시작"]
+
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    join_row = next(
+        line for line in readme.splitlines() if line.startswith("| `/입장`")
+    )
+    for token in ("`?입장`", "`?들어와`", "`?소환`", "음성 채널"):
+        assert token in join_row
+    restart_row = next(
+        line for line in readme.splitlines() if line.startswith("| `/재시작`")
+    )
+    for token in ("`?재시작`", "`?restart`", "`?리스타트`", "`?리부트`", "봇 주인 전용"):
+        assert token in restart_row
+
+
+# ---------------------------------------------------------------------------
 # 11) Bot UI 버전·시작 환영 메시지
 # ---------------------------------------------------------------------------
 def _make_greeting_bot(tmp_path):
@@ -12327,10 +12703,10 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
 
 def test_version_file_exists_with_10_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "10.3\n"
-    assert bot_module.load_bot_ui_version() == "10.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 10.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.3"
+    assert version_path.read_text(encoding="utf-8") == "10.4\n"
+    assert bot_module.load_bot_ui_version() == "10.4"
+    assert bot_module.format_bot_ui_version() == "Bot UI 10.4"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "10.4"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -12338,17 +12714,17 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     version_file.write_text("6.0\n", encoding="utf-8")
     assert bot_module.load_bot_ui_version(str(version_file)) == "6.0"
 
-    version_file.write_text("  10.3  \n\n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version(str(version_file)) == "10.3"
+    version_file.write_text("  10.4  \n\n", encoding="utf-8")
+    assert bot_module.load_bot_ui_version(str(version_file)) == "10.4"
 
     monkeypatch.setattr(bot_module, "VERSION_FILE", str(version_file))
-    assert bot_module.load_bot_ui_version() == "10.3"
+    assert bot_module.load_bot_ui_version() == "10.4"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "10.3"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "10.4"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "10.3"
+    assert bot_module.load_bot_ui_version(str(missing)) == "10.4"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -12360,13 +12736,13 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
-    # version 생략 시 VERSION 파일(10.3)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*"
+    # version 생략 시 VERSION 파일(10.4)을 읽는다
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -12419,7 +12795,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -12458,7 +12834,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -12504,8 +12880,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"
     assert bot._startup_greeting_sent is True
 
 
@@ -12556,7 +12932,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟑*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟒*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -12627,7 +13003,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 10.3"
+    assert _embed_fields(embed)["버전"] == "Bot UI 10.4"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -12646,7 +13022,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "10.3" in readme
+    assert "10.4" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -12660,7 +13036,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟏𝟎.𝟑*" in env_example
+    assert "*𝟏𝟎.𝟒*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -13891,14 +14267,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 10.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 10.4)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 10.3)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 10.4)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -13944,7 +14320,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 10.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 10.4)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -13990,7 +14366,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 10.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 10.4)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -14024,7 +14400,7 @@ def test_recent_update_names_are_reserved_for_shortcuts():
 
 
 # ---------------------------------------------------------------------------
-# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 10.3)
+# 15) 한글 끝말잇기 (?끝말잇기 · ?참가 · Bot UI 10.4)
 # ---------------------------------------------------------------------------
 class FakeWordChainUser:
     def __init__(self, user_id: int, display_name: str = "tester", bot: bool = False):
