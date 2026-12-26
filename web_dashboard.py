@@ -30,6 +30,7 @@ import math
 import os
 import random
 import secrets as secrets_module
+import subprocess
 import time
 import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -2982,43 +2983,38 @@ def resolve_update_repo_dir(bot: Any = None) -> str:
     return DASHBOARD_BASE_DIR
 
 
-async def _run_git_quick(repo_dir: str, args: Sequence[str], timeout: float) -> str:
-    """짧은 git 명령의 첫 줄을 비동기로 읽는다 (timeout=4초 · 실패·시간 초과는 빈 문자열)."""
+def _run_git_quick_sync(repo_dir: str, args: Sequence[str], timeout: float) -> str:
+    """짧은 git 명령의 첫 줄을 동기로 읽는다 (실패·시간 초과는 빈 문자열)."""
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            "-C",
-            repo_dir,
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+        completed = subprocess.run(
+            ["git", "-C", repo_dir, *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
         )
     except Exception:
         return ""
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except Exception:
-            pass
+    if completed.returncode != 0:
         return ""
+    text = (completed.stdout or b"").decode("utf-8", "replace").strip()
+    return text.splitlines()[0].strip() if text else ""
+
+
+async def _run_git_quick(repo_dir: str, args: Sequence[str], timeout: float) -> str:
+    """짧은 git 명령의 첫 줄을 비동기로 읽는다 (timeout=4초 · 실패·시간 초과는 빈 문자열).
+
+    Bot UI 13.5: asyncio 서브프로세스 파이프(`create_subprocess_exec` / `proc.communicate()`)는
+    백그라운드 확인 태스크가 취소될 때 정리(`_connect_pipes`)가 끝나지 않아 `asyncio.run()` 종료를
+    멈추게 할 수 있었다. 블로킹 `subprocess.run(timeout=...)` 을 워커 스레드에서 돌려
+    취소돼도 이벤트 루프가 멈추지 않게 한다.
+    """
+    try:
+        return await asyncio.to_thread(_run_git_quick_sync, repo_dir, list(args), timeout)
     except asyncio.CancelledError:
-        try:
-            proc.kill()
-        except Exception:
-            pass
         raise
     except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
         return ""
-    if proc.returncode != 0:
-        return ""
-    text = (out or b"").decode("utf-8", "replace").strip()
-    return text.splitlines()[0].strip() if text else ""
 
 
 async def check_update_available(
@@ -4956,6 +4952,9 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   /* Bot UI 12.4: 검색창에 이어 붙는 결과 드롭다운 표면 */
   --surface-dropdown: rgba(18,20,26,0.86);
   --shadow-dropdown: 0 18px 42px rgba(0,0,0,0.55);
+  /* Bot UI 13.5: 모바일 전체 화면 검색 오버레이·하단 입력 알약 표면 (유리 블러 없이 반투명 단색) */
+  --surface-search-overlay: rgba(11,12,16,0.98);
+  --surface-search-pill: rgba(28,30,36,0.96);
 }
 /* Bot UI 12.5: 애니메이션 느낌 3단계 — 차분한 / 컴포트(기본) / 활발한 */
 [data-motion="calm"] {
@@ -4975,11 +4974,12 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --motion-scale: 1;
 }
 [data-motion="lively"] {
-  --ease-spring: cubic-bezier(0.34, 1.9, 0.5, 1);
-  --motion-dur: 520ms;
-  --motion-dist: 22px;
-  --motion-scale-from: 0.93;
-  --motion-hover-scale: 1.05;
+  /* Bot UI 13.5: 통통 스프링 성격은 유지하면서 Chrome 합성 레이어 텍스처를 절반으로 (메모리 600MB 스파이크 완화) */
+  --ease-spring: cubic-bezier(0.34, 1.75, 0.5, 1);
+  --motion-dur: 420ms;
+  --motion-dist: 14px;
+  --motion-scale-from: 0.96;
+  --motion-hover-scale: 1.02;
   --motion-scale: 1.05;
 }
 [data-theme="light"] {
@@ -5016,6 +5016,8 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --shadow-sm: 0 4px 12px rgba(15,23,42,0.08);
   --surface-dropdown: rgba(255,255,255,0.90);
   --shadow-dropdown: 0 16px 36px rgba(15,23,42,0.12);
+  --surface-search-overlay: #f5f6f8;
+  --surface-search-pill: #ffffff;
   --shadow-mini: 0 8px 22px rgba(15,23,42,0.08);
   --shadow-sheet: 0 -18px 50px rgba(15,23,42,0.14);
   --glass-highlight: inset 0 1px 0 rgba(255,255,255,0.95), inset 0 0 0 1px rgba(15,23,42,0.04), 0 12px 32px rgba(15,23,42,0.10);
@@ -5539,6 +5541,8 @@ __ADMIN_STYLE__
 
 /* 모바일 전용 요소 — 기본(데스크톱)에서는 숨김 */
 .mobile-header, .mobile-tabbar, .mini-player, .now-sheet, .sheet-backdrop { display: none; }
+/* Bot UI 13.5: 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이 — 데스크톱·폴더블(>640px)에서는 숨김 */
+.mobile-search-fab, .mobile-search-overlay { display: none; }
 
 /* ── 데스크톱 (> 1024px): 검색창을 가운데로 · 최대 520px 슬림하게 ──
    좌우 1fr 트랙으로 정확히 가운데 정렬하고, 가운데 트랙은 520px 을 넘지 않는다.
@@ -5766,6 +5770,115 @@ __ADMIN_STYLE__
   .mini-play { background: var(--white); color: var(--ink); width: 34px; height: 34px; flex-basis: 34px; }
   .mini-play svg { width: 16px; height: 16px; }
 
+  /* Bot UI 13.5: 모바일 상단 크롬 — 인라인 검색창을 숨겨 봇 헤더 + 음성 채널 행만 깔끔하게 남긴다 */
+  .topbar .search-shell { display: none; }
+  .topbar { padding: 4px 12px 8px; }
+
+  /* Bot UI 13.5: 오른쪽 아래 떠 있는 원형 Liquid Glass 검색 버튼 (미니플레이어·탭 바 위) */
+  .mobile-search-fab {
+    display: flex; align-items: center; justify-content: center;
+    position: fixed; right: 16px; bottom: calc(124px + env(safe-area-inset-bottom, 0px)); z-index: 52;
+    width: 54px; height: 54px; padding: 0; border-radius: 50%;
+    appearance: none; cursor: pointer; color: var(--lg-ink);
+    background-color: transparent; background-image: var(--glass-sheen), var(--lg-bg);
+    border: 1px solid var(--lg-border);
+    box-shadow: var(--lg-rim), 0 10px 26px rgba(0,0,0,0.28);
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+    transition: transform var(--motion-dur, 300ms) var(--ease-spring), translate var(--motion-dur, 300ms) var(--ease-spring), opacity 0.2s ease;
+  }
+  .mobile-search-fab svg { width: 23px; height: 23px; }
+  .mobile-search-fab:active { transform: scale(var(--motion-scale-from, 0.94)); }
+  #mini-player.is-hidden ~ .mobile-search-fab { translate: 0 56px; }
+  html[data-msearch="1"] .mobile-search-fab { opacity: 0; pointer-events: none; }
+
+  /* Bot UI 13.5: 전체 화면 모바일 검색 오버레이 — 상단 뒤로가기 · 가운데 결과/최근 검색 · 하단 입력 알약 */
+  html[data-msearch="1"], html[data-msearch="1"] body { overflow: hidden; }
+  html[data-msearch="1"] .toast { z-index: 70; bottom: calc(118px + var(--msearch-kb, 0px) + env(safe-area-inset-bottom, 0px)); }
+  .mobile-search-overlay {
+    display: flex; flex-direction: column;
+    position: fixed; left: 0; right: 0; top: 0; bottom: 0; z-index: 64;
+    background: var(--glass-sheen), var(--surface-search-overlay);
+    padding-top: env(safe-area-inset-top, 0px);
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transform: translate3d(0, 14px, 0);
+    transition: transform var(--motion-dur, 300ms) var(--ease-spring), opacity 0.22s ease, visibility 0s linear var(--motion-dur, 300ms);
+    contain: layout paint;
+  }
+  .mobile-search-overlay.open {
+    opacity: 1; visibility: visible; pointer-events: auto; transform: translate3d(0, 0, 0);
+    transition: transform var(--motion-dur, 300ms) var(--ease-spring), opacity 0.2s ease, visibility 0s;
+  }
+  .msearch-top { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 10px 12px 8px; }
+  .msearch-back, .msearch-clear {
+    appearance: none; border: 0; background: transparent; color: var(--text);
+    width: 44px; height: 44px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 15px; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+    transition: transform var(--motion-dur, 300ms) var(--ease-spring), background-color 0.2s ease;
+  }
+  .msearch-back svg { width: 24px; height: 24px; }
+  .msearch-back:active, .msearch-clear:active { transform: scale(var(--motion-scale-from, 0.94)); background: var(--surface-tint); }
+  .msearch-clear { margin-left: auto; color: var(--muted); }
+  .msearch-title { font-size: 1.02rem; font-weight: 700; letter-spacing: -0.01em; color: var(--text); margin: 0; }
+  .msearch-body {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 16px calc(28px + var(--msearch-kb, 0px) + env(safe-area-inset-bottom, 0px));
+  }
+  .msearch-recent { display: flex; flex-direction: column; gap: 8px; }
+  .msearch-recent.is-empty { min-height: 52vh; justify-content: center; }
+  .msearch-recent-title { font-size: 0.78rem; font-weight: 800; color: var(--muted-2); letter-spacing: 0.01em; padding: 4px 2px; }
+  .msearch-recent-list { display: flex; flex-direction: column; gap: 2px; }
+  .msearch-recent-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .msearch-recent-hit {
+    flex: 1 1 auto; min-width: 0; appearance: none; border: 0; background: transparent; color: var(--text);
+    display: flex; align-items: center; gap: 10px; padding: 11px 4px; text-align: left; font-size: 0.9rem;
+    cursor: pointer; border-radius: 10px; -webkit-tap-highlight-color: transparent;
+  }
+  .msearch-recent-hit:active { background: var(--surface-tint); }
+  .msearch-recent-hit svg { width: 16px; height: 16px; flex: 0 0 16px; color: var(--muted-2); }
+  .msearch-recent-term { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .msearch-recent-del {
+    appearance: none; border: 0; background: transparent; color: var(--muted-2);
+    width: 36px; height: 36px; flex: 0 0 36px; border-radius: 50%; font-size: 13px; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .msearch-recent-del:active { background: var(--surface-tint); }
+  .msearch-empty { text-align: center; color: var(--muted-2); font-size: 0.92rem; font-weight: 500; margin: 0; padding: 8px 12px; }
+  .msearch-results-wrap { display: flex; flex-direction: column; gap: 6px; }
+  .msearch-results-head { margin: 2px 2px 0; }
+  .msearch-results-head h3 { font-size: 0.82rem; margin: 0; }
+  .msearch-results { min-height: 120px; }
+  .msearch-results.is-loading { opacity: 0.5; pointer-events: none; transition: opacity 0.15s ease; }
+  .msearch-dock {
+    flex: 0 0 auto; position: relative; z-index: 2;
+    padding: 8px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+    transform: translate3d(0, calc(-1 * var(--msearch-kb, 0px)), 0);
+    transition: transform 0.18s ease;
+  }
+  .msearch-pill {
+    display: flex; align-items: center; gap: 4px;
+    height: 52px; padding: 0 6px 0 18px; border-radius: 999px;
+    background: var(--glass-sheen), var(--surface-search-pill);
+    border: 1px solid var(--glass-edge);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), 0 10px 26px rgba(0,0,0,0.26);
+  }
+  .msearch-input {
+    flex: 1 1 auto; min-width: 0; height: 44px; border: 0; background: transparent; color: var(--text);
+    font-size: 1rem; font-weight: 500; padding: 0; outline: none;
+  }
+  .msearch-input::placeholder { color: var(--muted-2); }
+  .msearch-input::-webkit-search-cancel-button, .msearch-input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+  .msearch-submit {
+    appearance: none; flex: 0 0 42px; width: 42px; height: 42px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    background-color: transparent; background-image: var(--lg-bg); color: var(--lg-ink); border: 1px solid var(--lg-border);
+    box-shadow: var(--lg-rim);
+    transition: transform var(--motion-dur, 300ms) var(--ease-spring);
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  .msearch-submit svg { width: 19px; height: 19px; }
+  .msearch-submit:active { transform: scale(var(--motion-scale-from, 0.94)); }
+
   /* 시트/백드롭: 닫혀 있을 때는 어떤 클릭도 가로채지 않는다 */
   .sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 60; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.25s ease; }
   .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
@@ -5929,6 +6042,10 @@ __ADMIN_STYLE__
 [data-theme="light"] .stat-card.low #battery-bar { background: var(--danger); }
 /* Bot UI 13.4: 라이트 모드 포커스 링 — 검정 대신 부드러운 블루 */
 [data-theme="light"] .nav-btn:focus-visible { outline: 2px solid rgba(59,130,246,0.45); outline-offset: 1px; }
+/* Bot UI 13.5: 라이트 모드 — 모바일 검색 플로팅 버튼 · 오버레이 · 하단 입력 알약 */
+[data-theme="light"] .mobile-search-fab { background-image: var(--glass-sheen), var(--lg-bg); box-shadow: var(--lg-rim), 0 10px 24px rgba(15,23,42,0.16); }
+[data-theme="light"] .msearch-pill { box-shadow: inset 0 1px 0 #ffffff, 0 10px 26px rgba(15,23,42,0.12); border-color: rgba(15,23,42,0.08); }
+[data-theme="light"] .msearch-submit { background-image: var(--lg-primary-bg); color: var(--lg-primary-ink); border-color: var(--lg-primary-border); box-shadow: var(--lg-primary-rim); }
 
 /* ── Bot UI 12.5: Apple Liquid Glass · 실크 스프링 애니메이션 ── */
 /* 글자가 유리 표면 위에서 또렷하게 읽히도록 제목류에만 살짝 그림자를 준다 */
@@ -5978,11 +6095,14 @@ __ADMIN_STYLE__
 .perf-switch:focus-visible { outline: 2px solid rgba(255,255,255,0.5); outline-offset: 2px; }
 /* ── Bot UI 13.0: 저사양 그래픽 모드 (html[data-perf="lite"]) ──
    Bot UI 13.1: lite 는 화면에 blob 필터·전환·애니메이션을 일절 남기지 않는다.
-   (13.0 의 filter: blur(min(...)) 이 풀스크린 셰이더를 매 프레임 다시 컴파일해 오히려 더 느려지던 버그 수정) */
-html[data-perf="lite"] *, html[data-perf="lite"] *::before, html[data-perf="lite"] *::after {
+   Bot UI 13.5: `*` 전체 와일드카드 재계산을 걷어내고 대상 선택자만 명시한다 (저사양 모드가 더 무거워지던 문제 수정) */
+html[data-perf="lite"] .search-results-panel, html[data-perf="lite"] .settings-modal, html[data-perf="lite"] .card, html[data-perf="lite"] .stat-card, html[data-perf="lite"] .sidebar, html[data-perf="lite"] .topbar, html[data-perf="lite"] .player-bar, html[data-perf="lite"] .ambient-layer, html[data-perf="lite"] .mobile-search-overlay, html[data-perf="lite"] .mobile-search-fab, html[data-perf="lite"] .nav-glass-pill, html[data-perf="lite"] .seg-glass-pill, html[data-perf="lite"] .mtab-glass-pill {
   backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
   transition: none !important; animation: none !important;
 }
+/* Bot UI 13.5: 저사양 모드 — 풀스크린 그라데이션 배경 래퍼·레이어·스크림을 아예 숨기고 body 단색 배경만 (스크롤 재래스터 0 · GPU 0%) */
+html[data-perf="lite"] .ambient-bg, html[data-perf="lite"] .ambient-layer, html[data-perf="lite"] .ambient-scrim { display: none !important; }
+html[data-perf="lite"] body { background: var(--bg) !important; }
 /* Bot UI 13.3: lite 모드에서는 Pretendard 가변 글꼴 대신 OS 기본 글꼴로 — 한글 글리프 아틀라스 메모리 절약 */
 html[data-perf="lite"] body, html[data-perf="lite"] button, html[data-perf="lite"] input, html[data-perf="lite"] select, html[data-perf="lite"] textarea {
   font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Segoe UI", "Apple SD Gothic Neo", sans-serif;
@@ -5996,6 +6116,9 @@ html[data-perf="lite"] .ambient-layer {
 }
 html[data-perf="lite"] .search-results-panel { background: var(--surface-topbar-solid); }
 html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid); }
+/* Bot UI 13.5: 저사양 모드 — 모바일 검색 FAB·입력 알약 그림자 제거, 오버레이 불투명 단색 */
+html[data-perf="lite"] .mobile-search-fab, html[data-perf="lite"] .msearch-pill, html[data-perf="lite"] .msearch-submit { box-shadow: none !important; }
+html[data-perf="lite"] .mobile-search-overlay { background: var(--bg); }
 /* 버튼·카드: 닿으면 살짝 들리고 누르면 짧게 눌리는 촉감 — 애니메이션 느낌(--motion-*)에 따라 확실히 달라진다 */
 .btn-white, .btn-ghost, .btn-add, .btn-text, .btn-x, .nav-btn, .side-settings-btn, .settings-close, .play-btn, .pb-icon, .mini-btn, .mtab, .st-refresh, .news-row, .news-back, .mh-settings {
   transition: transform var(--motion-dur, 300ms) var(--ease-spring), background-color 0.2s ease, background-position 0.4s var(--ease-spring), color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
@@ -6416,6 +6539,44 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     <span class="pb-vol" id="sheet-volume-readout">100%</span>
   </div>
   <button type="button" class="btn-ghost sheet-leave" id="sheet-leave-btn">나가기</button>
+</section>
+
+<!-- Bot UI 13.5: 모바일 전용 원형 Liquid Glass 검색 플로팅 버튼 (≤ 640px 에서만 보인다) -->
+<button type="button" class="mobile-search-fab" id="mobile-search-fab" aria-label="노래 검색 열기" aria-controls="mobile-search-overlay" title="검색">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
+</button>
+
+<!-- Bot UI 13.5: 모바일 전용 전체 화면 검색 오버레이 — 상단 뒤로가기 · 가운데 결과/최근 검색 · 하단 입력 알약 (키보드 높이만큼 떠오름) -->
+<section class="mobile-search-overlay" id="mobile-search-overlay" role="dialog" aria-modal="true" aria-label="노래 검색" aria-hidden="true">
+  <header class="msearch-top">
+    <button type="button" class="msearch-back" id="mobile-search-back" aria-label="검색 닫기">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <h2 class="msearch-title">검색</h2>
+    <button type="button" class="msearch-clear" id="mobile-search-clear" aria-label="검색어 지우기" hidden>✕</button>
+  </header>
+  <div class="msearch-body" id="mobile-search-body">
+    <div class="msearch-recent is-empty" id="mobile-search-recent">
+      <h3 class="msearch-recent-title" id="mobile-search-recent-title" hidden>최근 검색</h3>
+      <div class="msearch-recent-list" id="mobile-search-recent-list"></div>
+      <p class="msearch-empty" id="mobile-search-empty">최근 검색 내용이 없습니다</p>
+    </div>
+    <div class="msearch-results-wrap" id="mobile-search-results-wrap" hidden>
+      <div class="card-head msearch-results-head">
+        <h3>🔎 검색 결과 <span class="search-live-status" id="mobile-search-live-status" hidden>검색 중…</span></h3>
+      </div>
+      <div class="track-list msearch-results" id="mobile-search-results"></div>
+    </div>
+  </div>
+  <form class="msearch-dock" id="mobile-search-form" role="search">
+    <div class="msearch-pill">
+      <label class="sr-only" for="mobile-search-input">노래 검색</label>
+      <input id="mobile-search-input" class="msearch-input" type="search" autocomplete="off" enterkeyhint="search" maxlength="200" placeholder="검색">
+      <button type="submit" class="msearch-submit" id="mobile-search-submit" aria-label="검색">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
+      </button>
+    </div>
+  </form>
 </section>
 
 <div class="settings-backdrop" id="settings-backdrop"></div>
@@ -7458,6 +7619,80 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     }
   }
 
+  // Bot UI 13.5: 데스크톱 드롭다운과 모바일 전체 화면 오버레이가 함께 쓰는 검색 결과 행(+ 추가) 생성기
+  function buildSearchResultRow(item, idx, rememberTerm) {
+    var row = document.createElement("div");
+    row.className = "track-row";
+    row.style.animationDelay = Math.min(idx * 35, 210) + "ms";
+    row.appendChild(thumbNode(item.thumbnail, ""));
+    var meta = document.createElement("div");
+    meta.className = "row-meta";
+    var title = document.createElement("div");
+    title.className = "row-title";
+    title.textContent = item.title || "제목 없음";
+    meta.appendChild(title);
+    var sub = document.createElement("div");
+    sub.className = "row-sub";
+    sub.textContent = (item.uploader || "알 수 없는 채널") + " · " + (item.duration_text || "알 수 없음");
+    meta.appendChild(sub);
+    row.appendChild(meta);
+    var addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn-add";
+    addBtn.textContent = "+ 추가";
+    addBtn.addEventListener("click", function () {
+      // Bot UI 12.3: Discord 로그인 사용자가 음성 채널에 없으면 요청 없이 바로 안내한다
+      if (isAddBlockedByVoice()) {
+        showToast("먼저 음성 채널에 들어가 주세요!", "error");
+        return;
+      }
+      var guildId = currentGuildId();
+      if (!guildId) { showToast("접속 서버를 먼저 선택해 주세요.", "error"); return; }
+      var voiceSel = $("voice-select");
+      var channelId = voiceSel && voiceSel.value ? voiceSel.value : "";
+      if (!channelId) { channelId = preferredUserVoiceChannelId(); }
+      if (addBtn.disabled) { return; }
+      // Bot UI 12.4: 누르자마자 추가 중... 표시 — 이미 재생 중이면 서버가 지연 Track 을
+      // 곧바로 대기열에 넣고 status 를 WebSocket 으로 즉시 푸시한다
+      addBtn.disabled = true;
+      addBtn.classList.add("is-pending");
+      addBtn.textContent = "추가 중...";
+      var payload = {
+        action: "add",
+        guild_id: guildId,
+        url: item.webpage_url,
+        channel_id: channelId || null,
+        title: item.title || "",
+        uploader: item.uploader || "",
+        duration: item.duration_seconds,
+        thumbnail: item.thumbnail || ""
+      };
+      Promise.resolve(sendAction(payload, addBtn)).then(function (ok) {
+        addBtn.classList.remove("is-pending");
+        if (!ok) {
+          addBtn.textContent = "+ 추가";
+          addBtn.disabled = false;
+          syncAllSearchAddButtons();
+          return;
+        }
+        // Bot UI 13.5: 모바일 오버레이에서 담은 검색어도 최근 검색에 남긴다
+        if (rememberTerm) { rememberRecentSearch(rememberTerm); }
+        addBtn.classList.add("is-added");
+        addBtn.textContent = "✓ 추가됨";
+        addBtn.disabled = true;
+        setTimeout(function () {
+          if (!document.body.contains(addBtn)) { return; }
+          addBtn.classList.remove("is-added");
+          addBtn.textContent = "+ 추가";
+          addBtn.disabled = false;
+          syncAllSearchAddButtons();
+        }, 900);
+      });
+    });
+    row.appendChild(addBtn);
+    return row;
+  }
+
   function renderSearchResults(results) {
     if (!searchList) { return; }
     searchList.replaceChildren();
@@ -7469,74 +7704,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
       return;
     }
     results.forEach(function (item, idx) {
-      var row = document.createElement("div");
-      row.className = "track-row";
-      row.style.animationDelay = Math.min(idx * 35, 210) + "ms";
-      row.appendChild(thumbNode(item.thumbnail, ""));
-      var meta = document.createElement("div");
-      meta.className = "row-meta";
-      var title = document.createElement("div");
-      title.className = "row-title";
-      title.textContent = item.title || "제목 없음";
-      meta.appendChild(title);
-      var sub = document.createElement("div");
-      sub.className = "row-sub";
-      sub.textContent = (item.uploader || "알 수 없는 채널") + " · " + (item.duration_text || "알 수 없음");
-      meta.appendChild(sub);
-      row.appendChild(meta);
-      var addBtn = document.createElement("button");
-      addBtn.type = "button";
-      addBtn.className = "btn-add";
-      addBtn.textContent = "+ 추가";
-      addBtn.addEventListener("click", function () {
-        // Bot UI 12.3: Discord 로그인 사용자가 음성 채널에 없으면 요청 없이 바로 안내한다
-        if (isAddBlockedByVoice()) {
-          showToast("먼저 음성 채널에 들어가 주세요!", "error");
-          return;
-        }
-        var guildId = currentGuildId();
-        if (!guildId) { showToast("접속 서버를 먼저 선택해 주세요.", "error"); return; }
-        var voiceSel = $("voice-select");
-        var channelId = voiceSel && voiceSel.value ? voiceSel.value : "";
-        if (!channelId) { channelId = preferredUserVoiceChannelId(); }
-        if (addBtn.disabled) { return; }
-        // Bot UI 12.4: 누르자마자 추가 중... 표시 — 이미 재생 중이면 서버가 지연 Track 을
-        // 곧바로 대기열에 넣고 status 를 WebSocket 으로 즉시 푸시한다
-        addBtn.disabled = true;
-        addBtn.classList.add("is-pending");
-        addBtn.textContent = "추가 중...";
-        var payload = {
-          action: "add",
-          guild_id: guildId,
-          url: item.webpage_url,
-          channel_id: channelId || null,
-          title: item.title || "",
-          uploader: item.uploader || "",
-          duration: item.duration_seconds,
-          thumbnail: item.thumbnail || ""
-        };
-        Promise.resolve(sendAction(payload, addBtn)).then(function (ok) {
-          addBtn.classList.remove("is-pending");
-          if (!ok) {
-            addBtn.textContent = "+ 추가";
-            addBtn.disabled = false;
-            syncSearchAddButtons();
-            return;
-          }
-          addBtn.classList.add("is-added");
-          addBtn.textContent = "✓ 추가됨";
-          addBtn.disabled = true;
-          setTimeout(function () {
-            if (!document.body.contains(addBtn)) { return; }
-            addBtn.classList.remove("is-added");
-            addBtn.textContent = "+ 추가";
-            addBtn.disabled = false;
-            syncSearchAddButtons();
-          }, 900);
-        });
-      });
-      row.appendChild(addBtn);
-      searchList.appendChild(row);
+      searchList.appendChild(buildSearchResultRow(item, idx));
     });
     syncSearchAddButtons();
   }
@@ -8941,6 +9109,366 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   }
   window.addEventListener("scroll", handleWindowScroll, { passive: true });
 
+  // ----- Bot UI 13.5: 모바일 전용 검색 플로팅 버튼 · 전체 화면 검색 오버레이 (≤ 640px) -----
+  //   상단 `<` 뒤로가기 · 가운데 최근 검색(localStorage 최대 8개)/youtubei 실시간 결과 ·
+  //   하단 `검색` 입력 알약(visualViewport 키보드 높이만큼 위로 뜸). Esc · 브라우저 뒤로가기 지원
+  var mobileSearchFab = $("mobile-search-fab");
+  var mobileSearchOverlay = $("mobile-search-overlay");
+  var mobileSearchBack = $("mobile-search-back");
+  var mobileSearchClear = $("mobile-search-clear");
+  var mobileSearchForm = $("mobile-search-form");
+  var mobileSearchInput = $("mobile-search-input");
+  var mobileSearchRecentBox = $("mobile-search-recent");
+  var mobileSearchRecentTitle = $("mobile-search-recent-title");
+  var mobileSearchRecentList = $("mobile-search-recent-list");
+  var mobileSearchEmpty = $("mobile-search-empty");
+  var mobileSearchResultsWrap = $("mobile-search-results-wrap");
+  var mobileSearchResults = $("mobile-search-results");
+  var mobileSearchLiveStatus = $("mobile-search-live-status");
+  var MOBILE_SEARCH_RECENT_KEY = "botui_recent_searches";
+  var MAX_RECENT_SEARCHES = 8;
+  var MOBILE_SEARCH_DEBOUNCE_MS = 250;
+  var mobileSearchDebounceTimer = null;
+  var mobileSearchAbortController = null;
+  var mobileSearchSeq = 0;
+  var mobileSearchBusy = false;
+  var mobileSearchComposing = false;
+  var mobileSearchLastQuery = "";
+  var mobileSearchHistoryPushed = false;
+  var mobileSearchKbRaf = null;
+
+  function isMobileSearchOpen() {
+    return !!(mobileSearchOverlay && mobileSearchOverlay.classList.contains("open"));
+  }
+  function loadRecentSearches() {
+    var raw = readStored(MOBILE_SEARCH_RECENT_KEY);
+    if (!raw) { return []; }
+    try {
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) { return []; }
+      var out = [];
+      for (var i = 0; i < parsed.length && out.length < MAX_RECENT_SEARCHES; i++) {
+        var term = String(parsed[i] || "").trim();
+        if (term && out.indexOf(term) === -1) { out.push(term); }
+      }
+      return out;
+    } catch (err) { return []; }
+  }
+  function saveRecentSearches(list) {
+    try {
+      window.localStorage.setItem(MOBILE_SEARCH_RECENT_KEY, JSON.stringify(list.slice(0, MAX_RECENT_SEARCHES)));
+    } catch (err) {}
+  }
+  function removeRecentSearch(term) {
+    var list = loadRecentSearches();
+    var next = [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] !== term) { next.push(list[i]); }
+    }
+    saveRecentSearches(next);
+    renderRecentSearches(next);
+  }
+  function rememberRecentSearch(term) {
+    var value = String(term || "").trim();
+    if (!value) { return; }
+    var list = loadRecentSearches();
+    var next = [value];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] !== value) { next.push(list[i]); }
+    }
+    next = next.slice(0, MAX_RECENT_SEARCHES);
+    saveRecentSearches(next);
+    renderRecentSearches(next);
+  }
+  function renderRecentSearches(list) {
+    if (!mobileSearchRecentList || !mobileSearchEmpty) { return; }
+    var items = list || loadRecentSearches();
+    mobileSearchRecentList.replaceChildren();
+    if (mobileSearchRecentTitle) { mobileSearchRecentTitle.hidden = !items.length; }
+    mobileSearchEmpty.hidden = !!items.length;
+    if (mobileSearchRecentBox) { mobileSearchRecentBox.classList.toggle("is-empty", !items.length); }
+    items.forEach(function (term) {
+      var row = document.createElement("div");
+      row.className = "msearch-recent-row";
+      var hit = document.createElement("button");
+      hit.type = "button";
+      hit.className = "msearch-recent-hit";
+      var clock = document.createElement("span");
+      clock.setAttribute("aria-hidden", "true");
+      clock.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+      hit.appendChild(clock);
+      var label = document.createElement("span");
+      label.className = "msearch-recent-term";
+      label.textContent = term;
+      hit.appendChild(label);
+      hit.addEventListener("click", function () {
+        if (mobileSearchInput) { mobileSearchInput.value = term; }
+        updateMobileSearchClear();
+        runMobileSearch(true, term);
+      });
+      row.appendChild(hit);
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "msearch-recent-del";
+      del.setAttribute("aria-label", "최근 검색에서 삭제");
+      del.textContent = "✕";
+      del.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        removeRecentSearch(term);
+      });
+      row.appendChild(del);
+      mobileSearchRecentList.appendChild(row);
+    });
+  }
+  function setMobileSearchBusy(busy) {
+    mobileSearchBusy = !!busy;
+    if (mobileSearchLiveStatus) { mobileSearchLiveStatus.hidden = !mobileSearchBusy; }
+    if (mobileSearchResults) { mobileSearchResults.classList.toggle("is-loading", mobileSearchBusy); }
+  }
+  function showMobileSearchRecent() {
+    if (mobileSearchResultsWrap) { mobileSearchResultsWrap.hidden = true; }
+    if (mobileSearchRecentBox) { mobileSearchRecentBox.hidden = false; }
+  }
+  function showMobileSearchResults() {
+    if (mobileSearchRecentBox) { mobileSearchRecentBox.hidden = true; }
+    if (mobileSearchResultsWrap) { mobileSearchResultsWrap.hidden = false; }
+  }
+  function updateMobileSearchClear() {
+    if (mobileSearchClear && mobileSearchInput) {
+      mobileSearchClear.hidden = !mobileSearchInput.value.trim();
+    }
+  }
+  function resetMobileSearchRequest() {
+    if (mobileSearchDebounceTimer) { clearTimeout(mobileSearchDebounceTimer); mobileSearchDebounceTimer = null; }
+    if (mobileSearchAbortController) {
+      try { mobileSearchAbortController.abort(); } catch (err) {}
+      mobileSearchAbortController = null;
+    }
+    mobileSearchSeq += 1;
+    mobileSearchLastQuery = "";
+    setMobileSearchBusy(false);
+  }
+  function syncMobileSearchAddButtons() {
+    if (!mobileSearchResults || !isMobileSearchOpen()) { return; }
+    var blocked = isAddBlockedByVoice();
+    var buttons = mobileSearchResults.querySelectorAll(".btn-add");
+    for (var i = 0; i < buttons.length; i++) {
+      var btn = buttons[i];
+      if (blocked) {
+        if (!btn.classList.contains("is-blocked")) {
+          btn.classList.add("is-blocked");
+          btn.setAttribute("aria-disabled", "true");
+          btn.title = "먼저 음성 채널에 들어가 주세요!";
+        }
+      } else if (btn.classList.contains("is-blocked")) {
+        btn.classList.remove("is-blocked");
+        btn.removeAttribute("aria-disabled");
+        btn.removeAttribute("title");
+      }
+    }
+  }
+  function syncAllSearchAddButtons() {
+    syncSearchAddButtons();
+    syncMobileSearchAddButtons();
+  }
+  function renderMobileSearchResults(results) {
+    if (!mobileSearchResults) { return; }
+    mobileSearchResults.replaceChildren();
+    if (!results.length) {
+      var empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "검색 결과가 없어요. 다른 검색어로 시도해 보세요.";
+      mobileSearchResults.appendChild(empty);
+    } else {
+      var term = mobileSearchInput ? mobileSearchInput.value.trim() : "";
+      results.forEach(function (item, idx) {
+        mobileSearchResults.appendChild(buildSearchResultRow(item, idx, term));
+      });
+    }
+    syncMobileSearchAddButtons();
+  }
+  function updateMobileSearchKeyboard() {
+    mobileSearchKbRaf = null;
+    var vv = window.visualViewport;
+    var kb = 0;
+    if (vv && (vv.scale || 1) <= 1.05) {
+      var layoutH = window.innerHeight || document.documentElement.clientHeight || 0;
+      kb = Math.max(0, Math.round(layoutH - vv.height - (vv.offsetTop || 0)));
+    }
+    document.documentElement.style.setProperty("--msearch-kb", kb + "px");
+  }
+  function scheduleMobileSearchKeyboard() {
+    if (mobileSearchKbRaf !== null) { return; }
+    mobileSearchKbRaf = window.requestAnimationFrame(updateMobileSearchKeyboard);
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", scheduleMobileSearchKeyboard);
+    window.visualViewport.addEventListener("scroll", scheduleMobileSearchKeyboard);
+  }
+  function openMobileSearch() {
+    if (!mobileSearchOverlay || isMobileSearchOpen()) { return; }
+    if (window.innerWidth > 640) { return; }
+    if (nowSheet && nowSheet.classList.contains("open")) { closeSheet(); }
+    mobileSearchOverlay.classList.add("open");
+    mobileSearchOverlay.setAttribute("aria-hidden", "false");
+    document.documentElement.setAttribute("data-msearch", "1");
+    updateMobileSearchClear();
+    renderRecentSearches();
+    showMobileSearchRecent();
+    if (window.history && typeof window.history.pushState === "function" && !mobileSearchHistoryPushed) {
+      try {
+        window.history.pushState({ botuiMobileSearch: true }, "");
+        mobileSearchHistoryPushed = true;
+      } catch (err) {}
+    }
+    updateMobileSearchKeyboard();
+    if (mobileSearchInput) {
+      // 키보드가 바로 올라오도록 여는 탭 처리 안에서 즉시 포커스한다
+      try { mobileSearchInput.focus({ preventScroll: true }); } catch (err) { mobileSearchInput.focus(); }
+    }
+  }
+  function closeMobileSearch(fromPopState) {
+    if (!mobileSearchOverlay) { return; }
+    resetMobileSearchRequest();
+    mobileSearchOverlay.classList.remove("open");
+    mobileSearchOverlay.setAttribute("aria-hidden", "true");
+    document.documentElement.removeAttribute("data-msearch");
+    document.documentElement.style.setProperty("--msearch-kb", "0px");
+    if (mobileSearchInput) {
+      mobileSearchInput.value = "";
+      mobileSearchInput.blur();
+    }
+    if (mobileSearchResults) { mobileSearchResults.replaceChildren(); }
+    if (mobileSearchResultsWrap) { mobileSearchResultsWrap.hidden = true; }
+    if (mobileSearchRecentBox) { mobileSearchRecentBox.hidden = false; }
+    updateMobileSearchClear();
+    if (!fromPopState && mobileSearchHistoryPushed && window.history) {
+      mobileSearchHistoryPushed = false;
+      if (typeof window.history.back === "function") {
+        try { window.history.back(); } catch (err) {}
+      }
+    } else if (fromPopState) {
+      mobileSearchHistoryPushed = false;
+    }
+  }
+  async function runMobileSearch(immediate, forcedQuery) {
+    if (mobileSearchDebounceTimer) { clearTimeout(mobileSearchDebounceTimer); mobileSearchDebounceTimer = null; }
+    var rawQuery = forcedQuery !== undefined ? forcedQuery : (mobileSearchInput ? mobileSearchInput.value : "");
+    var q = String(rawQuery || "").trim();
+    if (!q) {
+      resetMobileSearchRequest();
+      if (mobileSearchResults) { mobileSearchResults.replaceChildren(); }
+      showMobileSearchRecent();
+      renderRecentSearches();
+      return;
+    }
+    if (!immediate && looksLikeUrl(q)) {
+      resetMobileSearchRequest();
+      if (mobileSearchResults) { mobileSearchResults.replaceChildren(); }
+      showMobileSearchRecent();
+      return;
+    }
+    if (mobileSearchAbortController) {
+      try { mobileSearchAbortController.abort(); } catch (err) {}
+      mobileSearchAbortController = null;
+    }
+    var controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    mobileSearchAbortController = controller;
+    var seq = ++mobileSearchSeq;
+    mobileSearchLastQuery = q;
+    setMobileSearchBusy(true);
+    showMobileSearchResults();
+    if (mobileSearchResults && !mobileSearchResults.children.length) {
+      var waiting = document.createElement("p");
+      waiting.className = "empty";
+      waiting.textContent = "검색 중…";
+      mobileSearchResults.replaceChildren(waiting);
+    }
+    try {
+      var searchUrl = "/api/search?q=" + encodeURIComponent(q) + (immediate ? "" : "&live=1");
+      var res = await fetch(searchUrl, {
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" },
+        signal: controller ? controller.signal : undefined
+      });
+      var body = {};
+      try { body = await res.json(); } catch (err) { body = {}; }
+      if (seq !== mobileSearchSeq) { return; }
+      if (!res.ok || body.ok === false) {
+        if (immediate) { showToast(body.error || "검색하지 못했어요.", "error"); }
+        return;
+      }
+      renderMobileSearchResults(body.results || []);
+      if (immediate) { rememberRecentSearch(q); }
+    } catch (err) {
+      if (err && err.name === "AbortError") { return; }
+      if (seq !== mobileSearchSeq) { return; }
+      showToast("서버에 연결하지 못했어요.", "error");
+    } finally {
+      if (seq === mobileSearchSeq) {
+        setMobileSearchBusy(false);
+        mobileSearchAbortController = null;
+      }
+    }
+  }
+  function scheduleMobileLiveSearch() {
+    if (mobileSearchDebounceTimer) { clearTimeout(mobileSearchDebounceTimer); mobileSearchDebounceTimer = null; }
+    var q = mobileSearchInput ? mobileSearchInput.value.trim() : "";
+    if (!q || looksLikeUrl(q)) {
+      resetMobileSearchRequest();
+      if (mobileSearchResults) { mobileSearchResults.replaceChildren(); }
+      showMobileSearchRecent();
+      renderRecentSearches();
+      return;
+    }
+    if (q === mobileSearchLastQuery && (mobileSearchBusy || (mobileSearchResultsWrap && !mobileSearchResultsWrap.hidden))) { return; }
+    mobileSearchDebounceTimer = setTimeout(function () {
+      mobileSearchDebounceTimer = null;
+      runMobileSearch(false);
+    }, MOBILE_SEARCH_DEBOUNCE_MS);
+  }
+  if (mobileSearchFab) { mobileSearchFab.addEventListener("click", openMobileSearch); }
+  if (mobileSearchBack) { mobileSearchBack.addEventListener("click", function () { closeMobileSearch(false); }); }
+  if (mobileSearchClear) {
+    mobileSearchClear.addEventListener("click", function () {
+      if (mobileSearchInput) { mobileSearchInput.value = ""; }
+      updateMobileSearchClear();
+      resetMobileSearchRequest();
+      if (mobileSearchResults) { mobileSearchResults.replaceChildren(); }
+      showMobileSearchRecent();
+      renderRecentSearches();
+      if (mobileSearchInput) { mobileSearchInput.focus(); }
+    });
+  }
+  if (mobileSearchForm) {
+    mobileSearchForm.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      if (mobileSearchComposing) { return; }
+      updateMobileSearchClear();
+      runMobileSearch(true);
+    });
+  }
+  if (mobileSearchInput) {
+    mobileSearchInput.addEventListener("compositionstart", function () { mobileSearchComposing = true; });
+    mobileSearchInput.addEventListener("compositionend", function () {
+      mobileSearchComposing = false;
+      updateMobileSearchClear();
+      scheduleMobileLiveSearch();
+    });
+    mobileSearchInput.addEventListener("input", function (ev) {
+      updateMobileSearchClear();
+      if (mobileSearchComposing || (ev && ev.isComposing)) { return; }
+      scheduleMobileLiveSearch();
+    });
+  }
+  window.addEventListener("popstate", function () {
+    if (isMobileSearchOpen()) { closeMobileSearch(true); return; }
+    mobileSearchHistoryPushed = false;
+  });
+  window.addEventListener("resize", function () {
+    if (isMobileSearchOpen() && window.innerWidth > 640) { closeMobileSearch(false); }
+  });
+
   // ----- 재생 곡 앨범 아트 앰비언트 블러 배경 (Bot UI 13.4: 블러 강도 적응형 캔버스 + Blob object URL) -----
   var ambientActive = null;
   var ambientUrl = "";
@@ -9068,9 +9596,8 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   function ambientBlurPx(pct, tier) {
     return Math.max(0, Math.min(AMBIENT_MAX_BLUR_PX, pct * tier.blurScale));
   }
-  // Bot UI 13.1: 저사양 그래픽 모드 — 캔버스 블러도 건너뛰고 아주 싼 정적 그라데이션만 깐다 (GPU ~0%)
-  var AMBIENT_LITE_BG_DARK = "linear-gradient(135deg, #1c1f26 0%, #0e1014 55%, #181a20 100%)";
-  var AMBIENT_LITE_BG_LIGHT = "linear-gradient(135deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%)";
+  // Bot UI 13.5: 저사양 그래픽 모드 — 레이어를 칠하지 않는다. CSS 에서 .ambient-layer·.ambient-scrim 을 display:none,
+  // body 는 단색 var(--bg) — 스크롤해도 다시 래스터화할 텍스처가 0이다 (1920×1080 그라데이션 스크롤 재래스터 제거)
   // Bot UI 13.4: 앰비언트 blob: URL·캐시·미리보기·레이어 배경을 전부 비우고 회수 (저사양 모드 전환 · beforeunload)
   function revokeAllAmbientBlobs() {
     if (ambientSettleTimer) { clearTimeout(ambientSettleTimer); ambientSettleTimer = null; }
@@ -9096,15 +9623,13 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     var layerB = $("ambient-b");
     if (!layerA || !layerB) { return; }
     if (ambientReleaseTimer) { clearTimeout(ambientReleaseTimer); ambientReleaseTimer = null; }
-    // Bot UI 13.4: 저사양 모드에서는 남아 있던 blob: URL·캐시 비트맵을 전부 회수한다 (캔버스·필터 0)
+    // Bot UI 13.5: 저사양 모드 — blob: URL·캐시 비트맵을 전부 회수하고 레이어도 비워 칠하는 텍스처를 0으로
     revokeAllAmbientBlobs();
-    var bg = document.documentElement.getAttribute("data-theme") === "light" ? AMBIENT_LITE_BG_LIGHT : AMBIENT_LITE_BG_DARK;
-    layerA.style.backgroundImage = bg;
-    layerA.classList.remove("is-fading", "is-fallback");
-    layerA.classList.add("active");
+    layerA.style.backgroundImage = "";
     layerB.style.backgroundImage = "";
+    layerA.classList.remove("active", "is-fading", "is-fallback");
     layerB.classList.remove("active", "is-fading", "is-fallback");
-    ambientActive = "a";
+    ambientActive = null;
   }
   // Bot UI 13.4: 앨범 아트를 블러 강도에 맞는 티어 캔버스(960×540 · 640×360 · 240×135)에 한 번만 그리고
   // base64 data: URL 대신 Blob(object URL) 으로 굽는다 — JS 힙·Blink 문자열 풀에 거대한 문자열이 중복되지 않고
@@ -9483,6 +10008,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     if (wsIsOpen()) { subscribeControlWs(currentGuildId()); }
     // Bot UI 12.3: 로그인 사용자의 음성 채널 입장 여부에 따라 검색 결과 `+ 추가` 모양 갱신
     syncSearchAddButtons();
+    syncMobileSearchAddButtons();
     if (data.player) { renderPlayer(data.player); }
     if (typeof applyAdminParts === "function") { applyAdminParts(data); }
   }
@@ -9660,6 +10186,7 @@ __ADMIN_SCRIPT__
   //   ① 설정 모달 → ② 열린 시트·상세·확인 상자 → ③ 통합 검색 결과 드롭다운
   document.addEventListener("keydown", function (ev) {
     if (ev.key !== "Escape") { return; }
+    if (isMobileSearchOpen()) { closeMobileSearch(false); return; }
     if (settingsModal && settingsModal.classList.contains("open")) { closeSettings(); return; }
     if (nowSheet && nowSheet.classList.contains("open")) { closeSheet(); return; }
     if (typeof closeConfirm === "function" && typeof pendingConfirm !== "undefined" && pendingConfirm) { closeConfirm(); return; }

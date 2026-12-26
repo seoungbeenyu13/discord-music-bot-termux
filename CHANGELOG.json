@@ -2,6 +2,36 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v13.5",
+      "version": "13.5",
+      "tag": "업데이트",
+      "title": "[Bot UI 13.5] 🔍 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이 · 저사양 모드 경량화 수정 · 활발한 모션 RAM 완화",
+      "date": "2026-12-26",
+      "summary": "휴대폰(≤640px) 전용 검색 경험이 새로워졌어요. 상단의 큰 인라인 검색창을 숨겨 봇 헤더와 음성 채널 행만 깔끔하게 남기고, 오른쪽 아래 미니플레이어·탭 바 위에 삼성 인터넷·iOS 26 느낌의 원형 Liquid Glass 🔍 플로팅 버튼을 띄웠어요. 버튼을 누르면 전체 화면 검색 오버레이가 스프링으로 열리고, 상단 `<` 뒤로가기 · 가운데 최근 검색(최대 8개, '최근 검색 내용이 없습니다' 빈 상태) · 하단 `검색` 입력 알약이 떠요. 입력을 시작하면 250ms 디바운스 실시간 youtubei 검색과 `+ 추가`·음성 채널 확인이 데스크톱과 똑같이 동작하고, 하단 입력 알약은 visualViewport 키보드 높이만큼 위로 떠올라요. Esc · `<` · 브라우저 뒤로가기로 닫히며, 데스크톱·폴더블(>640px)은 기존 가운데 520px 상단 검색창 그대로예요. 또한 '저사양은 더 먹음' 문제를 고쳤어요. 전체 와일드카드 스타일 재계산을 대상 선택자 명시로 바꾸고, 저사양에서는 풀스크린 그라데이션 레이어·스크림을 숨겨 body 단색 배경만 남겼어요(스크롤 재래스터 0). 애니메이션 느낌 '활발한'은 통통 스프링 성격을 유지하면서 RAM 600MB 스파이크를 줄이도록 수치를 낮췄어요.",
+      "changes": [
+        "저사양 모드 경량화 ('저사양은 더 먹음' 수정) — `html[data-perf=\"lite\"] *` 전체 와일드카드 규칙을 제거하고 `.search-results-panel, .settings-modal, .card, .stat-card, .sidebar, .topbar, .player-bar, .ambient-layer, .mobile-search-overlay, .mobile-search-fab, .nav-glass-pill, .seg-glass-pill, .mtab-glass-pill` 대상 선택자 명시로 교체해 매 DOM 변경마다 전체 스타일 재계산이 일어나지 않는다",
+        "저사양 모드 배경 — `html[data-perf=\"lite\"] .ambient-bg, .ambient-layer, .ambient-scrim { display: none !important; }` + `html[data-perf=\"lite\"] body { background: var(--bg) !important; }` 로 body 순수 단색 배경만 남긴다(1920×1080 그라데이션 fixed 레이어의 스크롤 재래스터 0·GPU 0%). `applyAmbientLiteBackdrop()` 은 그라데이션을 칠하지 않고 blob: URL 회수 + 레이어 비우기만 한다",
+        "애니메이션 느낌 '활발한'(`data-motion=\"lively\"`) RAM 600MB 스파이크 완화 — `--ease-spring: cubic-bezier(0.34, 1.75, 0.5, 1)` · `--motion-dur: 420ms` · `--motion-dist: 14px` · `--motion-scale-from: 0.96` · `--motion-hover-scale: 1.02` (통통 스프링 성격은 유지, 호버 확대를 줄여 Chrome 합성 레이어 텍스처 절반)",
+        "모바일(≤640px) 상단 크롬 정리 — `.topbar .search-shell { display: none; }` 로 큰 인라인 검색창을 숨기고 `.topbar { padding: 4px 12px 8px; }` 로 봇 헤더 + 음성 채널 선택 행만 깔끔하게 유지 (데스크톱·폴더블 >640px 은 기존 가운데 520px 검색창 그대로)",
+        "원형 Liquid Glass 검색 플로팅 버튼 `#mobile-search-fab` — `right: 16px; bottom: calc(124px + env(safe-area-inset-bottom, 0px)); width·height 54px; border-radius: 50%` 로 미니플레이어·하단 탭 바 위 오른쪽에 떠 있고, `--glass-sheen · --lg-bg · --lg-border · --lg-rim` 유리 표면 + 스프링 눌림(`transform: scale(var(--motion-scale-from, 0.94))`)",
+        "미니플레이어가 스크롤로 숨으면 FAB 도 함께 내려온다 — `#mini-player.is-hidden ~ .mobile-search-fab { translate: 0 56px; }` (bottom 124px → 68px, composite 전용 `translate` 전환)",
+        "전체 화면 검색 오버레이 `#mobile-search-overlay` — `display: flex; flex-direction: column; position: fixed; inset 0; z-index: 64`, opacity/translate3d 스프링 오픈·클로즈, `html[data-msearch=\"1\"]` 로 배경 스크롤 잠금",
+        "상단 바 `<` 뒤로가기 버튼 `#mobile-search-back` (44×44 · SVG 셰브론) + `검색` 타이틀 + 입력 중일 때만 보이는 `✕` 지우기 버튼 `#mobile-search-clear`",
+        "가운데 스크롤 영역 — 최근 검색 목록(`#mobile-search-recent-list`, 시간 아이콘 + 검색어 + 개별 삭제 `✕`) 또는 빈 상태 `최근 검색 내용이 없습니다`(`#mobile-search-empty`), 검색 중에는 youtubei 결과 목록 `#mobile-search-results`",
+        "최근 검색 localStorage 저장 — `MOBILE_SEARCH_RECENT_KEY = \"botui_recent_searches\"` · `MAX_RECENT_SEARCHES = 8` · 최신순 중복 제거 + `slice(0, MAX_RECENT_SEARCHES)` 상한, `loadRecentSearches` · `saveRecentSearches` · `rememberRecentSearch` · `removeRecentSearch` · `renderRecentSearches`",
+        "하단 썸네일 영역 `검색` 입력 알약 `#mobile-search-form` / `#mobile-search-input` (placeholder `검색` · enterkeyhint=search · 둥근 52px 유리 알약 + 검색 제출 버튼 `#mobile-search-submit`) — 버튼을 열면 즉시 autofocus 로 가상 키보드가 바로 올라온다",
+        "키보드 추적 — `window.visualViewport` 의 resize·scroll 를 rAF 로 스로틀해 `--msearch-kb` (layoutH - vv.height - vv.offsetTop, 핀치줌 scale>1.05 면 0) 를 갱신하고, `.msearch-dock { transform: translate3d(0, calc(-1 * var(--msearch-kb, 0px)), 0); }` 로 입력 알약이 가상 키보드 바로 위에 떠오른다. `.msearch-body` 하단 패딩에도 더해 결과가 키보드에 가리지 않는다",
+        "실시간 검색 — 데스크톱과 같은 `/api/search?q=...&live=1` · 250ms(`MOBILE_SEARCH_DEBOUNCE_MS`) 디바운스 · AbortController · seq 가드 · 한글 조합(compositionstart/end) 처리 · Enter 제출(immediate=true) · URL 은 라이브 검색 제외",
+        "`+ 추가` 공유 — 데스크톱 드롭다운과 모바일 오버레이가 `buildSearchResultRow(item, idx, rememberTerm)` 하나를 함께 써서 `추가 중...` → `✓ 추가됨` 피드백, 음성 채널 미입장 시 `먼저 음성 채널에 들어가 주세요!` 토스트 + `.btn-add.is-blocked` 표시(`syncMobileSearchAddButtons` · `syncAllSearchAddButtons`)",
+        "모바일에서 담은 검색어도 `+ 추가` 성공 시 최근 검색에 기록되고, 오버레이의 토스트는 `html[data-msearch=\"1\"] .toast { z-index: 70; bottom: calc(118px + var(--msearch-kb, 0px) + env(safe-area-inset-bottom, 0px)); }` 로 가상 키보드·오버레이 위에 보인다",
+        "닫기 — `Esc`, `<` 뒤로가기 버튼, `history.pushState({ botuiMobileSearch: true })` + `popstate` 브라우저 뒤로가기, 640px 초과로 창이 커지면 자동 닫힘. 닫을 때 입력·결과 초기화 및 `--msearch-kb: 0px`",
+        "다크·라이트 테마 대응 — `--surface-search-overlay`(다크 rgba(11,12,16,0.98) · 라이트 #f5f6f8) · `--surface-search-pill`(다크 rgba(28,30,36,0.96) · 라이트 #ffffff) 및 라이트 전용 FAB·알약·제출 버튼 그림자/테두리 보정",
+        "GPU·RAM 경량 유지 — 오버레이에 `backdrop-filter` 없음(기존 유리 블러 오버레이 2곳 그대로), `transform`·`opacity` 전환만 사용, `html[data-perf=\"lite\"]` 에서는 FAB·알약 그림자 제거 + 오버레이 불투명 단색. 데스크톱·폴더블(>640px)은 FAB·오버레이 `display: none` 으로 DOM·스타일 영향 없음",
+        "버전 13.5 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟑.𝟓) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신",
+        "테스트 — `#mobile-search-fab` · `#mobile-search-overlay` · 최근 검색 상한 8 · visualViewport 키보드 추적 · 데스크톱 불변(숨김) · esprima.parseScript 파싱을 검증하는 test_dashboard_13_5_mobile_search_fab_and_overlay 추가"
+      ]
+    },
+    {
       "id": "v13.4",
       "version": "13.4",
       "tag": "업데이트",
