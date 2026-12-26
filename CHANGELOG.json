@@ -2,6 +2,30 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v13.3",
+      "version": "13.3",
+      "tag": "업데이트",
+      "title": "[Bot UI 13.3] 📐 관리 통계 4칸 컴팩트 그리드 · 스크롤 CPU·RAM 절감 최적화",
+      "date": "2026-12-26",
+      "summary": "관리 페이지의 배터리·RAM·저장공간·이전 꺼짐 카드를 화면을 크게 차지하지 않는 컴팩트 그리드로 정리했어요. 모바일에서는 2×2로 화면 1/3 안에 네 통계가 한눈에 들어오고, 태블릿·폴더블과 데스크톱에서는 4열 한 줄로 나란히 놓여요. 스크롤 리스너는 모바일(≤640px)에서만 반응하도록 막고, 사이드바·플레이어 바·시트에 리페인트 격리를 넣었으며, 저사양 모드는 OS 기본 글꼴로 바꿔 RAM을 아껴요.",
+      "changes": [
+        ".stat-grid — repeat(auto-fit, minmax(160px, 1fr)) → repeat(4, minmax(0, 1fr)); gap: 10px 로 바꿔 태블릿(641~1024px)·데스크톱(>1024px)에서 배터리·RAM·저장공간·이전 꺼짐 4칸이 한 줄에 나란히 배치",
+        "모바일(≤640px) .stat-grid — 1열 스택 → repeat(2, minmax(0, 1fr)); gap: 8px 2×2 컴팩트 그리드로 네 통계가 화면 약 1/3 안에 들어옴",
+        ".stat-card padding 12px 14px → 10px 12px, 제목 .stat-card h3 0.76rem → 0.72rem · line-height 1.25 · margin-bottom 3px",
+        ".stat-card .big — font-size: clamp(16px, 2.2vw, 22px); line-height: 1.2; overflow-wrap: anywhere 로 콤팩트 지표 숫자",
+        ".stat-card .bar — height: 4px; margin: 6px 0 2px 로 진행률 막대를 납작하게",
+        ".stat-card .sub — font-size: 11px; line-height: 1.3; overflow-wrap: anywhere 로 보조 줄을 짧고 촘촘하게",
+        "#shutdown-card .big — clamp(14px, 1.8vw, 18px) · font-weight: 700 · line-height: 1.3 · overflow-wrap: anywhere · word-break: break-word 로 이전 꺼짐 문구가 좁은 칸에서도 넘치지 않고 줄바꿈",
+        "다크·라이트 모두 기존 Liquid Glass 표면(--glass-sheen · --surface-card · --glass-edge · --glass-rim)과 라이트 소프트 섀도우 마감 그대로 유지",
+        "버전 13.3 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟑.𝟑) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신",
+        "스크롤 리스너 0비용 — handleWindowScroll 과 applyScrollFrame 이 window.innerWidth > 640 이면 rAF 예약·DOM·스타일 변경 없이 즉시 반환 (모바일 ≤640px 미니플레이어 자동 숨김 전용). 리스너는 { passive: true } 유지",
+        "리페인트 격리 — .sidebar · .player-bar · .now-sheet 에 contain: layout paint 를 추가해 스크롤 중 메인 콘텐츠가 사이드바·플레이어 바를 다시 칠하지 않게 함 (#search-results-card 드롭다운이 있는 .topbar 는 제외)",
+        "저사양 모드 RAM 절약 — html[data-perf=\"lite\"] body·button·input·select·textarea 의 font-family 를 -apple-system, BlinkMacSystemFont, \"Malgun Gothic\", \"Segoe UI\", \"Apple SD Gothic Neo\", sans-serif 로 바꿔 Pretendard 가변 글꼴 한글 글리프 아틀라스를 내려놓음",
+        "펄스 애니메이션 정리 — .search-live-status:not([hidden])::before 검색 중일 때만 searchPulse, .now-pill.loading:not([hidden])::before 로딩 중일 때만 pillPulse 가 돌고 hidden·비로딩 상태에서는 animation: none",
+        "저사양 모드 스크롤 GPU 절감 — html[data-perf=\"lite\"] .card·.stat-card·.sidebar·.topbar·.player-bar·.btn-white·.btn-ghost·.btn-add·.nav-glass-pill·.seg-glass-pill { box-shadow: none !important; } 로 다층 그림자 래스터화를 끄고 1px 헤어라인 테두리만 남김"
+      ]
+    },
+    {
       "id": "v13.2",
       "version": "13.2",
       "tag": "업데이트",

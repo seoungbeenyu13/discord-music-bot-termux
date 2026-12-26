@@ -4845,7 +4845,7 @@ h2, h3, p { margin: 0; }
 .sidebar {
   position: fixed; inset: 0 auto var(--player-h, 72px) 0; z-index: 20; width: var(--side-w); flex: 0 0 var(--side-w);
   display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 16px;
-  max-height: calc(100vh - var(--player-h, 72px)); overflow: hidden;
+  max-height: calc(100vh - var(--player-h, 72px)); overflow: hidden; contain: layout paint;
   background: var(--glass-sheen), var(--surface-sidebar);
   border-right: 1px solid var(--glass-edge);
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), inset -1px 0 0 rgba(255,255,255,0.06), 12px 0 34px rgba(0,0,0,0.18);
@@ -4968,8 +4968,11 @@ h2, h3, p { margin: 0; }
 }
 .search-live-status::before {
   content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--white);
-  animation: searchPulse 0.75s ease-in-out infinite alternate;
+  animation: none;
 }
+/* Bot UI 13.3: 검색 중일 때만 펄스를 돌린다 (hidden 일 때는 애니메이션 없음) */
+.search-live-status:not([hidden])::before { animation: searchPulse 0.75s ease-in-out infinite alternate; }
+.search-live-status[hidden]::before { animation: none; }
 @keyframes searchPulse { from { opacity: 0.25; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .search-live-status::before { animation: none; }
@@ -5077,18 +5080,22 @@ h2, h3, p { margin: 0; }
 .now-uploader { color: var(--muted); font-size: 0.82rem; }
 .now-requester { color: var(--muted-2); font-size: 0.76rem; margin-top: 4px; }
 
-.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+/* Bot UI 13.3: 관리 통계 4칸 컴팩트 그리드 — 데스크톱·태블릿은 4열 한 줄, 모바일은 2×2 */
+.stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .stat-card {
   background: var(--glass-sheen), var(--surface-card);
-  border: 1px solid var(--glass-edge); border-radius: var(--radius); padding: 12px 14px; min-width: 0;
+  border: 1px solid var(--glass-edge); border-radius: var(--radius); padding: 10px 12px; min-width: 0;
   box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.24);
   transition: transform var(--motion-dur, 300ms) var(--ease-spring), box-shadow 0.24s ease, border-color 0.24s ease;
 }
 [data-theme="light"] .stat-card { box-shadow: var(--glass-rim), 0 10px 28px rgba(15,23,42,0.07); }
-.stat-card h3 { font-size: 0.76rem; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
+.stat-card h3 { font-size: 0.72rem; line-height: 1.25; color: var(--muted); font-weight: 700; margin-bottom: 3px; }
 .big { font-size: 1.3rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
+.stat-card .big { font-size: clamp(16px, 2.2vw, 22px); line-height: 1.2; overflow-wrap: anywhere; }
 .sub { margin-top: 2px; font-size: 0.74rem; color: var(--muted); word-break: break-word; }
+.stat-card .sub { margin-top: 2px; font-size: 11px; line-height: 1.3; overflow-wrap: anywhere; }
 .bar { height: 6px; border-radius: 999px; background: var(--track-bg); overflow: hidden; margin: 8px 0 2px; }
+.stat-card .bar { height: 4px; margin: 6px 0 2px; }
 .bar > span { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--white); transition: width 0.4s ease; }
 .stat-card.low { border-color: var(--danger); background: var(--danger-bg); }
 .stat-card.low .big { color: var(--danger); }
@@ -5126,6 +5133,7 @@ h2, h3, p { margin: 0; }
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; height: var(--player-h); min-height: 72px;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 1.5fr) minmax(0, 1fr);
   align-items: center; gap: 14px; padding: 6px 16px 8px;
+  contain: layout paint;
   background: var(--glass-sheen), var(--surface-player);
   border-top: 1px solid var(--glass-edge);
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 -8px 28px rgba(0,0,0,0.22);
@@ -5165,7 +5173,10 @@ h2, h3, p { margin: 0; }
 .progress-range:not(:disabled):active ~ .progress-knob { transform: translate(-50%, -50%) scale(1.35); }
 .progress-range:focus-visible ~ .progress-knob { box-shadow: 0 0 0 4px rgba(255,255,255,0.28), 0 0 0 2px rgba(0,0,0,0.45); }
 .now-pill.loading { color: #fde68a; border-color: rgba(251,191,36,0.4); }
-.now-pill.loading::before { background: #fbbf24; animation: pillPulse 1.1s ease-in-out infinite; }
+.now-pill.loading::before { background: #fbbf24; animation: none; }
+/* Bot UI 13.3: 로딩 중이고 숨김 상태가 아닐 때만 펄스를 돌린다 */
+.now-pill.loading:not([hidden])::before { animation: pillPulse 1.1s ease-in-out infinite; }
+.now-pill:not(.loading)::before, .now-pill[hidden]::before { animation: none; }
 @keyframes pillPulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 .pb-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
 .pb-right input[type="range"] { width: 88px; accent-color: var(--white); cursor: pointer; }
@@ -5326,7 +5337,7 @@ __ADMIN_STYLE__
   .now-art { width: 108px; height: 108px; flex-basis: 108px; }
   .player-bar { grid-template-columns: minmax(0, 1fr) minmax(280px, 1.45fr) minmax(0, 0.9fr); gap: 10px; padding: 6px 12px 8px; }
   .pb-right input[type="range"] { width: 72px; }
-  .stat-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
   .status-page { padding: 16px 16px 18px; }
   .st-value { font-size: 1.18rem; }
   .st-metric { padding: 12px 13px; }
@@ -5406,11 +5417,13 @@ __ADMIN_STYLE__
   .row-sub { font-size: 0.66rem; margin-top: 1px; }
   .btn-x { width: 38px; height: 38px; flex-basis: 38px; }
 
-  /* 상태·관리 */
-  .stat-grid { grid-template-columns: 1fr; gap: 8px; }
-  .stat-card { padding: 10px; border-radius: 12px; border-color: transparent; }
-  .stat-card h3 { font-size: 0.76rem; margin-bottom: 4px; }
-  .stat-card .big { font-size: 1.25rem; }
+  /* 상태·관리 — Bot UI 13.3: 통계 4칸을 2×2 컴팩트 그리드로 */
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .stat-card { padding: 10px 12px; border-radius: 12px; border-color: transparent; }
+  .stat-card h3 { font-size: 0.72rem; margin-bottom: 3px; }
+  .stat-card .big { font-size: clamp(16px, 2.2vw, 22px); line-height: 1.2; }
+  .stat-card .sub { font-size: 11px; line-height: 1.3; }
+  .stat-card .bar { height: 4px; margin: 6px 0 2px; }
   .sub { font-size: 0.74rem; }
   .panel-head { padding: 2px 2px 0; }
   .panel-head h2 { font-size: 0.95rem; }
@@ -5507,6 +5520,7 @@ __ADMIN_STYLE__
   .now-sheet {
     display: flex; flex-direction: column; gap: 8px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 61;
     max-height: 88vh; overflow-y: auto; padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    contain: layout paint;
     background: var(--glass-sheen), var(--surface-sheet); border-top: 1px solid var(--glass-edge); border-radius: 20px 20px 0 0;
     transform: translateY(105%); opacity: 0; transition: transform var(--motion-dur, 300ms) var(--ease-spring), opacity 0.22s ease, visibility 0s linear var(--motion-dur, 300ms);
     box-shadow: var(--glass-highlight), var(--shadow-sheet);
@@ -5692,6 +5706,12 @@ html[data-perf="lite"] *, html[data-perf="lite"] *::before, html[data-perf="lite
   backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
   transition: none !important; animation: none !important;
 }
+/* Bot UI 13.3: lite 모드에서는 Pretendard 가변 글꼴 대신 OS 기본 글꼴로 — 한글 글리프 아틀라스 메모리 절약 */
+html[data-perf="lite"] body, html[data-perf="lite"] button, html[data-perf="lite"] input, html[data-perf="lite"] select, html[data-perf="lite"] textarea {
+  font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Segoe UI", "Apple SD Gothic Neo", sans-serif;
+}
+/* Bot UI 13.3: lite 에서는 스크롤 중 무거운 다층 box-shadow 래스터화를 끄고 1px 헤어라인 테두리만 남긴다 */
+html[data-perf="lite"] .card, html[data-perf="lite"] .stat-card, html[data-perf="lite"] .sidebar, html[data-perf="lite"] .topbar, html[data-perf="lite"] .player-bar, html[data-perf="lite"] .btn-white, html[data-perf="lite"] .btn-ghost, html[data-perf="lite"] .btn-add, html[data-perf="lite"] .nav-glass-pill, html[data-perf="lite"] .seg-glass-pill { box-shadow: none !important; }
 html[data-perf="lite"] .ambient-layer {
   filter: none !important; -webkit-filter: none !important;
   transition: none !important;
@@ -8560,6 +8580,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   }
   function applyScrollFrame() {
     scrollTickPending = false;
+    // Bot UI 13.3: 모바일(≤640px) 미니플레이어 자동 숨김 전용 — 데스크톱·폴더블(>640px)은 DOM·스타일을 건드리지 않는다
+    if (window.innerWidth > 640) { return; }
     var y = window.scrollY || document.documentElement.scrollTop || 0;
     var delta = y - lastScrollY;
     lastScrollY = y;
@@ -8570,7 +8592,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   }
   function handleWindowScroll() {
     if (!miniPlayer || scrollTickPending) { return; }
-    if (window.matchMedia && !window.matchMedia("(max-width: 640px)").matches) { return; }
+    // Bot UI 13.3: 데스크톱·폴더블(>640px)에서는 rAF 예약조차 하지 않고 즉시 반환 (스크롤 리스너 비용 0)
+    if (window.innerWidth > 640) { return; }
     scrollTickPending = true;
     window.requestAnimationFrame(applyScrollFrame);
   }
@@ -9179,7 +9202,7 @@ ADMIN_PANEL_AUTH_HTML = """<div class="panel-head" data-admin-authenticated="1">
   <p class="hint">업데이트는 깃허브에서 새 코드를 받아 적용한 뒤 봇을 재시작해요. 재시작·업데이트는 확인을 한 번 더 눌러야 실행돼요.</p>
 </section>"""
 
-ADMIN_STYLE_CSS = """#shutdown-card .big { font-size: 0.95rem; font-weight: 700; line-height: 1.4; }
+ADMIN_STYLE_CSS = """#shutdown-card .big { font-size: clamp(14px, 1.8vw, 18px); font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; word-break: break-word; }
 .confirm-box { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--danger); border-radius: 12px; background: var(--danger-bg); }
 .confirm-box p { font-weight: 700; font-size: 0.92rem; }
 .update-status { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--card-2); }
