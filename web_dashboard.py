@@ -6903,7 +6903,7 @@ h2, h3, p { margin: 0; }
   font-size: 0.86rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap;
 }
 .nav-btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
-.nav-lyrics-emoji { width: 16px; flex: 0 0 16px; font-size: 14px; line-height: 1; text-align: center; }
+/* (Bot UI 15.2: 사이드바 가사 탭도 이모지 대신 무채색 라인 마이크 SVG 를 쓴다) */
 .nav-btn:hover { background: linear-gradient(135deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.04) 100%); color: var(--text); }
 [data-theme="light"] .nav-btn:hover { background: linear-gradient(135deg, rgba(15,23,42,0.07) 0%, rgba(15,23,42,0.03) 100%); color: #0f172a; }
 .nav-btn.active { background: transparent; color: #ffffff; text-shadow: 0 1px 2px rgba(0,0,0,0.35); }
@@ -7384,6 +7384,9 @@ __ADMIN_STYLE__
   .st-bar { min-width: 1px; }
 }
 
+/* Bot UI 15.2: 폴드 접이식 레일 전용 컨트롤(☰ 토글 · 🔍 검색 아이콘 · 딤 배경) — PC(≥1025px) · 휴대폰(≤640px)에서는 숨긴다 */
+.fold-rail-toggle, .fold-rail-search, .fold-rail-backdrop { display: none; }
+
 /* ── Bot UI 15.1: 갤럭시 Z 폴드 펼침 · 삼성 One UI 설정풍 38:62 레이아웃 (641px ~ 1024px) ──
    PC(≥1025px) 와 휴대폰(≤640px) 레이아웃은 그대로 두고, 정사각형에 가까운 폴드 펼침 화면
    (약 884~960px)에서만 적용된다. 왼쪽 38% = One UI 내비게이션 판 + 아래 떠 있는 검색 알약,
@@ -7408,12 +7411,18 @@ __ADMIN_STYLE__
   .sidebar .side-account-name { font-size: 0.86rem; }
   .sidebar .side-account-sub { font-size: 0.68rem; }
   .sidebar .side-settings-btn {
-    padding: 9px 12px; margin-bottom: 0; border-radius: 14px; border: 0;
+    gap: 10px; padding: 9px 12px; margin-bottom: 0; border-radius: 14px; border: 0;
     background-image: none; background-color: var(--surface-hover); box-shadow: none;
-    font-size: 0.82rem; text-shadow: none;
+    font-size: 13px; text-shadow: none;
   }
   [data-theme="light"] .sidebar .side-settings-btn { color: #0f172a; background-color: rgba(15,23,42,0.05); }
   .sidebar .side-settings-btn:hover { background-image: none; box-shadow: none; }
+  /* Bot UI 15.2: ⚙️ 이모티콘 대신 무채색 라인 기어 SVG — 뉴트럴 원형 배경에 둔다 */
+  .sidebar .side-settings-btn svg {
+    box-sizing: border-box; width: 28px; height: 28px; flex: 0 0 28px; padding: 6px;
+    border-radius: 50%; color: #f2f4f8; background: rgba(255,255,255,0.08); stroke-width: 1.8;
+  }
+  [data-theme="light"] .sidebar .side-settings-btn svg { color: #1c1e24; background: rgba(0,0,0,0.06); }
   .sidebar .sync { font-size: 0.62rem; padding: 0 4px; }
   .sidebar .side-label { order: 2; font-size: 0.64rem; padding: 2px 6px 0; text-shadow: none; }
   .sidebar .guild-wrap { order: 3; padding: 0; }
@@ -7429,7 +7438,7 @@ __ADMIN_STYLE__
   [data-theme="light"] .sidebar .side-guide-btn { border-color: transparent; }
   .sidebar .side-guide-pop { margin-top: 4px; padding: 8px 10px; max-height: 120px; font-size: 0.68rem; border-radius: 14px; }
 
-  /* 2) One UI 알약 내비게이션 — 둥근 알약 행 + 탭별 색 원형 아이콘 배지(28px) + 깔끔한 활성 알약 */
+  /* 2) One UI 알약 내비게이션 — 둥근 알약 행 + Bot UI 15.2 무채색 미니멀 아이콘(뉴트럴 원형 30px · 라인 1.8px) + 활성 알약 */
   .sidebar .nav { order: 4; gap: 4px; margin-top: 0; }
   .sidebar .nav-glass-pill { display: none; }
   .sidebar .nav-btn {
@@ -7440,17 +7449,12 @@ __ADMIN_STYLE__
   }
   [data-theme="light"] .sidebar .nav-btn { color: #0f172a; }
   .sidebar .nav-btn svg {
-    box-sizing: border-box; width: 28px; height: 28px; flex: 0 0 28px; padding: 7px;
-    border-radius: 50%; color: #ffffff; background: #2f7cf6;
+    box-sizing: border-box; width: 30px; height: 30px; flex: 0 0 30px; padding: 7px;
+    border-radius: 50%; color: #f2f4f8; background: rgba(255,255,255,0.08); stroke-width: 1.8;
   }
-  .sidebar .nav-btn .nav-lyrics-emoji {
-    display: inline-flex; align-items: center; justify-content: center;
-    width: 28px; height: 28px; flex: 0 0 28px; border-radius: 50%;
-    font-size: 13px; background: #7c5cff;
-  }
-  .sidebar .nav-btn[data-tab="news"] svg { background: #34c759; }
-  .sidebar .nav-btn[data-tab="status"] svg { background: #0ea5a4; }
-  .sidebar .nav-btn[data-tab="admin"] svg { background: #ff9500; }
+  [data-theme="light"] .sidebar .nav-btn svg { color: #1c1e24; background: rgba(0,0,0,0.06); }
+  .sidebar .nav-btn.active svg { color: #ffffff; background: rgba(255,255,255,0.18); }
+  [data-theme="light"] .sidebar .nav-btn.active svg { color: #0f1115; background: rgba(0,0,0,0.11); }
   .sidebar .nav-btn .nav-text { gap: 0; }
   .sidebar .nav-btn .nav-label { font-size: 13.5px; }
   .sidebar .nav-desc { display: none; }
@@ -7480,13 +7484,16 @@ __ADMIN_STYLE__
     position: fixed; left: 14px; bottom: calc(var(--player-h, 72px) + 14px);
     width: calc(var(--side-w) - 28px); z-index: 28;
   }
+  /* Bot UI 15.2: 홈 화면 블러 픽스 — 불투명 단색 덮어쓰기를 걷어내고 반투명 유리에 진짜 backdrop 블러를 얹는다 */
   .topbar .search-shell .search-form {
     display: flex; align-items: center; gap: 4px; height: 42px; padding: 3px 3px 3px 12px;
-    border: 0; border-radius: 999px; background: var(--surface-topbar-solid);
+    border: 0; border-radius: 999px; background: var(--surface-card);
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.20), 0 8px 22px rgba(0,0,0,0.26);
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
+    backdrop-filter: blur(var(--glass-blur-px, 12px));
   }
   [data-theme="light"] .topbar .search-shell .search-form {
-    background: #ffffff;
+    background: var(--surface-card);
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 6px 18px rgba(15,23,42,0.12), inset 0 0 0 1px rgba(15,23,42,0.04);
   }
   .topbar .search-shell .search-form::before { content: "🔍"; flex: 0 0 auto; font-size: 0.82rem; line-height: 1; opacity: 0.72; }
@@ -7507,7 +7514,9 @@ __ADMIN_STYLE__
     position: fixed; left: calc(var(--side-w) + 16px); right: 16px; top: auto;
     bottom: calc(var(--player-h, 72px) + 14px); width: auto; max-height: min(66vh, 520px);
     padding: 12px 14px; border: 1px solid var(--border-strong); border-radius: 20px;
-    background: var(--surface-topbar-solid); box-shadow: var(--shadow-dropdown);
+    background: var(--surface-dropdown); box-shadow: var(--shadow-dropdown);
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
+    backdrop-filter: blur(var(--glass-blur-px, 12px));
   }
   .topbar .search-shell .search-results-panel .track-list { max-height: min(46vh, 360px); }
 
@@ -7520,9 +7529,11 @@ __ADMIN_STYLE__
   .content .card {
     padding: 14px 16px; border-radius: 22px; border: 1px solid var(--glass-edge);
     box-shadow: 0 8px 24px rgba(0,0,0,0.20), var(--glass-rim);
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
+    backdrop-filter: blur(var(--glass-blur-px, 12px));
   }
   [data-theme="light"] .content .card {
-    background: #ffffff;
+    background: var(--surface-card);
     box-shadow: 0 6px 20px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.95), inset 0 0 0 1px rgba(15,23,42,0.03);
   }
   .content .card-head { margin-bottom: 6px; }
@@ -7586,6 +7597,157 @@ __ADMIN_STYLE__
   .pb-right input[type="range"] { width: 64px; }
   .pb-vol { font-size: 0.66rem; min-width: 28px; }
   .battery-warning { font-size: 0.6rem; padding: 1px 7px; }
+
+  /* ── Bot UI 15.2: 삼성 Members 폴드풍 접이식 내비게이션 레일 + 스와이프 드로어 ──
+     html[data-fold-rail="collapsed"] = 64px 세로 아이콘 레일(기본값 — 화면을 넓게 쓴다)
+     html[data-fold-rail="open"]      = min(300px, 38vw) 둥근 플로팅 드로어
+     PC(≥1025px) · 휴대폰(≤640px)에는 이 규칙이 전혀 적용되지 않는다. */
+  html[data-fold-rail] { --glass-blur-px: 12px; }
+  html[data-fold-rail="collapsed"] { --side-w: 64px; }
+  html[data-fold-rail="open"] { --side-w: min(300px, 38vw); }
+
+  /* GPU 합성 transform · width 전환 — 오른쪽 판은 margin-left 로 부드럽게 넓어진다 */
+  html[data-fold-rail] .main-col {
+    margin-left: var(--side-w);
+    transition: margin-left 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  html[data-fold-rail] .sidebar {
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
+    backdrop-filter: blur(var(--glass-blur-px, 12px));
+    transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), top 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      left 0.28s cubic-bezier(0.22, 1, 0.36, 1), bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      padding 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.24s ease, background-color 0.24s ease;
+  }
+  /* 폴드 카드·목록도 반투명 유리 + 실제 블러 (라이트 테마 불투명 #ffffff 덮어쓰기 제거) */
+  html[data-fold-rail] .content .news-list,
+  html[data-fold-rail] .content .news-detail,
+  html[data-fold-rail] .content .status-page {
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
+    backdrop-filter: blur(var(--glass-blur-px, 12px));
+  }
+
+  /* ☰ 토글 버튼 — 접힘에서는 레일 맨 위 가운데, 펼침에서는 드로어 왼쪽 위 */
+  .fold-rail-toggle {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 44px; height: 44px; flex: 0 0 44px; padding: 0; margin: 0 auto;
+    appearance: none; border: 0; border-radius: 50%; background: transparent; color: var(--text);
+    font-size: 19px; line-height: 1; cursor: pointer; text-shadow: none;
+    order: -1; transition: background-color 0.18s ease, transform 0.18s ease;
+  }
+  .fold-rail-toggle:hover { background: var(--surface-hover); }
+  .fold-rail-toggle:active { transform: scale(0.94); }
+  html[data-theme="light"] .fold-rail-toggle { color: #0f172a; }
+  html[data-fold-rail="open"] .fold-rail-toggle { margin: 0 0 0 2px; align-self: flex-start; }
+
+  /* 펼침 드로어 뒤 딤 배경 — 바깥(오른쪽 판)을 누르면 닫힌다 */
+  .fold-rail-backdrop {
+    display: block; position: fixed; inset: 0 0 var(--player-h, 72px) 0; z-index: 19;
+    background: rgba(0, 0, 0, 0.34); opacity: 0; pointer-events: none;
+    transition: opacity 0.22s ease;
+  }
+  html[data-theme="light"] .fold-rail-backdrop { background: rgba(15, 23, 42, 0.26); }
+  html[data-fold-rail="open"] .fold-rail-backdrop { opacity: 1; pointer-events: auto; }
+
+  /* ── 접힘: 64px 세로 아이콘 레일 (☰ + 5 색 원형 아이콘 + 맨 아래 🔍) ── */
+  html[data-fold-rail="collapsed"] .sidebar {
+    width: 64px; padding: 10px 8px 66px; gap: 6px; align-items: center;
+    border-right: 1px solid var(--glass-edge); border-radius: 0 18px 18px 0;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 6px 0 22px rgba(0,0,0,0.22);
+  }
+  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar {
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 6px 0 22px rgba(15,23,42,0.08);
+  }
+  html[data-fold-rail="collapsed"] .sidebar .brand,
+  html[data-fold-rail="collapsed"] .sidebar .side-foot,
+  html[data-fold-rail="collapsed"] .sidebar .side-label,
+  html[data-fold-rail="collapsed"] .sidebar .guild-wrap,
+  html[data-fold-rail="collapsed"] .sidebar .side-guide { display: none; }
+  html[data-fold-rail="collapsed"] .sidebar .nav {
+    order: 1; align-items: center; gap: 8px; width: 100%; margin-top: 6px; overflow: visible;
+  }
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn {
+    width: 48px; height: 48px; min-height: 48px; padding: 0; gap: 0; justify-content: center; border-radius: 50%;
+  }
+  /* 라벨 글자는 0px 로 접어 시각적으로만 숨기고(스크린리더 유지) — 빨간 알림 점은 버튼 모서리에 그대로 남긴다 */
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn .nav-text {
+    display: block; position: static; flex: 0 0 0; width: 0; min-width: 0; gap: 0; font-size: 0; line-height: 0; overflow: visible;
+  }
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn .nav-label { font-size: 0; line-height: 0; }
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn .nav-dot {
+    position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; flex: 0 0 9px; margin: 0;
+    box-shadow: 0 0 0 2px var(--surface-sidebar);
+  }
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn svg {
+    width: 40px; height: 40px; flex: 0 0 40px; padding: 10px;
+    border-radius: 50%; color: #f2f4f8; background: rgba(255,255,255,0.08); stroke-width: 1.8;
+  }
+  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar .nav-btn svg {
+    color: #1c1e24; background: rgba(0,0,0,0.06);
+  }
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn.active svg { color: #ffffff; background: rgba(255,255,255,0.18); }
+  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar .nav-btn.active svg { color: #0f1115; background: rgba(0,0,0,0.11); }
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn.active { background: var(--surface-tint); }
+  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar .nav-btn.active { background: #e6ebf3; }
+
+  /* 접힌 레일에서는 검색 알약 대신 44px 🔍 아이콘 하나 — 누르면 드로어가 열리며 검색창으로 포커스 */
+  html[data-fold-rail="collapsed"] .topbar .search-shell { left: 10px; width: 44px; }
+  html[data-fold-rail="collapsed"] .topbar .search-shell .search-form { display: none; }
+  .fold-rail-search {
+    display: none; align-items: center; justify-content: center;
+    width: 44px; height: 44px; flex: 0 0 44px; padding: 0; margin: 0;
+    appearance: none; border: 0; border-radius: 50%; cursor: pointer;
+    background: var(--surface-card); color: #f2f4f8; line-height: 1;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 0 6px 16px rgba(0,0,0,0.28);
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
+    backdrop-filter: blur(var(--glass-blur-px, 12px));
+  }
+  .fold-rail-search svg { width: 20px; height: 20px; stroke-width: 1.8; }
+  html[data-theme="light"] .fold-rail-search { color: #1c1e24; }
+  html[data-fold-rail="collapsed"] .fold-rail-search { display: inline-flex; }
+  html[data-theme="light"] .fold-rail-search {
+    background: var(--surface-card); box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 4px 12px rgba(15,23,42,0.12);
+  }
+
+  /* ── 펼침: 화면 위에 떠오르는 둥근 One UI 플로팅 드로어 ── */
+  html[data-fold-rail="open"] .sidebar {
+    top: 10px; left: 10px; bottom: calc(var(--player-h, 72px) + 10px);
+    width: min(300px, 38vw); max-height: calc(100vh - var(--player-h, 72px) - 20px);
+    padding: 12px 12px 72px; gap: 10px; z-index: 24;
+    border: 1px solid var(--glass-edge); border-radius: 22px;
+    background: var(--surface-sidebar);
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
+    backdrop-filter: blur(var(--glass-blur-px, 12px));
+    box-shadow: 0 20px 48px rgba(0,0,0,0.46), inset 0 1px 0 rgba(255,255,255,0.16);
+  }
+  html[data-theme="light"][data-fold-rail="open"] .sidebar {
+    box-shadow: 0 18px 44px rgba(15,23,42,0.18), inset 0 1px 0 rgba(255,255,255,0.95), inset 0 0 0 1px rgba(15,23,42,0.04);
+  }
+  html[data-fold-rail="open"] .topbar .search-shell .search-results-panel { left: calc(var(--side-w) + 26px); }
+
+  /* 저사양(html[data-perf="lite"]): 폴드 15.2 는 즉시 스냅 · 그림자·블러·그라데이션 0 · 불투명 단색 */
+  html[data-perf="lite"][data-fold-rail] .sidebar,
+  html[data-perf="lite"][data-fold-rail] .main-col { transition: none !important; animation: none !important; }
+  html[data-perf="lite"][data-fold-rail] .sidebar,
+  html[data-perf="lite"][data-fold-rail] .content .card,
+  html[data-perf="lite"][data-fold-rail] .content .news-list,
+  html[data-perf="lite"][data-fold-rail] .content .news-detail,
+  html[data-perf="lite"][data-fold-rail] .content .status-page,
+  html[data-perf="lite"][data-fold-rail] .topbar .search-shell .search-form,
+  html[data-perf="lite"][data-fold-rail] .topbar .search-shell .search-results-panel,
+  html[data-perf="lite"][data-fold-rail] .fold-rail-search {
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+    box-shadow: none !important; background-image: none !important;
+  }
+  html[data-perf="lite"][data-fold-rail] .sidebar,
+  html[data-perf="lite"][data-fold-rail] .content .card,
+  html[data-perf="lite"][data-fold-rail] .topbar .search-shell .search-form,
+  html[data-perf="lite"][data-fold-rail] .topbar .search-shell .search-results-panel,
+  html[data-perf="lite"][data-fold-rail] .fold-rail-search {
+    background-color: var(--surface-topbar-solid) !important;
+  }
+  html[data-perf="lite"][data-fold-rail] .fold-rail-backdrop { transition: none !important; }
+  html[data-perf="lite"][data-fold-rail] .fold-rail-toggle:active { transform: none; }
 }
 
 /* ── Bot UI 15.1: 데스크톱·폴드(>640px) — 바깥 앱 셸을 화면에 고정하고 오른쪽 콘텐츠 판만 스크롤한다.
@@ -7969,6 +8131,8 @@ __ADMIN_STYLE__
 .side-settings-btn { appearance: none; display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; border: 1px solid var(--lg-border); background: var(--lg-bg); color: var(--lg-ink); font-size: 0.84rem; font-weight: 700; cursor: pointer; text-align: left; white-space: nowrap; box-shadow: var(--lg-rim); background-size: 180% 180%; background-position: 0% 0%; transition: background-position 0.5s var(--ease-spring), box-shadow 0.24s ease, transform var(--motion-dur, 300ms) var(--ease-spring); }
 .side-settings-btn:hover { background-image: var(--lg-bg-hover); background-position: 100% 100%; box-shadow: inset 0 1px 0 rgba(255,255,255,0.42), inset 0 -1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px rgba(255,255,255,0.12), 0 8px 20px rgba(0,0,0,0.28); }
 .mh-settings { appearance: none; display: inline-flex; border: 0; background: var(--card); color: var(--text); width: 38px; height: 38px; border-radius: 50%; font-size: 17px; cursor: pointer; flex: 0 0 38px; align-items: center; justify-content: center; padding: 0; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+/* Bot UI 15.2: 사이드바 ⚙️ 설정 버튼은 무채색 라인 기어 SVG — PC·휴대폰에서는 16px 인라인 아이콘 */
+.side-settings-btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
 
 /* ── Bot UI 12.0: ⚙️ 설정 모달 (테마 · 배경 효과 · 애니메이션 느낌 · 계정 · 로그아웃) ── */
 .settings-backdrop { position: fixed; inset: 0; z-index: 70; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.22s ease; }
@@ -8038,6 +8202,25 @@ __ADMIN_STYLE__
 .settings-logout { width: 100%; height: 40px; border-radius: 10px; }
 .settings-note { font-size: 0.74rem; color: var(--muted-2); line-height: 1.5; }
 .settings-foot { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 0.72rem; color: var(--muted-2); text-align: center; }
+/* ── Bot UI 15.2: 설정 창(#settings-modal) 글씨 키우기 — 접힌 폴드·PC에서도 누구나 쉽게 읽도록 (제목 19px · 섹션 14px · 조작부 13~14px · 설명 12.5px) ── */
+#settings-modal .settings-head h2 { font-size: 19px; font-weight: 800; line-height: 1.25; }
+#settings-modal .settings-section { gap: 11px; padding: 13px 0 15px; }
+#settings-modal .settings-section h3 { font-size: 14px; font-weight: 800; color: var(--text); letter-spacing: 0.01em; line-height: 1.3; }
+#settings-modal .ambient-control { gap: 7px; }
+#settings-modal .ambient-control-head { font-size: 14px; font-weight: 700; line-height: 1.35; }
+#settings-modal .ambient-value { font-size: 13px; }
+#settings-modal .ambient-reset { height: 34px; padding: 0 14px; font-size: 13px; }
+#settings-modal .theme-opt, #settings-modal .motion-opt { font-size: 14px; padding: 10px 6px; }
+#settings-modal #lyric-weight-seg .lyric-weight-opt { font-size: 13px; padding: 10px 2px; }
+#settings-modal .perf-toggle { padding: 12px 13px; }
+#settings-modal .perf-toggle-title { font-size: 14px; }
+#settings-modal .perf-toggle-desc { font-size: 12.5px; line-height: 1.45; }
+#settings-modal .settings-account-name { font-size: 14.5px; }
+#settings-modal .settings-account-sub { font-size: 12.5px; }
+#settings-modal .settings-note, #settings-modal .motion-hint, #settings-modal .lyric-style-hint { font-size: 12.5px; line-height: 1.45; }
+#settings-modal .settings-foot { font-size: 12.5px; }
+#settings-modal .settings-login, #settings-modal .settings-logout { height: 44px; font-size: 14px; font-weight: 800; }
+#settings-modal .settings-close { width: 36px; height: 36px; font-size: 15px; }
 
 /* 라이트 테마 세부 보정 (모바일 규칙 뒤에 둬서 기존 선택자가 먼저 잡히게 한다) */
 /* Bot UI 13.4: 라이트 모드 기본 앰비언트 진하기 0.32 → 0.20 + 부드러운 라이트 베일 */
@@ -8493,7 +8676,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   <div class="ambient-scrim"></div>
 </div>
 <div class="app">
-  <aside class="sidebar" aria-label="사이드바">
+  <aside class="sidebar" id="dashboard-sidebar" aria-label="사이드바">
+    <button type="button" class="fold-rail-toggle" id="fold-rail-toggle" aria-label="내비게이션 펼치기" aria-expanded="false" aria-controls="dashboard-sidebar"><span aria-hidden="true">☰</span></button>
     <div class="brand">
       <div class="avatar" id="bot-avatar">
         <span id="bot-avatar-fallback" aria-hidden="true">🎵</span>
@@ -8521,7 +8705,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
         </span>
       </button>
       <button type="button" class="nav-btn nav-item nav-lyrics-btn" id="nav-lyrics-btn" aria-pressed="false" title="가사 전체화면 켜기/끄기">
-        <span class="nav-lyrics-emoji" aria-hidden="true">🎤</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21M8.5 21h7"/></svg>
         <span class="nav-text">
           <span class="nav-label">가사</span>
           <span class="nav-desc">싱크 가사 · 전체화면</span>
@@ -8566,10 +8750,12 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
           <div class="side-account-sub" id="side-account-sub"></div>
         </div>
       </div>
-      <button type="button" class="side-settings-btn" id="settings-btn">⚙️ 설정</button>
+      <button type="button" class="side-settings-btn" id="settings-btn"><svg class="side-settings-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>설정</button>
       <span class="sync" id="sync-status" aria-live="polite">1.5초 자동 갱신 · 불러오는 중…</span>
     </div>
   </aside>
+
+  <div class="fold-rail-backdrop" id="fold-rail-backdrop" aria-hidden="true"></div>
 
   <div class="main-col">
     <header class="mobile-header">
@@ -8583,6 +8769,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     </header>
     <header class="topbar">
       <div class="search-shell" id="search-shell">
+        <button type="button" class="fold-rail-search" id="fold-rail-search" aria-label="노래 검색" title="검색"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg></button>
         <form class="search-form" id="search-form" role="search">
           <label class="sr-only" for="search-input">노래 검색</label>
           <input id="search-input" class="search-input" type="search" autocomplete="off" maxlength="200" placeholder="노래 제목, 아티스트 또는 YouTube URL 검색...">
@@ -9581,10 +9768,13 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     var value = clampGlassBlur(px, GLASS_BLUR_DEFAULT);
     if (restoreDefault) {
       document.documentElement.style.removeProperty("--glass-blur");   // CSS 기본값(blur(10px) saturate(150%))으로 복귀
+      document.documentElement.style.removeProperty("--glass-blur-px");   // Bot UI 15.2: 폴드 표면 블러도 기본값으로 복귀
     } else if (value <= 0) {
       document.documentElement.style.setProperty("--glass-blur", "none");   // 0px: GPU 블러 비용 0
+      document.documentElement.style.setProperty("--glass-blur-px", "0px");   // Bot UI 15.2: 폴드 backdrop 블러도 0px
     } else {
       document.documentElement.style.setProperty("--glass-blur", "blur(" + value + "px) saturate(150%)");
+      document.documentElement.style.setProperty("--glass-blur-px", value + "px");   // Bot UI 15.2: blur(var(--glass-blur-px)) 용 픽셀 값
     }
     if (glassBlurSlider) { glassBlurSlider.value = String(value); }
     if (glassBlurValue) { glassBlurValue.textContent = value + "px"; }
@@ -10244,6 +10434,130 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   }
   syncFoldSearchPlaceholder();
   window.addEventListener("resize", syncFoldSearchPlaceholder);
+
+  // ----- Bot UI 15.2: 폴드(641~1024px) 접이식 내비게이션 레일 + 스와이프 드로어 -----
+  //   html[data-fold-rail="collapsed"] = 64px 세로 아이콘 레일(기본값) · html[data-fold-rail="open"] = 떠 있는 둥근 드로어
+  //   ☰ 토글 · 바깥 딤 배경 탭 · Esc 닫기 · 오른쪽 스와이프로 열기 / 왼쪽 스와이프로 접기 · 마지막 상태를 localStorage 에 기억
+  var FOLD_RAIL_KEY = "botui_fold_rail";
+  var FOLD_RAIL_MIN = 641;
+  var FOLD_RAIL_MAX = 1024;
+  var FOLD_RAIL_SWIPE_MIN_DX = 52;
+  var FOLD_RAIL_SWIPE_SLOPE = 1.4;
+  var foldRailState = "collapsed";
+  var foldRailToggle = $("fold-rail-toggle");
+  var foldRailBackdrop = $("fold-rail-backdrop");
+  var foldRailSearchBtn = $("fold-rail-search");
+  // 슬라이더·입력·가로 조작 컨트롤 위에서 시작한 손짓은 스와이프로 잡지 않는다 (왼쪽 스와이프 공통 무시 목록)
+  var FOLD_RAIL_SWIPE_IGNORE = "input, textarea, select, [contenteditable='true'], [role='slider'], .pb-progress, .progress-wrap, .ambient-range";
+  // 오른쪽 스와이프(열기)는 빈 공간에서만 — 버튼·링킬·가사 줄·목록·드롭다운 위에서는 열지 않는다
+  var FOLD_RAIL_SWIPE_IGNORE_OPEN = FOLD_RAIL_SWIPE_IGNORE + ", button, a, [role='button'], .track-list, .news-list, .lyrics-line, .search-results-panel, .settings-modal, .now-sheet";
+  function isFoldRailViewport() {
+    var w = Number(window.innerWidth) || 0;
+    return w >= FOLD_RAIL_MIN && w <= FOLD_RAIL_MAX;
+  }
+  function readFoldRailPref() {
+    try {
+      var saved = window.localStorage.getItem(FOLD_RAIL_KEY);
+      return saved === "open" ? "open" : "collapsed";
+    } catch (err) {
+      return "collapsed";
+    }
+  }
+  function saveFoldRailPref(mode) {
+    try { window.localStorage.setItem(FOLD_RAIL_KEY, mode); } catch (err) {}
+  }
+  function applyFoldRail(mode, persist) {
+    var next = mode === "open" ? "open" : "collapsed";
+    foldRailState = next;
+    var root = document.documentElement;
+    if (isFoldRailViewport()) {
+      root.setAttribute("data-fold-rail", next);
+    } else {
+      root.removeAttribute("data-fold-rail");
+    }
+    var open = next === "open";
+    if (foldRailToggle) {
+      foldRailToggle.setAttribute("aria-expanded", open ? "true" : "false");
+      foldRailToggle.setAttribute("aria-label", open ? "내비게이션 접기" : "내비게이션 펼치기");
+    }
+    if (foldRailBackdrop) { foldRailBackdrop.setAttribute("aria-hidden", open ? "false" : "true"); }
+    if (persist) { saveFoldRailPref(next); }
+  }
+  function toggleFoldRail() {
+    if (!isFoldRailViewport()) { return; }
+    applyFoldRail(foldRailState === "open" ? "collapsed" : "open", true);
+  }
+  if (foldRailToggle) {
+    foldRailToggle.addEventListener("click", function () { toggleFoldRail(); });
+  }
+  if (foldRailBackdrop) {
+    foldRailBackdrop.addEventListener("click", function () { applyFoldRail("collapsed", true); });
+  }
+  if (foldRailSearchBtn) {
+    foldRailSearchBtn.addEventListener("click", function () {
+      applyFoldRail("open", true);
+      if (searchInput) {
+        try { searchInput.focus(); } catch (err) {}
+        if (String(searchInput.value || "").trim()) { openSearchDropdown(); }
+      }
+    });
+  }
+  window.addEventListener("resize", function () { applyFoldRail(foldRailState, false); });
+  applyFoldRail(readFoldRailPref(), false);
+
+  // 스와이프 — 터치가 시작된 요소를 기억해 두었다가 손을 뗄 때 가로 이동이 세로보다 확실히 클 때만 반응한다
+  var foldSwipeStart = null;
+  function foldSwipePoint(ev, useChanged) {
+    var list = null;
+    if (ev) {
+      if (useChanged) { list = ev.changedTouches || ev.touches; }
+      else { list = ev.touches || ev.changedTouches; }
+    }
+    if (!list || !list.length) { return null; }
+    var p = list[0];
+    if (!p) { return null; }
+    var x = Number(p.clientX);
+    var y = Number(p.clientY);
+    if (!isFinite(x) || !isFinite(y)) { return null; }
+    return { x: x, y: y };
+  }
+  function foldSwipeBlocked(target, ignoreSelector) {
+    if (!target || !target.closest) { return false; }
+    try { return !!target.closest(ignoreSelector); } catch (err) { return false; }
+  }
+  document.addEventListener("touchstart", function (ev) {
+    foldSwipeStart = null;
+    if (!isFoldRailViewport()) { return; }
+    if (ev && ev.touches && ev.touches.length > 1) { return; }
+    var p = foldSwipePoint(ev, false);
+    if (!p) { return; }
+    var target = (ev && ev.target) || null;
+    foldSwipeStart = {
+      x: p.x, y: p.y, target: target,
+      blockLeft: foldSwipeBlocked(target, FOLD_RAIL_SWIPE_IGNORE),
+      blockRight: foldSwipeBlocked(target, FOLD_RAIL_SWIPE_IGNORE_OPEN)
+    };
+  }, { passive: true });
+  document.addEventListener("touchcancel", function () { foldSwipeStart = null; }, { passive: true });
+  document.addEventListener("touchend", function (ev) {
+    var start = foldSwipeStart;
+    foldSwipeStart = null;
+    if (!start || !isFoldRailViewport()) { return; }
+    var p = foldSwipePoint(ev, true);
+    if (!p) { return; }
+    var dx = p.x - start.x;
+    var dy = p.y - start.y;
+    if (Math.abs(dx) <= FOLD_RAIL_SWIPE_MIN_DX) { return; }
+    if (Math.abs(dx) <= Math.abs(dy) * FOLD_RAIL_SWIPE_SLOPE) { return; }
+    if (dx > 0) {
+      if (start.blockRight || foldRailState === "open") { return; }
+      applyFoldRail("open", true);
+    } else {
+      if (start.blockLeft || foldRailState === "collapsed") { return; }
+      applyFoldRail("collapsed", true);
+    }
+  }, { passive: true });
+  // Esc — 열린 폴드 드로어 닫기는 아래 통합 Esc 핸들러(오버레이 우선순위)에서 처리한다
   var searchShell = $("search-shell");
   var searchCard = $("search-results-card");
   var searchList = $("search-results");
@@ -13632,6 +13946,8 @@ __ADMIN_SCRIPT__
     if (isMobileSearchOpen()) { closeMobileSearch(false); return; }
     if (settingsModal && settingsModal.classList.contains("open")) { closeSettings(); return; }
     if (nowSheet && nowSheet.classList.contains("open")) { closeSheet(); return; }
+    // Bot UI 15.2: 폴드에서 열린 내비게이션 드로어 — 전체화면 가사·인라인 가사 카드보다 먼저 닫는다
+    if (foldRailState === "open" && isFoldRailViewport()) { applyFoldRail("collapsed", true); return; }
     if (lyrics.fullscreen) { setLyricsFullscreen(false); return; }
     if (lyrics.open) { setLyricsOpen(false, true); return; }
     if (typeof closeConfirm === "function" && typeof pendingConfirm !== "undefined" && pendingConfirm) { closeConfirm(); return; }
