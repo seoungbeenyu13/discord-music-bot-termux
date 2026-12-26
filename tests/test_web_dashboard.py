@@ -532,7 +532,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v13.0" in page
+        assert "v13.1" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -600,7 +600,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert 'id="settings-logout-btn" hidden' in page
         assert "confirm(" not in page
         assert "<script src" not in page
-        # Bot UI 13.0: Pretendard 글꼴 CDN(jsdelivr) 링크 하나만 허용하고 다른 외부 URL 은 없다
+        # Bot UI 13.1: Pretendard 글꼴 CDN(jsdelivr) 링크 하나만 허용하고 다른 외부 URL 은 없다
         assert page.count("https://cdn.jsdelivr.net") == 2
         without_pretendard = page.replace(
             "https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css",
@@ -616,7 +616,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 13.0"
+        assert payload["version"] == "Bot UI 13.1"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -762,7 +762,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 13.0"
+        assert payload["version"] == "Bot UI 13.1"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -822,7 +822,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v13.0" in page
+        assert "Bot UI" in page and "v13.1" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -856,7 +856,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         assert "관리자 로그인" not in page
         assert "관리자 비밀번호를 입력하세요" not in page
         assert 'class="gate-form"' not in page
-        # confirm() 팝업을 쓰지 않고, 외부 스크립트가 없다 (Bot UI 13.0: Pretendard 글꼴 CDN 링크만 허용)
+        # confirm() 팝업을 쓰지 않고, 외부 스크립트가 없다 (Bot UI 13.1: Pretendard 글꼴 CDN 링크만 허용)
         assert "window.confirm" not in page
         assert "confirm(" not in page
         assert "<script src" not in page
@@ -1014,7 +1014,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
 
     payload = web_dashboard.build_status_payload(bot, authenticated=False)
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 13.0"
+    assert payload["version"] == "Bot UI 13.1"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2204,7 +2204,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 13.0",
+        "Bot UI 13.1",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2223,7 +2223,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 13.0",
+        "Bot UI 13.1",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2416,7 +2416,8 @@ def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
         # 앰비언트 블러 배경 레이어와 스크림, 반투명 카드
         assert 'class="ambient-bg" id="ambient-bg"' in page
         assert 'id="ambient-a"' in page and 'id="ambient-b"' in page
-        assert "filter: blur(var(--ambient-blur, 42px)) saturate(1.7); opacity: 0;" in page
+        assert "filter: blur(var(--ambient-blur, 42px)) saturate(1.7); opacity: 0;" not in page
+        assert ".ambient-layer.is-fading { will-change: opacity; }" in page
         assert ".ambient-layer.active { opacity: var(--ambient-opacity, 0.60); }" in page
         assert '[data-theme="light"] .ambient-layer.active { opacity: var(--ambient-opacity, 0.32); }' in page
         assert "transition: opacity 0.9s ease" in page
@@ -2443,7 +2444,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 13.0"
+        assert body["status"]["version"] == "Bot UI 13.1"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -3140,7 +3141,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "13.0"
+    assert stages[-1]["version"] == "13.1"
     assert bot.restart_calls == 1
 
 
@@ -3201,61 +3202,74 @@ def test_changelog_api_returns_ordered_entries_starting_with_13_0(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        # 최신 13.0 항목이 맨 위에 온다
-        assert entries[0]["version"] == "13.0"
-        assert entries[0]["id"] == "v13.0"
-        assert entries[0]["title"].startswith("[Bot UI 13.0]")
-        assert "리퀴드 글래스" in entries[0]["title"]
+        # 최신 13.1 항목이 맨 위에 온다
+        assert entries[0]["version"] == "13.1"
+        assert entries[0]["id"] == "v13.1"
+        assert entries[0]["title"].startswith("[Bot UI 13.1]")
+        assert "초경량" in entries[0]["title"] and "라이트" in entries[0]["title"]
+        assert any('createElement("canvas")' in change for change in entries[0]["changes"])
+        assert any("192×108" in change for change in entries[0]["changes"])
+        assert any("crossOrigin" in change for change in entries[0]["changes"])
+        assert any("PROGRESS_TICK_MS" in change for change in entries[0]["changes"])
+        assert any("renderUptime" in change for change in entries[0]["changes"])
+        assert any("AMBIENT_CACHE_LIMIT" in change for change in entries[0]["changes"])
+        assert any("#e7edf6" in change for change in entries[0]["changes"])
+        assert any("#27272a" in change for change in entries[0]["changes"])
         assert any("nav-glass-pill" in change for change in entries[0]["changes"])
-        assert any("저사양 그래픽 모드" in change for change in entries[0]["changes"])
-        assert any("maxresdefault" in change for change in entries[0]["changes"])
         assert any("mtab-glass-pill" in change for change in entries[0]["changes"])
-        assert any("is-closing" in change for change in entries[0]["changes"])
         assert entries[0]["date"] == "2026-12-26"
-        assert entries[0]["date_text"] == "12. 26."
-        assert entries[0]["date_full"] == "2026년 12월 26일"
-        assert entries[0]["tag"] == "업데이트"
-        assert entries[0]["custom"] is False
+        assert entries[0]["tag"] == "업데이트" and entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 8
-        # 12.5 · 12.4 · 12.3 · 12.2 · 12.1 · 12.0 항목은 그대로 남아 있다
-        assert entries[1]["version"] == "12.5"
-        assert entries[1]["id"] == "v12.5"
-        assert entries[1]["title"].startswith("[Bot UI 12.5]")
-        assert "리퀴드 글래스" in entries[1]["title"] and "검색창" in entries[1]["title"]
-        assert any("520px" in change for change in entries[1]["changes"])
-        assert any("backdrop-filter" in change for change in entries[1]["changes"])
-        assert any(".dashboard_sessions.json" in change for change in entries[1]["changes"])
-        assert any("Escape" in change for change in entries[1]["changes"])
-        assert entries[2]["version"] == "12.4"
-        assert entries[2]["id"] == "v12.4"
-        assert entries[2]["title"].startswith("[Bot UI 12.4]")
-        assert "WebSocket" in entries[2]["title"] and "검색" in entries[2]["title"]
-        assert any("WebSocket" in change and "/ws/control" in change for change in entries[2]["changes"])
-        assert any("250ms" in change for change in entries[2]["changes"])
-        assert any("지연 Track" in change for change in entries[2]["changes"])
-        assert entries[3]["version"] == "12.3"
-        assert entries[3]["id"] == "v12.3"
-        assert entries[3]["title"].startswith("[Bot UI 12.3]")
-        assert "검색" in entries[3]["title"] and "재생" in entries[3]["title"]
-        assert any("음성 채널" in change for change in entries[3]["changes"])
-        assert entries[4]["version"] == "12.2"
-        assert entries[4]["id"] == "v12.2"
-        assert "72시간" in entries[4]["title"]
-        assert "가동률" in entries[4]["title"]
-        assert entries[5]["version"] == "12.1"
-        assert entries[5]["id"] == "v12.1"
-        assert "설정" in entries[5]["title"]
-        assert entries[6]["version"] == "12.0"
-        assert entries[6]["id"] == "v12.0"
-        assert "배속" in entries[6]["title"]
+        # 13.0 · 12.5 · 12.4 · 12.3 · 12.2 · 12.1 · 12.0 항목은 그대로 남아 있다
+        assert entries[1]["version"] == "13.0"
+        assert entries[1]["id"] == "v13.0"
+        assert entries[1]["title"].startswith("[Bot UI 13.0]")
+        assert "리퀴드 글래스" in entries[1]["title"]
+        assert any("nav-glass-pill" in change for change in entries[1]["changes"])
+        assert any("저사양 그래픽 모드" in change for change in entries[1]["changes"])
+        assert any("maxresdefault" in change for change in entries[1]["changes"])
+        assert any("is-closing" in change for change in entries[1]["changes"])
+        assert entries[1]["date_text"] == "12. 26."
+        assert entries[1]["date_full"] == "2026년 12월 26일"
+        assert len(entries[1]["changes"]) >= 8
+        assert entries[2]["version"] == "12.5"
+        assert entries[2]["id"] == "v12.5"
+        assert entries[2]["title"].startswith("[Bot UI 12.5]")
+        assert "리퀴드 글래스" in entries[2]["title"] and "검색창" in entries[2]["title"]
+        assert any("520px" in change for change in entries[2]["changes"])
+        assert any("backdrop-filter" in change for change in entries[2]["changes"])
+        assert any(".dashboard_sessions.json" in change for change in entries[2]["changes"])
+        assert any("Escape" in change for change in entries[2]["changes"])
+        assert entries[3]["version"] == "12.4"
+        assert entries[3]["id"] == "v12.4"
+        assert entries[3]["title"].startswith("[Bot UI 12.4]")
+        assert "WebSocket" in entries[3]["title"] and "검색" in entries[3]["title"]
+        assert any("WebSocket" in change and "/ws/control" in change for change in entries[3]["changes"])
+        assert any("250ms" in change for change in entries[3]["changes"])
+        assert any("지연 Track" in change for change in entries[3]["changes"])
+        assert entries[4]["version"] == "12.3"
+        assert entries[4]["id"] == "v12.3"
+        assert entries[4]["title"].startswith("[Bot UI 12.3]")
+        assert "검색" in entries[4]["title"] and "재생" in entries[4]["title"]
+        assert any("음성 채널" in change for change in entries[4]["changes"])
+        assert entries[5]["version"] == "12.2"
+        assert entries[5]["id"] == "v12.2"
+        assert "72시간" in entries[5]["title"]
+        assert "가동률" in entries[5]["title"]
+        assert entries[6]["version"] == "12.1"
+        assert entries[6]["id"] == "v12.1"
+        assert "설정" in entries[6]["title"]
+        assert entries[7]["version"] == "12.0"
+        assert entries[7]["id"] == "v12.0"
+        assert "배속" in entries[7]["title"]
         versions = [entry["version"] for entry in entries if entry["version"]]
-        assert versions[:8] == ["13.0", "12.5", "12.4", "12.3", "12.2", "12.1", "12.0", "11.5"]
+        assert versions[:8] == ["13.1", "13.0", "12.5", "12.4", "12.3", "12.2", "12.1", "12.0"]
         for expected in ("11.0", "10.5", "10.4", "10.3", "10.2", "10.1"):
             assert expected in versions
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "13.0"
+        assert body["latest_version"] == "13.1"
 
     run_with_client(server, scenario)
 
@@ -3684,7 +3698,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
         assert 'href="/api/auth/login"' in gate
         assert "Discord로 로그인" in gate
         assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
-        assert "리마인" in gate and "v13.0" in gate
+        assert "리마인" in gate and "v13.1" in gate
         assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
         assert 'id="login-theme-toggle"' in gate
         assert "다크" in gate and "라이트" in gate
@@ -4160,7 +4174,7 @@ def test_status_tab_12_3_keeps_72h_timeline_hover_tooltip_and_theme_css():
         assert "click" not in hover_handler
         # 라이트 테마에서도 --white 가 진한 잉크로 뒤집혀 온라인 막대가 또렷하다
         light_block = page.split('[data-theme="light"] {', 1)[1].split("}", 1)[0]
-        assert "--white: #141518;" in light_block
+        assert "--white: #0f172a;" in light_block
         dark_block = page.split(":root {", 1)[1].split("}", 1)[0]
         assert "--white: #ffffff;" in dark_block
         # JS 문법 검증
@@ -4352,7 +4366,7 @@ def test_search_schedules_non_blocking_prefetch_for_top_two_results(tmp_path):
             if len(started) >= 1:
                 break
             await asyncio.sleep(0.01)
-        # Bot UI 13.0: 수동 검색(Enter·검색)도 상위 1곡만 미리 푼다 (yt-dlp 프로세스 최소화)
+        # Bot UI 13.1: 수동 검색(Enter·검색)도 상위 1곡만 미리 푼다 (yt-dlp 프로세스 최소화)
         assert started == ["https://www.youtube.com/watch?v=pf1"]
         release.set()
         for _ in range(100):
@@ -4361,7 +4375,7 @@ def test_search_schedules_non_blocking_prefetch_for_top_two_results(tmp_path):
             await asyncio.sleep(0.01)
         assert not web_dashboard._SEARCH_PREFETCH_TASKS
 
-        # Bot UI 13.0: 실시간 타이핑 검색(live=1)은 prefetch_track_stream 을 전혀 띄우지 않는다
+        # Bot UI 13.1: 실시간 타이핑 검색(live=1)은 prefetch_track_stream 을 전혀 띄우지 않는다
         started.clear()
         live_resp = await client.get("/api/search?q=prefetch&live=1")
         assert live_resp.status == 200
@@ -4710,14 +4724,14 @@ def test_advance_and_playback_finished_hook_dashboard_status_broadcast():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 13.0 — 중앙 슬림 검색창 · 리퀴드 글래스 · 스프링 애니메이션 · 설정 슬라이더 · ESC · 로그인 유지
+# Bot UI 13.1 — 중앙 슬림 검색창 · 리퀴드 글래스 · 스프링 애니메이션 · 설정 슬라이더 · ESC · 로그인 유지
 # ---------------------------------------------------------------------------
 def test_dashboard_12_5_centered_slim_search_liquid_glass_typography_and_ambient_css():
     import esprima
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 13.0", authenticated=auth, bot_name="리마인"
+            "Bot UI 13.1", authenticated=auth, bot_name="리마인"
         )
 
         # 1) 데스크톱(>1024px): 검색창·검색 결과 드롭다운이 최대 520px 로 가운데 정렬된다
@@ -4777,8 +4791,9 @@ def test_dashboard_12_5_centered_slim_search_liquid_glass_typography_and_ambient
         assert "transition: opacity 0.22s ease, transform var(--motion-dur, 300ms) var(--ease-spring), visibility 0s linear var(--motion-dur, 300ms);" in page
         assert "transition: transform var(--motion-dur, 300ms) var(--ease-spring), opacity 0.22s ease, visibility 0s linear var(--motion-dur, 300ms);" in page
 
-        # 3) 앰비언트 배경: 블러는 연하게(42px) · 배경은 진하게(다크 0.60 · 라이트 0.32)
-        assert "filter: blur(var(--ambient-blur, 42px)) saturate(1.7);" in page
+        # 3) 앰비언트 배경: 기본 레이어에는 CSS 블러 없음(13.1 프리블러 캔버스), 배경 진하기는 다크 0.60 · 라이트 0.32
+        assert "filter: blur(var(--ambient-blur, 42px)) saturate(1.7);" not in page
+        assert ".ambient-layer.is-fallback { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.65); }" in page
         assert ".ambient-layer.active { opacity: var(--ambient-opacity, 0.60); }" in page
         assert '[data-theme="light"] .ambient-layer.active { opacity: var(--ambient-opacity, 0.32); }' in page
         assert "blur(68px)" not in page
@@ -4794,8 +4809,8 @@ def test_dashboard_12_5_centered_slim_search_liquid_glass_typography_and_ambient
         assert "--muted: #b8becb;" in root_block
         assert "--surface-card: rgba(18,20,26,0.72);" in root_block
         light_block = page.split('[data-theme="light"] {', 1)[1].split("}", 1)[0]
-        assert "--muted: #4b5160;" in light_block
-        assert "--surface-card: rgba(255,255,255,0.78);" in light_block
+        assert "--muted: #475569;" in light_block
+        assert "--surface-card: rgba(255,255,255,0.82);" in light_block
         assert "text-shadow: 0 1px 3px rgba(0,0,0,0.28);" in page
 
         scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
@@ -4806,7 +4821,7 @@ def test_dashboard_12_5_centered_slim_search_liquid_glass_typography_and_ambient
 
 def test_settings_12_5_ambient_sliders_motion_presets_and_escape_handler_js():
     page = web_dashboard.render_dashboard_html(
-        "Bot UI 13.0", authenticated=True, bot_name="리마인"
+        "Bot UI 13.1", authenticated=True, bot_name="리마인"
     )
     # 설정 모달 — 배경 효과/애니메이션 느낌 섹션과 컨트롤
     for needle in (
@@ -5119,7 +5134,7 @@ def test_sessions_12_5_expired_entries_are_pruned_and_file_stays_private(tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 13.0 — Liquid Glass 사이드바 · 모든 버튼 유리 · GPU 최적화 · 저사양 모드
+# Bot UI 13.1 — Liquid Glass 사이드바 · 모든 버튼 유리 · GPU 최적화 · 저사양 모드
 #               · HD 배경 · 애니메이션 프리셋 · 퇴장 애니메이션 · 모바일 탭 스와이프
 # ---------------------------------------------------------------------------
 def _css_rule(page, selector):
@@ -5133,7 +5148,7 @@ def test_dashboard_13_0_liquid_glass_sidebar_pill_settings_and_buttons():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 13.0", authenticated=auth, bot_name="리마인"
+            "Bot UI 13.1", authenticated=auth, bot_name="리마인"
         )
         # 1) 사이드바 활성 탭 뒤에서 미끄러지는 Liquid Glass 알약
         assert '<span class="nav-glass-pill" id="nav-glass-pill" aria-hidden="true"></span>' in page
@@ -5144,13 +5159,14 @@ def test_dashboard_13_0_liquid_glass_sidebar_pill_settings_and_buttons():
             "inset 0 0 0 1px rgba(255,255,255,0.16), 0 8px 20px rgba(0,0,0,0.28);" in pill
         )
         assert "transform: translate3d(0, 0, 0);" in pill
-        assert "will-change: transform;" in pill
+        assert "will-change" not in pill   # Bot UI 13.1: 상시 will-change 제거 (VRAM 고정 방지)
         assert "transition: transform var(--motion-dur, 300ms) var(--ease-spring)" in pill
         light_pill = _css_rule(page, '[data-theme="light"] .nav-glass-pill')
-        assert "linear-gradient(135deg, rgba(255,255,255,0.82) 0%, rgba(255,255,255,0.52) 100%);" in light_pill
-        # 납작한 흰색 배경은 사라지고 밝은 흰 글자(라이트는 짙은 글자)
+        assert "linear-gradient(135deg, rgba(15,23,42,0.09) 0%, rgba(15,23,42,0.04) 100%);" in light_pill
+        assert "border: 1px solid rgba(15,23,42,0.11);" in light_pill
+        # 납작한 흰색 배경은 사라지고 밝은 흰 글자(라이트는 짙은 슬레이트 글자)
         assert ".nav-btn.active { background: transparent; color: #ffffff; text-shadow: 0 1px 2px rgba(0,0,0,0.35); }" in page
-        assert '[data-theme="light"] .nav-btn.active { color: #111214; text-shadow: none; }' in page
+        assert '[data-theme="light"] .nav-btn.active { color: #0f172a; text-shadow: none; }' in page
         assert ".nav-btn.active { background: var(--white); color: var(--ink); }" not in page
         assert "function positionNavGlassPill()" in page
         assert 'navGlassPill.style.transform = "translate3d(0, " + activeBtn.offsetTop + "px, 0)";' in page
@@ -5168,7 +5184,7 @@ def test_dashboard_13_0_liquid_glass_sidebar_pill_settings_and_buttons():
         assert "--lg-bg: linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.09) 48%, rgba(255,255,255,0.15) 100%);" in root_block
         assert "--lg-rim: inset 0 1px 0 rgba(255,255,255,0.34)," in root_block
         light_block = page.split('[data-theme="light"] {', 1)[1].split("}", 1)[0]
-        assert "--lg-ink: #111214;" in light_block
+        assert "--lg-ink: #0f172a;" in light_block
         for sel in (".btn-white", ".btn-ghost", ".btn-add", ".btn-text", ".btn-x", ".play-btn", ".pb-icon", ".mini-btn", ".st-refresh", ".news-back", ".mh-settings", ".settings-close", ".search-btn"):
             assert sel in page, sel
         assert (
@@ -5198,7 +5214,7 @@ def test_dashboard_13_0_liquid_glass_sidebar_pill_settings_and_buttons():
 def test_dashboard_13_0_gpu_optimization_and_lite_perf_mode():
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 13.0", authenticated=auth, bot_name="리마인"
+            "Bot UI 13.1", authenticated=auth, bot_name="리마인"
         )
         # 경량 블러 토큰 + 진짜 떠 있는 오버레이 2곳에만 backdrop-filter
         assert "--glass-blur: blur(10px) saturate(150%);" in page
@@ -5219,13 +5235,15 @@ def test_dashboard_13_0_gpu_optimization_and_lite_perf_mode():
         mobile = page.split("@media (max-width: 640px) {", 1)[1].split("/* ── Bot UI 12.0: 소식 탭", 1)[0]
         assert "backdrop-filter" not in mobile
 
-        # .ambient-layer 합성 최적화: contain/will-change/translate3d 고정 · opacity만 전환
+        # .ambient-layer 합성 최적화 (Bot UI 13.1): 상시 CSS 필터·will-change 없이 정적 비트맵만
         ambient = _css_rule(page, ".ambient-layer")
         assert "contain: strict;" in ambient
-        assert "will-change: opacity;" in ambient
-        assert "transform: translate3d(0,0,0) scale(1.16);" in ambient
-        assert "filter: blur(var(--ambient-blur, 42px)) saturate(1.7);" in ambient
+        assert "will-change" not in ambient
+        assert "filter" not in ambient
+        assert "transform: translate3d(0,0,0);" in ambient
         assert "transition: opacity 0.9s ease;" in ambient
+        assert ".ambient-layer.is-fading { will-change: opacity; }" in page
+        assert "filter: blur(var(--ambient-blur, 42px)) saturate(1.7);" not in page
         assert "filter 0.12s" not in ambient
         assert "transition: opacity 0.9s ease, filter 0.12s linear" not in page
 
@@ -5235,7 +5253,8 @@ def test_dashboard_13_0_gpu_optimization_and_lite_perf_mode():
         assert "저사양 그래픽 모드" in page
         assert 'html[data-perf="lite"] *, html[data-perf="lite"] *::before, html[data-perf="lite"] *::after {' in page
         assert "backdrop-filter: none !important; -webkit-backdrop-filter: none !important;" in page
-        assert 'html[data-perf="lite"] .ambient-layer { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.3) !important;' in page
+        assert 'html[data-perf="lite"] .ambient-layer {\n  filter: none !important; -webkit-filter: none !important;\n  transition: none !important;\n  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;\n}' in page
+        assert 'filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.3) !important;' not in page
         assert 'var PERF_KEY = "botui_perf_mode";' in page
         assert 'document.documentElement.setAttribute("data-perf", "lite");' in page
         assert 'storeValue(PERF_KEY, "lite");' in page
@@ -5247,7 +5266,7 @@ def test_dashboard_13_0_motion_presets_preview_exit_animations_mobile_pill_and_h
     import esprima
 
     page = web_dashboard.render_dashboard_html(
-        "Bot UI 13.0", authenticated=True, bot_name="리마인"
+        "Bot UI 13.1", authenticated=True, bot_name="리마인"
     )
     # 1) 애니메이션 느낌 3단계가 확실히 다른 변수 세트
     calm = page.split('[data-motion="calm"] {', 1)[1].split("}", 1)[0]
@@ -5344,3 +5363,218 @@ def test_dashboard_13_0_motion_presets_preview_exit_animations_mobile_pill_and_h
 
 def modal_rule(page):
     return page.split(".settings-modal {", 1)[1].split("}", 1)[0]
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 13.1 — GPU·CPU·RAM 초경량 최적화 · 저사양 모드 수정 · Apple Light Liquid Glass
+# ---------------------------------------------------------------------------
+def test_dashboard_13_1_offscreen_canvas_preblur_ambient_and_no_idle_blur():
+    import esprima
+
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html(
+            "Bot UI 13.1", authenticated=auth, bot_name="리마인"
+        )
+        # 1) 오프스크린 캔버스 프리블러 렌더러
+        assert 'document.createElement("canvas")' in page
+        assert "function renderAmbientBitmap(url, blurPx, cb)" in page
+        assert "var AMBIENT_CANVAS_W = 192;" in page
+        assert "var AMBIENT_CANVAS_H = 108;" in page
+        assert "canvas.width = AMBIENT_CANVAS_W;" in page
+        assert "canvas.height = AMBIENT_CANVAS_H;" in page
+        assert 'img.crossOrigin = "anonymous";' in page
+        assert 'ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.65)";' in page
+        assert 'canvas.toDataURL("image/jpeg", 0.72)' in page
+        assert "var AMBIENT_BLUR_SCALE = 0.14;" in page
+        assert "var AMBIENT_MAX_BLUR_PX = 14;" in page
+        assert "function ambientBlurPx()" in page
+        assert 'if (!ctx || typeof ctx.filter !== "string") { cb(null); return; }' in page
+        assert "var AMBIENT_FADE_MS = 950;" in page
+        assert 'prevLayer.style.backgroundImage = "";' in page
+        assert "nextLayer.classList.add(\"is-fading\");" in page
+        # 슬라이더 · 저사양 모드 전환 시 프리블러를 다시 굽는다
+        assert "function scheduleAmbientRepaint(delay)" in page
+        assert "scheduleAmbientRepaint(120);" in page
+        assert "scheduleAmbientRepaint(0);" in page
+
+        # 2) 폴백 경로: CORS·캔버스 오염·미지원 → CSS background + 18px 제한 블러
+        assert 'cachePut(ambientBlurCache, ambientBlurOrder, key, "css");' in page
+        assert "applyAmbientLayer(resolvedUrl, true);   // CSS 폴백 (블러 18px 제한)" in page
+        assert 'if (fallback) { nextLayer.classList.add("is-fallback"); } else { nextLayer.classList.remove("is-fallback"); }' in page
+        assert ".ambient-layer.is-fallback { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.65); }" in page
+
+        # 3) 풀스크린 상시 블러 · will-change 없음
+        ambient = _css_rule(page, ".ambient-layer")
+        assert "filter" not in ambient
+        assert "will-change" not in ambient
+        assert "transform: translate3d(0,0,0);" in ambient
+        assert ".ambient-layer.is-fading { will-change: opacity; }" in page
+        assert "filter: blur(var(--ambient-blur, 42px)) saturate(1.7);" not in page
+        assert "scale(1.16)" not in page
+
+        # 4) 유휴 요소의 영구 will-change 제거
+        assert "will-change" not in _css_rule(page, ".nav-glass-pill")
+        mtab = page.split("  .mtab-glass-pill {", 1)[1].split("  }", 1)[0]
+        assert "will-change" not in mtab
+        mini = page.split("  .mini-player {", 1)[1].split("  }", 1)[0]
+        assert "will-change" not in mini
+
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        for script in scripts:
+            esprima.parseScript(script)
+
+
+def test_dashboard_13_1_lite_perf_mode_kills_all_filters_and_transitions():
+    page = web_dashboard.render_dashboard_html(
+        "Bot UI 13.1", authenticated=True, bot_name="리마인"
+    )
+    # lite: backdrop-filter · transition · animation 전부 끔 (화면에 필터를 하나도 남기지 않는다)
+    universal = page.split('html[data-perf="lite"] *, html[data-perf="lite"] *::before, html[data-perf="lite"] *::after {', 1)[1].split("}", 1)[0]
+    assert "backdrop-filter: none !important; -webkit-backdrop-filter: none !important;" in universal
+    assert "transition: none !important;" in universal
+    assert "animation: none !important;" in universal
+    # 13.0 의 풀스크린 blur(min(...)) 셰이더 규칙은 완전히 사라졌다
+    lite_ambient = page.split('html[data-perf="lite"] .ambient-layer {', 1)[1].split("}", 1)[0]
+    assert "filter: none !important;" in lite_ambient
+    assert "transition: none !important;" in lite_ambient
+    assert "backdrop-filter: none !important;" in lite_ambient
+    assert 'html[data-perf="lite"] .ambient-layer.is-fallback' not in page
+    assert "filter: blur" not in lite_ambient and "blur(min(" not in lite_ambient
+    # JS: lite 는 캔버스 블러조차 건너뛰고 아주 싼 정적 그라데이션만 깐다
+    assert "function isAmbientLite()" in page
+    assert 'return document.documentElement.getAttribute("data-perf") === "lite";' in page
+    assert 'var AMBIENT_LITE_BG_DARK = "linear-gradient(135deg, #1c1f26 0%, #0e1014 55%, #181a20 100%)";' in page
+    assert 'var AMBIENT_LITE_BG_LIGHT = "linear-gradient(135deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%)";' in page
+    assert "function applyAmbientLiteBackdrop()" in page
+    assert "if (isAmbientLite()) { applyAmbientLiteBackdrop(); return; }" in page
+    paint = page.split("function paintAmbient(resolvedUrl) {", 1)[1].split("function scheduleAmbientRepaint", 1)[0]
+    assert "if (isAmbientLite()) { applyAmbientLiteBackdrop(); return; }" in paint
+    update = page.split("function updateAmbient(thumbnail) {", 1)[1].split("\n  }\n", 1)[0]
+    assert "if (isAmbientLite()) {" in update
+    assert "applyAmbientLiteBackdrop();" in update
+    # 저사양 토글·테마 변경이 배경을 다시 적용하게 한다
+    apply_perf = page.split("function applyPerfMode(enabled, persist) {", 1)[1].split("\n  }", 1)[0]
+    assert "scheduleAmbientRepaint(0);" in apply_perf
+
+
+def test_dashboard_13_1_hidden_aware_progress_uptime_polling_and_bounded_cache():
+    import esprima
+
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html(
+            "Bot UI 13.1", authenticated=auth, bot_name="리마인"
+        )
+        # 1) 진행률 틱: 250ms → 1000ms, 숨김·다른 탭·일시정지·탐색 중에는 건너뛴다
+        assert "setInterval(renderProgress, 250)" not in page
+        assert "var PROGRESS_TICK_MS = 1000;" in page
+        assert "progressTimer = setInterval(progressTick, PROGRESS_TICK_MS);" in page
+        tick = page.split("function progressTick() {", 1)[1].split("\n  }", 1)[0]
+        assert "if (document.hidden) { return; }" in tick
+        assert 'if (activeTab !== "music") { return; }' in tick
+        assert "if (!progress.playing || !(progress.duration > 0)) { return; }" in tick
+        assert "if (state.seeking || state.seekDragging) { return; }" in tick
+        assert "renderProgress();" in tick
+
+        # 2) 가동시간 틱: 상태 탭이고 탭이 앞에 있을 때만
+        uptime_head = "\n".join(page.split("function renderUptime() {", 1)[1].split("\n", 4)[:4])
+        assert 'if (document.hidden || activeTab !== "status") { return; }' in uptime_head
+        assert "setInterval(renderUptime, 1000);" in page
+        # 탭을 바꾸면 그 탭의 시계를 즉시 한 번 그린다
+        assert "var activeTab = \"music\";" in page
+        activate = page.split("function activateTab(name) {", 1)[1].split("\n  }", 1)[0]
+        assert "activeTab = name;" in activate
+        assert 'if (name === "status") { renderUptime(); }' in activate
+        assert 'else if (name === "music") { renderProgress(); }' in activate
+
+        # 3) 폴링은 숨김 탭에서 타이머 자체를 멈추고, 돌아오면 다시 시작 + 시계를 즉시 맞춘다
+        start = page.split("function startPolling() {", 1)[1].split("function stopPolling()", 1)[0]
+        assert "if (document.hidden) { return; }" in start
+        assert "if (document.hidden) { stopPolling(); return; }" in start
+        assert "pollTimer = setInterval(function () {" in start
+        vis = page.split('document.addEventListener("visibilitychange", function () {', 1)[1].split("});", 1)[0]
+        assert "refreshStatus(true);" in vis and "startPolling();" in vis
+        assert "renderProgress();" in vis and "renderUptime();" in vis
+        assert "stopPolling();" in vis
+
+        # 4) 캐시 상한 12개 (LRU) — 장시간 재생에도 메모리가 무한히 늘지 않는다
+        assert "var AMBIENT_CACHE_LIMIT = 12;" in page
+        put = page.split("function cachePut(store, order, key, value) {", 1)[1].split("function cacheGet", 1)[0]
+        assert "while (order.length > AMBIENT_CACHE_LIMIT) {" in put
+        assert "if (old !== key) { delete store[old]; }" in put
+        assert "var ytHdOrder = [];" in page and "var ambientBlurOrder = [];" in page
+        assert "cachePut(ytHdCache, ytHdOrder, videoId, okUrl);" in page
+        assert "cachePut(ambientBlurCache, ambientBlurOrder, key, dataUrl);" in page
+        assert "cacheGet(ytHdCache, ytHdOrder, videoId)" in page
+        assert "cacheGet(ambientBlurCache, ambientBlurOrder, key)" in page
+
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        for script in scripts:
+            esprima.parseScript(script)
+
+
+def test_dashboard_13_1_apple_light_liquid_glass_overhaul():
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html(
+            "Bot UI 13.1", authenticated=auth, bot_name="리마인"
+        )
+        light_block = page.split('[data-theme="light"] {', 1)[1].split("}", 1)[0]
+        # 읽기 쉬운 슬레이트 타이포그래피 + 쿨톤 배경
+        assert "--text: #0f172a;" in light_block
+        assert "--muted: #475569;" in light_block
+        assert "--bg: #eef2f8;" in light_block
+        # 프로스트 흰 유리 표면 · 헤어라인 테두리 · 상단 스페큘러 림
+        assert "--surface-card: rgba(255,255,255,0.82);" in light_block
+        assert "--surface-sidebar: rgba(255,255,255,0.84);" in light_block
+        assert "--surface-topbar: rgba(255,255,255,0.82);" in light_block
+        assert "--surface-player: rgba(255,255,255,0.84);" in light_block
+        assert "--glass-edge: rgba(15,23,42,0.09);" in light_block
+        assert "--glass-rim: inset 0 1px 0 rgba(255,255,255,0.95)," in light_block
+        # 쿨톤 그라데이션 페이지 바탕
+        assert '[data-theme="light"] body { background: linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%) fixed; }' in page
+        assert '[data-theme="light"] .ambient-bg { background: linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%); }' in page
+        # 소프트 섀도우
+        assert '[data-theme="light"] .card, [data-theme="light"] .stat-card { box-shadow: var(--glass-rim), 0 10px 28px rgba(15,23,42,0.07); }' in page
+        assert '[data-theme="light"] .sidebar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), inset -1px 0 0 rgba(15,23,42,0.04), 12px 0 30px rgba(15,23,42,0.07); }' in page
+        assert '[data-theme="light"] .topbar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 8px 22px rgba(15,23,42,0.07); }' in page
+        assert '[data-theme="light"] .player-bar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 -8px 24px rgba(15,23,42,0.07); }' in page
+        # 활성 알약: 흰 위 흰 → 쿨톤 프로스트 캡슐
+        light_pill = _css_rule(page, '[data-theme="light"] .nav-glass-pill')
+        assert "linear-gradient(135deg, rgba(15,23,42,0.09) 0%, rgba(15,23,42,0.04) 100%);" in light_pill
+        assert "inset 0 1px 0 rgba(255,255,255,0.90)" in light_pill
+        assert "border: 1px solid rgba(15,23,42,0.11);" in light_pill
+        light_mtab = page.split('[data-theme="light"] .mtab-glass-pill {', 1)[1].split("  }", 1)[0]
+        assert "linear-gradient(135deg, rgba(15,23,42,0.09) 0%, rgba(15,23,42,0.04) 100%);" in light_mtab
+        assert "border: 1px solid rgba(15,23,42,0.11);" in light_mtab
+        assert '[data-theme="light"] .nav-btn.active { color: #0f172a; text-shadow: none; }' in page
+        # 1차 버튼: 짙은 잉크 유리 알약 + 순백 글씨
+        primary = page.split('[data-theme="light"] .btn-white,\n[data-theme="light"] .search-form .btn-white,', 1)[1].split("}", 1)[0]
+        for sel in ("[data-theme=\"light\"] .search-btn,", "[data-theme=\"light\"] .btn-add,", "[data-theme=\"light\"] .play-btn {"):
+            assert sel in "[data-theme=\"light\"] .search-form .btn-white,\n" + primary, sel
+        assert "background-image: var(--lg-primary-bg);" in primary
+        assert "color: var(--lg-primary-ink);" in primary
+        assert "border: 1px solid var(--lg-primary-border);" in primary
+        assert "box-shadow: var(--lg-primary-rim);" in primary
+        assert "--lg-primary-bg: linear-gradient(135deg, #27272a 0%, #111827 100%);" in light_block
+        assert "--lg-primary-ink: #ffffff;" in light_block
+        assert "--lg-primary-rim: inset 0 1px 0 rgba(255,255,255,0.22)," in light_block
+        assert '[data-theme="light"] .btn-add.is-added { background-image: none; background-color: var(--ok); color: #ffffff; }' in page
+        # 2차 컨트롤: 쿨톤 프로스트 유리 알약
+        secondary = page.split('[data-theme="light"] .btn-ghost,\n[data-theme="light"] .btn-text,', 1)[1].split("}", 1)[0]
+        for sel in (".side-settings-btn", ".select", ".st-refresh", ".news-back", ".settings-close", ".mh-settings", ".theme-opt", ".motion-opt"):
+            assert sel in secondary, sel
+        assert "background-color: rgba(255,255,255,0.82);" in secondary
+        assert "border: 1px solid rgba(15,23,42,0.12);" in secondary
+        assert "color: #0f172a;" in secondary
+        assert '[data-theme="light"] .btn-ghost:hover:not(:disabled),' in page
+        assert 'background-color: #ffffff;' in page
+        assert "border-color: rgba(15,23,42,0.20);" in page
+
+        # 라이트 모드에 추가 GPU 블러를 들이지 않는다 (기존 오버레이 2곳뿐)
+        assert len(re.findall(r"(?<!-webkit-)backdrop-filter: var\(--glass-blur\);", page)) == 2
+
+    # Discord 로그인 게이트도 같은 Apple Light 그라데이션·프로스트 카드
+    gate = web_dashboard.render_login_gate_html("Bot UI 13.1", bot_name="리마인")
+    assert "--text: #0f172a;" in gate
+    assert "--muted: #475569;" in gate
+    assert '[data-theme="light"] body { background: linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%) fixed; }' in gate
+    assert '[data-theme="light"] .login-card { background: var(--surface-card); border-color: rgba(15,23,42,0.09);' in gate

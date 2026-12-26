@@ -2,6 +2,28 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v13.1",
+      "version": "13.1",
+      "tag": "업데이트",
+      "title": "[Bot UI 13.1] ⚡ GPU·CPU·RAM 초경량 최적화 · 라이트 모드 Apple Liquid Glass 전면 개편",
+      "date": "2026-12-26",
+      "summary": "풀스크린 CSS 블러를 192×108 오프스크린 캔버스 프리블러 비트맵으로 바꿔 앨범 아트 배경의 GPU·VRAM 부담을 90% 이상 줄였어요. 진행률·가동시간 갱신은 필요한 순간에만 돌고, 숨김 탭에서는 폴링까지 멈추며 캐시는 12개로 제한돼요. 저사양 그래픽 모드는 필터·전환·애니메이션을 전부 끄고 정적 그라데이션만 써서 즉각 반응해요. 라이트 모드는 쿨톤 그라데이션 바탕 위에 프로스트 흰 유리 카드, 짙은 잉크 1차 버튼(검색·+ 추가·재생), 또렷한 슬레이트 글씨로 Apple Light Liquid Glass처럼 새로 단장했어요.",
+      "changes": [
+        "앰비언트 배경 초경량화 — 1920×1080 레이어 2장에 상시 걸려 있던 filter: blur(42px) saturate(1.7) 와 will-change: opacity 를 걷어내고, 앨범 아트를 192×108 오프스크린 <canvas> (document.createElement(\"canvas\"))에 ctx.filter = blur(px) saturate(1.65) 로 한 번만 그려 data: URL 로 굽는 프리블러 렌더러(renderAmbientBitmap)로 교체. 배율은 슬라이더 % × 0.14 (42% → 5.88px, 최대 14px), 이미지 가장자리 번짐은 오버스캔 패딩으로 제거. 화면은 작은 정적 비트맵을 늘려 그리기만 해 GPU·VRAM 점유가 90~99% 줄어요",
+        "블러 강도 슬라이더 그대로 동작 — 슬라이더를 움직이면 120ms 디바운스로 프리블러 비트맵을 다시 굽고, 0.9초 크로스페이드가 끝나면 이전 레이어의 background-image 비트맵을 즉시 비워 비디오 메모리를 회수. will-change: opacity 는 크로스페이드 중(.is-fading)에만 잠깐 붙어요",
+        "캔버스 폴백 — img.crossOrigin = \"anonymous\" 로 불러온 i.ytimg.com(ACAO:*)이 아닌 이미지·구형 브라우저·캔버스 오염(SecurityError)·ctx.filter 미지원이면 기존 CSS background-image 경로(.is-fallback, 블러 18px 제한)로 자동 폴백",
+        "진행률 갱신 250ms → 1000ms (PROGRESS_TICK_MS) — 라벨이 초 단위라 1초면 충분하고, document.hidden·뮤직 탭이 아닐 때·일시정지/미재생·탐색 드래그 중에는 아예 건너뜁니다. applyProgress·탭 전환·visibilitychange 복귀 때 즉시 한 번 그림",
+        "저사양 그래픽 모드 버그 수정 — 13.0 의 html[data-perf=\"lite\"] .ambient-layer { filter: blur(min(var(--ambient-blur), 18px)) } 가 Intel iGPU·Chrome 에서 풀스크린 블러 셰이더를 매 프레임 다시 컴파일해 오히려 더 느려지던 문제를 고쳤어요. 이제 lite 에서는 backdrop-filter: none !important · filter: none !important · transition: none !important · animation: none !important 로 모든 필터·전환·애니메이션을 끄고, 앰비언트 배경은 192×108 캔버스 블러마저 건너뛰고 아주 싼 정적 그라데이션만 깔아 GPU ~0% 로 즉각 반응합니다",
+        "가동시간 갱신은 상태 탭에서만 — renderUptime 은 document.hidden 이 아니고 activeTab === \"status\" 일 때만 DOM 을 갱신(다른 탭·백그라운드에서는 0% CPU). 상태 탭으로 전환하면 즉시 한 번 그리고, 1000ms 틱은 그때만 돕니다",
+        "숨김 탭 정리 — pollTimer 는 document.hidden 이면 타이머 자체를 멈추고(visibilitychange 로 돌아오면 refreshStatus(true) + startPolling + renderProgress + renderUptime), ytHdCache · ambientBlurCache 는 LRU 로 최대 12개(AMBIENT_CACHE_LIMIT)만 유지해 장시간 재생에도 RAM 이 무한히 늘지 않아요",
+        "상시 will-change 제거 — .nav-glass-pill · .mtab-glass-pill · .mini-player/.ambient-layer 의 영구 will-change: transform/opacity 를 걷어내 idle 시 GPU 레이어로 VRAM 에 붙잡히지 않게 함(transform: translate3d 합성은 그대로)",
+        "라이트 모드 Apple Light Liquid Glass 전면 개편 — 흐릿한 #f3f4f6 단색 대신 쿨톤 그라데이션 바탕(linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%)), 카드·사이드바·상단 바·플레이어 바는 rgba(255,255,255,0.82~0.86) 프로스트 흰 유리 + 1px solid rgba(15,23,42,0.09) 헤어라인 테두리 + inset 0 1px 0 rgba(255,255,255,0.95) 상단 스페큘러 림 + 0 10px 28px rgba(15,23,42,0.07) 소프트 섀도우(추가 GPU 블러 0, 순수 CSS)",
+        "라이트 모드 활성 알약 복구 — 흰 위에 흰이라 안 보이던 #nav-glass-pill · #mtab-glass-pill 을 쿨톤 프로스트 캡슐(linear-gradient(135deg, rgba(15,23,42,0.09), rgba(15,23,42,0.04)) + inset 0 1px 0 rgba(255,255,255,0.90) + 1px solid rgba(15,23,42,0.11) + #0f172a 잉크)로 교체",
+        "라이트 모드 1차 버튼 고대비 — .btn-white(검색·로그인·확인) · .search-btn · .btn-add(+ 추가) · .play-btn(재생)을 흰 위 흰색 대신 짙은 잉크 유리 알약(linear-gradient(135deg, #27272a, #111827) + inset 0 1px 0 rgba(255,255,255,0.22) + 순백 #ffffff 글씨)으로 바꿔 어느 화면에서도 바로 눈에 띄게",
+        "라이트 모드 2차 컨트롤·타이포 — btn-ghost(채널 입장) · btn-text(나가기·비우기) · side-settings-btn(⚙️ 설정) · select 를 rgba(255,255,255,0.82) + 1px solid rgba(15,23,42,0.12) + #0f172a 쿨톤 유리 알약으로, 호버에서는 #ffffff + rgba(15,23,42,0.20) 테두리로 또렷하게. 본문 글씨는 --text: #0f172a · --muted: #475569 슬레이트 계열로 읽기 쉽게. Discord 로그인 화면도 같은 그라데이션 배경·프로스트 카드로 통일"
+      ]
+    },
+    {
       "id": "v13.0",
       "version": "13.0",
       "tag": "업데이트",

@@ -4758,49 +4758,56 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
 }
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f3f4f6; --side: #ffffff; --card: #ffffff; --card-2: #f4f5f7; --card-3: #eceef1;
-  --text: #111214; --muted: #4b5160; --muted-2: #7a818e;
-  --border: rgba(17,18,20,0.08); --border-strong: rgba(17,18,20,0.18);
-  --white: #141518; --ink: #ffffff;
+  /* Bot UI 13.1: Apple Light Liquid Glass — 쿨톤 그라데이션 바탕 위에 프로스트 흰 유리 표면·짙은 슬레이트 글씨 */
+  --bg: #eef2f8; --side: #ffffff; --card: #ffffff; --card-2: #f6f8fb; --card-3: #eef2f7;
+  --text: #0f172a; --muted: #475569; --muted-2: #64748b;
+  --border: rgba(15,23,42,0.09); --border-strong: rgba(15,23,42,0.18);
+  --white: #0f172a; --ink: #ffffff;
   --ok: #15803d; --warn: #b45309; --danger: #dc2626; --danger-bg: rgba(220,38,38,0.08);
   --notice-red: #ef4444;
-  --surface-card: rgba(255,255,255,0.78);
-  --surface-sidebar: rgba(255,255,255,0.82);
-  --surface-topbar: rgba(248,249,251,0.76);
-  --surface-topbar-solid: rgba(247,248,250,0.98);
-  --surface-player: rgba(255,255,255,0.78);
-  --surface-header: rgba(247,248,250,0.82);
-  --surface-tabbar: rgba(255,255,255,0.88);
-  --surface-mini: rgba(255,255,255,0.82);
-  --surface-sheet: rgba(255,255,255,0.9);
-  --surface-modal: rgba(255,255,255,0.82);
-  --surface-hover: rgba(17,18,20,0.05);
-  --surface-hover-2: rgba(17,18,20,0.07);
-  --surface-tint: rgba(17,18,20,0.06);
-  --track-bg: rgba(17,18,20,0.1);
-  --track-bg-strong: rgba(17,18,20,0.16);
-  --avatar-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
-  --thumb-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
-  --art-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
-  --scrim: linear-gradient(180deg, rgba(243,244,246,0.62) 0%, rgba(243,244,246,0.82) 55%, rgba(243,244,246,0.96) 100%);
-  --sheet-handle: rgba(17,18,20,0.25);
-  --backdrop: rgba(17,18,20,0.32);
-  --shadow: 0 10px 28px rgba(17,18,20,0.14);
-  --shadow-sm: 0 4px 12px rgba(17,18,20,0.16);
-  --surface-dropdown: rgba(255,255,255,0.88);
-  --shadow-dropdown: 0 16px 36px rgba(17,18,20,0.16);
-  --shadow-mini: 0 8px 22px rgba(17,18,20,0.12);
-  --shadow-sheet: 0 -18px 50px rgba(17,18,20,0.18);
-  --glass-highlight: inset 0 1px 0 rgba(255,255,255,0.85), inset 0 0 0 1px rgba(17,18,20,0.04), 0 12px 32px rgba(17,18,20,0.12);
-  --glass-border: rgba(17,18,20,0.08);
-  --glass-sheen: linear-gradient(135deg, rgba(255,255,255,0.72) 0%, rgba(255,255,255,0.38) 44%, rgba(255,255,255,0.56) 100%);
-  --glass-rim: inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -1px 0 rgba(17,18,20,0.04), inset 0 0 0 1px rgba(17,18,20,0.04);
-  --glass-edge: rgba(17,18,20,0.09);
-  --lg-bg: linear-gradient(135deg, rgba(255,255,255,0.90) 0%, rgba(255,255,255,0.60) 48%, rgba(255,255,255,0.80) 100%);
-  --lg-bg-hover: linear-gradient(135deg, rgba(255,255,255,0.98) 0%, rgba(255,255,255,0.78) 48%, rgba(255,255,255,0.92) 100%);
-  --lg-border: rgba(17,18,20,0.10);
-  --lg-rim: inset 0 1px 0 rgba(255,255,255,0.96), inset 0 -1px 0 rgba(17,18,20,0.05), inset 0 0 0 1px rgba(17,18,20,0.04), 0 6px 16px rgba(17,18,20,0.10);
-  --lg-ink: #111214;
+  --surface-card: rgba(255,255,255,0.82);
+  --surface-sidebar: rgba(255,255,255,0.84);
+  --surface-topbar: rgba(255,255,255,0.82);
+  --surface-topbar-solid: rgba(248,250,252,0.98);
+  --surface-player: rgba(255,255,255,0.84);
+  --surface-header: rgba(255,255,255,0.84);
+  --surface-tabbar: rgba(255,255,255,0.90);
+  --surface-mini: rgba(255,255,255,0.84);
+  --surface-sheet: rgba(255,255,255,0.92);
+  --surface-modal: rgba(255,255,255,0.86);
+  --surface-hover: rgba(15,23,42,0.05);
+  --surface-hover-2: rgba(15,23,42,0.08);
+  --surface-tint: rgba(15,23,42,0.06);
+  --track-bg: rgba(15,23,42,0.10);
+  --track-bg-strong: rgba(15,23,42,0.16);
+  --avatar-bg: linear-gradient(135deg, #e2e8f0, #f8fafc);
+  --thumb-bg: linear-gradient(135deg, #e2e8f0, #f8fafc);
+  --art-bg: linear-gradient(135deg, #e2e8f0, #f8fafc);
+  --scrim: linear-gradient(180deg, rgba(231,237,246,0.52) 0%, rgba(238,242,248,0.78) 55%, rgba(228,233,242,0.94) 100%);
+  --sheet-handle: rgba(15,23,42,0.25);
+  --backdrop: rgba(15,23,42,0.32);
+  --shadow: 0 10px 28px rgba(15,23,42,0.07);
+  --shadow-sm: 0 4px 12px rgba(15,23,42,0.08);
+  --surface-dropdown: rgba(255,255,255,0.90);
+  --shadow-dropdown: 0 16px 36px rgba(15,23,42,0.12);
+  --shadow-mini: 0 8px 22px rgba(15,23,42,0.08);
+  --shadow-sheet: 0 -18px 50px rgba(15,23,42,0.14);
+  --glass-highlight: inset 0 1px 0 rgba(255,255,255,0.95), inset 0 0 0 1px rgba(15,23,42,0.04), 0 12px 32px rgba(15,23,42,0.10);
+  --glass-border: rgba(15,23,42,0.09);
+  --glass-sheen: linear-gradient(135deg, rgba(255,255,255,0.60) 0%, rgba(255,255,255,0.16) 44%, rgba(255,255,255,0.36) 100%);
+  --glass-rim: inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -1px 0 rgba(15,23,42,0.04), inset 0 0 0 1px rgba(15,23,42,0.04);
+  --glass-edge: rgba(15,23,42,0.09);
+  --lg-bg: linear-gradient(135deg, rgba(255,255,255,0.86) 0%, rgba(255,255,255,0.62) 48%, rgba(255,255,255,0.78) 100%);
+  --lg-bg-hover: linear-gradient(135deg, rgba(255,255,255,0.98) 0%, rgba(255,255,255,0.80) 48%, rgba(255,255,255,0.92) 100%);
+  --lg-border: rgba(15,23,42,0.12);
+  --lg-rim: inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -1px 0 rgba(15,23,42,0.05), inset 0 0 0 1px rgba(15,23,42,0.05), 0 4px 12px rgba(15,23,42,0.08);
+  --lg-ink: #0f172a;
+  /* Bot UI 13.1: 라이트 1차 버튼 — 짙은 잉크 유리 알약 (검색 · + 추가 · 재생) */
+  --lg-primary-bg: linear-gradient(135deg, #27272a 0%, #111827 100%);
+  --lg-primary-bg-hover: linear-gradient(135deg, #3f3f46 0%, #1f2937 100%);
+  --lg-primary-ink: #ffffff;
+  --lg-primary-border: rgba(15,23,42,0.30);
+  --lg-primary-rim: inset 0 1px 0 rgba(255,255,255,0.22), inset 0 -1px 0 rgba(0,0,0,0.24), 0 6px 16px rgba(15,23,42,0.18);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -4817,14 +4824,18 @@ h2, h3, p { margin: 0; }
 
 /* 재생 곡 앨범 아트 앰비언트 블러 배경 (UI 뒤 z 0) */
 .ambient-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: var(--bg); }
+/* Bot UI 13.1: 풀스크린 CSS filter: blur() 를 쓰지 않는다 — 192×108 오프스크린 캔버스에서 한 번만 구운
+   프리블러 비트맵(data: URL)을 늘려 그리는 정적 레이어. will-change: opacity 는 크로스페이드 중에만 붙는다. */
 .ambient-layer {
-  position: absolute; inset: -10%; background-size: cover; background-position: center;
-  contain: strict; will-change: opacity; transform: translate3d(0,0,0) scale(1.16);
-  filter: blur(var(--ambient-blur, 42px)) saturate(1.7); opacity: 0;
-  transition: opacity 0.9s ease; pointer-events: none;
+  position: absolute; inset: -2%; background-size: cover; background-position: center; background-repeat: no-repeat;
+  contain: strict; transform: translate3d(0,0,0);
+  opacity: 0; transition: opacity 0.9s ease; pointer-events: none;
 }
+.ambient-layer.is-fading { will-change: opacity; }
 /* Bot UI 12.5: 블러는 연하게(기본 42px) · 배경은 진하게(다크 0.60 · 라이트 0.32) — 설정 슬라이더로 실시간 조절 */
 .ambient-layer.active { opacity: var(--ambient-opacity, 0.60); }
+/* 캔버스 프리블러를 못 쓸 때(구형 브라우저·CORS 차단)만 쓰는 폴백 — CSS 블러도 18px 로 제한 */
+.ambient-layer.is-fallback { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.65); }
 .ambient-scrim {
   position: absolute; inset: 0; pointer-events: none;
   background: var(--scrim);
@@ -4873,12 +4884,12 @@ h2, h3, p { margin: 0; }
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.36), inset 0 -1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px rgba(255,255,255,0.16), 0 8px 20px rgba(0,0,0,0.28);
   opacity: 0; transform: translate3d(0, 0, 0);
   transition: transform var(--motion-dur, 300ms) var(--ease-spring), height var(--motion-dur, 300ms) var(--ease-spring), opacity 0.22s ease;
-  will-change: transform;
 }
 .nav-glass-pill.is-ready { opacity: 1; }
 [data-theme="light"] .nav-glass-pill {
-  background: linear-gradient(135deg, rgba(255,255,255,0.82) 0%, rgba(255,255,255,0.52) 100%);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -1px 0 rgba(17,18,20,0.05), inset 0 0 0 1px rgba(17,18,20,0.08), 0 6px 16px rgba(17,18,20,0.14);
+  background: linear-gradient(135deg, rgba(15,23,42,0.09) 0%, rgba(15,23,42,0.04) 100%);
+  border: 1px solid rgba(15,23,42,0.11);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.90), inset 0 0 0 1px rgba(15,23,42,0.03), 0 4px 12px rgba(15,23,42,0.08);
 }
 .nav-btn {
   position: relative; z-index: 1;
@@ -4888,9 +4899,9 @@ h2, h3, p { margin: 0; }
 }
 .nav-btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
 .nav-btn:hover { background: linear-gradient(135deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.04) 100%); color: var(--text); }
-[data-theme="light"] .nav-btn:hover { background: linear-gradient(135deg, rgba(255,255,255,0.72) 0%, rgba(255,255,255,0.40) 100%); }
+[data-theme="light"] .nav-btn:hover { background: linear-gradient(135deg, rgba(15,23,42,0.07) 0%, rgba(15,23,42,0.03) 100%); color: #0f172a; }
 .nav-btn.active { background: transparent; color: #ffffff; text-shadow: 0 1px 2px rgba(0,0,0,0.35); }
-[data-theme="light"] .nav-btn.active { color: #111214; text-shadow: none; }
+[data-theme="light"] .nav-btn.active { color: #0f172a; text-shadow: none; }
 .side-foot { margin-top: auto; padding: 6px 4px 0; border-top: 1px solid var(--border); flex: 0 0 auto; }
 .sync { font-size: 0.68rem; color: var(--muted-2); word-break: break-word; }
 .sync.error { color: var(--warn); font-weight: 700; }
@@ -4995,7 +5006,7 @@ h2, h3, p { margin: 0; }
   box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.26);
   transition: transform var(--motion-dur, 300ms) var(--ease-spring), box-shadow 0.24s ease, border-color 0.24s ease;
 }
-[data-theme="light"] .card { box-shadow: var(--glass-rim), 0 12px 32px rgba(17,18,20,0.10); }
+[data-theme="light"] .card { box-shadow: var(--glass-rim), 0 10px 28px rgba(15,23,42,0.07); }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
 .card-head h2 { font-size: 0.9rem; font-weight: 800; display: flex; align-items: center; gap: 8px; }
 .card-head-right { display: flex; align-items: center; gap: 6px; }
@@ -5073,7 +5084,7 @@ h2, h3, p { margin: 0; }
   box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.24);
   transition: transform var(--motion-dur, 300ms) var(--ease-spring), box-shadow 0.24s ease, border-color 0.24s ease;
 }
-[data-theme="light"] .stat-card { box-shadow: var(--glass-rim), 0 12px 32px rgba(17,18,20,0.10); }
+[data-theme="light"] .stat-card { box-shadow: var(--glass-rim), 0 10px 28px rgba(15,23,42,0.07); }
 .stat-card h3 { font-size: 0.76rem; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
 .big { font-size: 1.3rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
 .sub { margin-top: 2px; font-size: 0.74rem; color: var(--muted); word-break: break-word; }
@@ -5441,13 +5452,13 @@ __ADMIN_STYLE__
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.36), inset 0 -1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px rgba(255,255,255,0.16), 0 6px 16px rgba(0,0,0,0.30);
     opacity: 0; transform: translate3d(0, 0, 0);
     transition: transform var(--motion-dur, 300ms) var(--ease-spring), opacity 0.2s ease;
-    will-change: transform;
   }
   .mtab-glass-pill.is-ready { opacity: 1; }
   .mtab-glass-pill.is-dragging { transition: none; opacity: 1; }
   [data-theme="light"] .mtab-glass-pill {
-    background: linear-gradient(135deg, rgba(255,255,255,0.90) 0%, rgba(255,255,255,0.58) 100%);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.96), inset 0 -1px 0 rgba(17,18,20,0.05), inset 0 0 0 1px rgba(17,18,20,0.08), 0 6px 16px rgba(17,18,20,0.14);
+    background: linear-gradient(135deg, rgba(15,23,42,0.09) 0%, rgba(15,23,42,0.04) 100%);
+    border: 1px solid rgba(15,23,42,0.11);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.90), 0 6px 16px rgba(15,23,42,0.10);
   }
   .mtab {
     appearance: none; border: 0; background: transparent; flex: 1 1 0; display: flex; flex-direction: column;
@@ -5470,7 +5481,6 @@ __ADMIN_STYLE__
     transform-origin: center bottom;
     transform: translateY(0) scale(1); opacity: 1; pointer-events: auto;
     transition: transform 0.38s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.26s ease;
-    will-change: transform, opacity;
   }
   .mini-player.is-hidden {
     transform: translateY(calc(100% + 20px)) scale(0.90);
@@ -5647,9 +5657,9 @@ __ADMIN_STYLE__
 }
 [data-theme="light"] .search-form .btn-white, [data-theme="light"] .search-btn {
   background-color: transparent;
-  background-image: linear-gradient(135deg, rgba(255,255,255,0.92) 0%, rgba(255,255,255,0.64) 48%, rgba(255,255,255,0.84) 100%);
-  color: #111214; border-color: rgba(17,18,20,0.10);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.96), inset 0 -1px 0 rgba(17,18,20,0.05), inset 0 0 0 1px rgba(17,18,20,0.04), 0 6px 16px rgba(17,18,20,0.10);
+  background-image: var(--lg-primary-bg);
+  color: var(--lg-primary-ink); border-color: var(--lg-primary-border);
+  box-shadow: var(--lg-primary-rim);
 }
 /* 설정 › 애니메이션 느낌: 탭하면 바로 느낄 수 있는 미리보기 스와치 (✨ 가 스프링으로 미끄러진다) */
 .motion-preview { position: relative; height: 34px; border-radius: 12px; overflow: hidden; background: var(--card-2); border: 1px solid var(--glass-edge); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10); }
@@ -5673,11 +5683,18 @@ __ADMIN_STYLE__
 .perf-switch:checked { border-color: rgba(255,255,255,0.42); }
 .perf-switch:checked::after { transform: translateX(18px); }
 .perf-switch:focus-visible { outline: 2px solid rgba(255,255,255,0.5); outline-offset: 2px; }
-/* ── Bot UI 13.0: 저사양 그래픽 모드 (html[data-perf="lite"]) — backdrop-filter 전부 끄고 배경 블러 18px 로 제한 ── */
+/* ── Bot UI 13.0: 저사양 그래픽 모드 (html[data-perf="lite"]) ──
+   Bot UI 13.1: lite 는 화면에 blob 필터·전환·애니메이션을 일절 남기지 않는다.
+   (13.0 의 filter: blur(min(...)) 이 풀스크린 셰이더를 매 프레임 다시 컴파일해 오히려 더 느려지던 버그 수정) */
 html[data-perf="lite"] *, html[data-perf="lite"] *::before, html[data-perf="lite"] *::after {
   backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  transition: none !important; animation: none !important;
 }
-html[data-perf="lite"] .ambient-layer { filter: blur(min(var(--ambient-blur, 42px), 18px)) saturate(1.3) !important; transition: opacity 0.45s ease !important; }
+html[data-perf="lite"] .ambient-layer {
+  filter: none !important; -webkit-filter: none !important;
+  transition: none !important;
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
 html[data-perf="lite"] .search-results-panel { background: var(--surface-topbar-solid); }
 html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid); }
 /* 버튼·카드: 닿으면 살짝 들리고 누르면 짧게 눌리는 촉감 — 애니메이션 느낌(--motion-*)에 따라 확실히 달라진다 */
@@ -5705,6 +5722,70 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   .ambient-layer { transition: opacity 0.2s ease; }
   .nav-glass-pill { transition: none; }
 }
+
+/* ── Bot UI 13.1: Apple Light Liquid Glass — 라이트 모드 전면 개편 (GPU 블러 0 · 순수 CSS 그라데이션·테두리·그림자) ── */
+[data-theme="light"] body { background: linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%) fixed; }
+[data-theme="light"] .ambient-bg { background: linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%); }
+[data-theme="light"] .sidebar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), inset -1px 0 0 rgba(15,23,42,0.04), 12px 0 30px rgba(15,23,42,0.07); }
+[data-theme="light"] .topbar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 8px 22px rgba(15,23,42,0.07); }
+[data-theme="light"] .player-bar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 -8px 24px rgba(15,23,42,0.07); }
+[data-theme="light"] .card, [data-theme="light"] .stat-card { box-shadow: var(--glass-rim), 0 10px 28px rgba(15,23,42,0.07); }
+[data-theme="light"] .news-list, [data-theme="light"] .news-detail { box-shadow: var(--glass-rim), 0 10px 28px rgba(15,23,42,0.07); }
+[data-theme="light"] .settings-modal { box-shadow: var(--glass-highlight), 0 18px 50px rgba(15,23,42,0.16); }
+[data-theme="light"] .nav-btn { color: #475569; }
+[data-theme="light"] .nav-btn.active { color: #0f172a; text-shadow: none; }
+/* 1차 버튼: 짙은 잉크 유리 알약 — 흰 카드·흰 배경 위에서도 한눈에 들어온다 */
+[data-theme="light"] .btn-white,
+[data-theme="light"] .search-form .btn-white,
+[data-theme="light"] .search-btn,
+[data-theme="light"] .btn-add,
+[data-theme="light"] .play-btn {
+  background-color: transparent;
+  background-image: var(--lg-primary-bg);
+  color: var(--lg-primary-ink);
+  border: 1px solid var(--lg-primary-border);
+  box-shadow: var(--lg-primary-rim);
+}
+[data-theme="light"] .btn-white:hover:not(:disabled),
+[data-theme="light"] .search-form .btn-white:hover:not(:disabled),
+[data-theme="light"] .search-btn:hover:not(:disabled),
+[data-theme="light"] .btn-add:hover:not(:disabled):not(.is-added),
+[data-theme="light"] .play-btn:hover:not(:disabled) {
+  background-image: var(--lg-primary-bg-hover);
+  color: var(--lg-primary-ink);
+}
+[data-theme="light"] .btn-add.is-added { background-image: none; background-color: var(--ok); color: #ffffff; }
+[data-theme="light"] .btn-add.is-blocked, [data-theme="light"] .btn-add[aria-disabled="true"] { background-image: var(--lg-primary-bg); opacity: 0.4; filter: grayscale(1); }
+/* 2차 컨트롤: 쿨톤 프로스트 유리 알약 (채널 입장 · 나가기 · 비우기 · 설정 · select) */
+[data-theme="light"] .btn-ghost,
+[data-theme="light"] .btn-text,
+[data-theme="light"] .side-settings-btn,
+[data-theme="light"] .select,
+[data-theme="light"] .st-refresh,
+[data-theme="light"] .news-back,
+[data-theme="light"] .settings-close,
+[data-theme="light"] .mh-settings,
+[data-theme="light"] .theme-opt,
+[data-theme="light"] .motion-opt {
+  background-color: rgba(255,255,255,0.82);
+  background-image: none;
+  color: #0f172a;
+  border: 1px solid rgba(15,23,42,0.12);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.92), 0 2px 6px rgba(15,23,42,0.05);
+}
+[data-theme="light"] .btn-ghost:hover:not(:disabled),
+[data-theme="light"] .btn-text:hover:not(:disabled),
+[data-theme="light"] .side-settings-btn:hover,
+[data-theme="light"] .select:hover,
+[data-theme="light"] .st-refresh:hover,
+[data-theme="light"] .news-back:hover {
+  background-color: #ffffff;
+  background-image: none;
+  color: #0f172a;
+  border-color: rgba(15,23,42,0.20);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.98), 0 4px 12px rgba(15,23,42,0.10);
+}
+[data-theme="light"] .select option { background: #ffffff; color: #0f172a; }
 
 </style>
 </head>
@@ -6224,7 +6305,10 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   // ----- 탭 -----
   var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".nav-btn[data-tab], .mtab[data-tab]"));
   var panels = Array.prototype.slice.call(document.querySelectorAll("[data-panel]"));
+  // Bot UI 13.1: 지금 보이는 탭 — 숨은 탭의 진행률·가동시간 틱을 통째로 건너뛴다
+  var activeTab = "music";
   function activateTab(name) {
+    activeTab = name;
     tabButtons.forEach(function (btn) {
       var on = btn.getAttribute("data-tab") === name;
       btn.classList.toggle("active", on);
@@ -6236,6 +6320,9 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     storeSession("botui_tab", name);
     scheduleNavGlassPill();
     scheduleMtabGlassPill();
+    // 탭을 바꾸면 그 탭의 시계를 즉시 한 번 그린다 (1000ms 틱은 그동안 쉬고 있었음)
+    if (name === "status") { renderUptime(); }
+    else if (name === "music") { renderProgress(); }
   }
   var suppressMtabClick = false;
   var suppressMtabClickTimer = null;
@@ -6383,7 +6470,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     document.documentElement.setAttribute("data-theme", resolved);
     document.documentElement.setAttribute("data-theme-pref", mode);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) { meta.setAttribute("content", resolved === "light" ? "#f3f4f6" : "#0b0b0c"); }
+    if (meta) { meta.setAttribute("content", resolved === "light" ? "#eef2f8" : "#0b0b0c"); }
     themeButtons.forEach(function (btn) {
       var on = btn.getAttribute("data-theme-option") === mode;
       btn.classList.toggle("active", on);
@@ -6391,6 +6478,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     });
     // Bot UI 12.5: 배경 진하기를 직접 맞춤하지 않았으면 테마 기본값(다크 60% · 라이트 32%)을 따른다
     syncAmbientOpacityForTheme();
+    // Bot UI 13.1: 저사양 그래픽 모드의 정적 그라데이션도 테마를 따라간다
+    if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(0); }
   }
   themeButtons.forEach(function (btn) {
     btn.addEventListener("click", function () {
@@ -6457,6 +6546,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     if (on) { document.documentElement.setAttribute("data-perf", "lite"); }
     else { document.documentElement.removeAttribute("data-perf"); }
     if (perfToggle) { perfToggle.checked = on; }
+    // Bot UI 13.1: 프리블러 캔버스도 저사양 모드(18% 제한)에 맞춰 다시 굽는다
+    if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(0); }
   }
   if (perfToggle) {
     perfToggle.addEventListener("change", function () { applyPerfMode(perfToggle.checked, true); });
@@ -6493,6 +6584,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     if (ambientBlurSlider) { ambientBlurSlider.value = String(value); }
     updateAmbientLabels();
     if (persist) { storeValue(AMBIENT_BLUR_KEY, String(value)); }
+    // Bot UI 13.1: 블러 강도가 바뀌면 프리블러 비트맵을 다시 굽는다 (120ms 디바운스)
+    if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(120); }
   }
   function applyAmbientOpacity(percent, persist) {
     var value = clampAmbientPercent(percent, defaultAmbientOpacity());
@@ -6539,6 +6632,7 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       if (ambientBlurSlider) { ambientBlurSlider.value = String(AMBIENT_DEFAULT_BLUR); }
       if (ambientOpacitySlider) { ambientOpacitySlider.value = String(defaultAmbientOpacity()); }
       updateAmbientLabels();
+      if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(0); }
     });
   }
   loadAmbientPrefs();
@@ -7450,7 +7544,18 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
       if (!dragging) { slider.value = String(Math.max(0, Math.min(progress.duration, elapsed))); }
     });
   }
-  setInterval(renderProgress, 250);
+  // Bot UI 13.1: 250ms → 1000ms. 숨김 탭·다른 탭·일시정지 상태에서는 아예 건너뛴다
+  // (라벨은 어차피 초 단위 — 상태가 바뀔 때 applyProgress 가 즉시 한 번 그린다)
+  var PROGRESS_TICK_MS = 1000;
+  var progressTimer = null;
+  function progressTick() {
+    if (document.hidden) { return; }
+    if (activeTab !== "music") { return; }
+    if (!progress.playing || !(progress.duration > 0)) { return; }
+    if (state.seeking || state.seekDragging) { return; }
+    renderProgress();
+  }
+  progressTimer = setInterval(progressTick, PROGRESS_TICK_MS);
 
   // ----- 공개 상태 탭 (Bot UI 12.2 — 72시간 가동률 · 연속 가동 · 핑 · 72시간 막대) -----
   var KST_OFFSET_MS = 9 * 3600 * 1000;
@@ -7471,6 +7576,8 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     return s + "초";
   }
   function renderUptime() {
+    // Bot UI 13.1: 상태 탭이 보이고 탭이 앞에 있을 때만 그린다 (다른 탭·백그라운드에서는 0%)
+    if (document.hidden || activeTab !== "status") { return; }
     if (!state.status) { return; }
     var perfNow = performance.now();
     var secs = state.uptimeBase + Math.max(0, (perfNow - state.uptimeBaseAt) / 1000);
@@ -8358,11 +8465,38 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   }
   window.addEventListener("scroll", handleWindowScroll, { passive: true });
 
-  // ----- 재생 곡 앨범 아트 앰비언트 블러 배경 -----
+  // ----- 재생 곡 앨범 아트 앰비언트 블러 배경 (Bot UI 13.1: 오프스크린 캔버스 프리블러) -----
   var ambientActive = null;
   var ambientUrl = "";
+  var ambientResolvedUrl = "";
   var ambientSeq = 0;
+  var ambientReleaseTimer = null;
+  var ambientRepaintTimer = null;
+  var AMBIENT_CACHE_LIMIT = 12;
+  var AMBIENT_CANVAS_W = 192;
+  var AMBIENT_CANVAS_H = 108;
+  var AMBIENT_BLUR_SCALE = 0.14;   // 슬라이더 % → 192px 캔버스 블러 반지름(px). 42% → 5.88px (1920 기준 약 59px)
+  var AMBIENT_MAX_BLUR_PX = 14;
+  var AMBIENT_FADE_MS = 950;
   var ytHdCache = {};
+  var ytHdOrder = [];
+  var ambientBlurCache = {};
+  var ambientBlurOrder = [];
+  // Bot UI 13.1: 캐시는 최대 12개로 제한(LRU) — 오래 재생해도 메모리가 무한히 늘지 않는다
+  function cachePut(store, order, key, value) {
+    if (!Object.prototype.hasOwnProperty.call(store, key)) { order.push(key); }
+    store[key] = value;
+    while (order.length > AMBIENT_CACHE_LIMIT) {
+      var old = order.shift();
+      if (old !== key) { delete store[old]; }
+    }
+  }
+  function cacheGet(store, order, key) {
+    if (!Object.prototype.hasOwnProperty.call(store, key)) { return null; }
+    var idx = order.indexOf(key);
+    if (idx >= 0) { order.splice(idx, 1); order.push(key); }
+    return store[key];
+  }
   // Bot UI 13.0: YouTube 썸네일(i.ytimg.com/vi/{ID}/…)은 320~480px 라 1920 배경에 늘리면 뭉개진다.
   // maxresdefault.jpg(1280×720) → sddefault.jpg(640×480) → 원본 순으로 Image() 로 미리 확인해서
   // 실제로 로드되고 naturalWidth > 120 인 것만 쓴다 (회색 404 플레이스홀더 방지).
@@ -8386,39 +8520,152 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   function resolveAmbientThumb(url, cb) {
     var videoId = youtubeVideoIdFromThumb(url);
     if (!videoId) { cb(url); return; }
-    if (ytHdCache[videoId]) { cb(ytHdCache[videoId]); return; }
+    var cachedHd = cacheGet(ytHdCache, ytHdOrder, videoId);
+    if (cachedHd) { cb(cachedHd); return; }
     var maxUrl = "https:" + "//i.ytimg.com/vi/" + videoId + "/maxresdefault.jpg";
     var sdUrl = "https:" + "//i.ytimg.com/vi/" + videoId + "/sddefault.jpg";
     probeAmbientImage(maxUrl, function (okUrl) {
-      ytHdCache[videoId] = okUrl;
+      cachePut(ytHdCache, ytHdOrder, videoId, okUrl);
       cb(okUrl);
     }, function () {
       probeAmbientImage(sdUrl, function (okUrl) {
-        ytHdCache[videoId] = okUrl;
+        cachePut(ytHdCache, ytHdOrder, videoId, okUrl);
         cb(okUrl);
       }, function () {
-        ytHdCache[videoId] = url;
+        cachePut(ytHdCache, ytHdOrder, videoId, url);
         cb(url);
       });
     });
   }
-  function applyAmbientLayer(url) {
+  // Bot UI 13.1: 슬라이더 % 를 192px 캔버스의 블러 반지름으로 환산
+  function isAmbientLite() {
+    return document.documentElement.getAttribute("data-perf") === "lite";
+  }
+  function ambientBlurPx() {
+    var raw = document.documentElement.style.getPropertyValue("--ambient-blur");
+    var pct = parseFloat(raw);
+    if (!isFinite(pct)) { pct = AMBIENT_DEFAULT_BLUR; }
+    return Math.max(0, Math.min(AMBIENT_MAX_BLUR_PX, pct * AMBIENT_BLUR_SCALE));
+  }
+  // Bot UI 13.1: 저사양 그래픽 모드 — 캔버스 블러도 건너뛰고 아주 싼 정적 그라데이션만 깐다 (GPU ~0%)
+  var AMBIENT_LITE_BG_DARK = "linear-gradient(135deg, #1c1f26 0%, #0e1014 55%, #181a20 100%)";
+  var AMBIENT_LITE_BG_LIGHT = "linear-gradient(135deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%)";
+  function applyAmbientLiteBackdrop() {
     var layerA = $("ambient-a");
     var layerB = $("ambient-b");
     if (!layerA || !layerB) { return; }
+    if (ambientReleaseTimer) { clearTimeout(ambientReleaseTimer); ambientReleaseTimer = null; }
+    var bg = document.documentElement.getAttribute("data-theme") === "light" ? AMBIENT_LITE_BG_LIGHT : AMBIENT_LITE_BG_DARK;
+    layerA.style.backgroundImage = bg;
+    layerA.classList.remove("is-fading", "is-fallback");
+    layerA.classList.add("active");
+    layerB.style.backgroundImage = "";
+    layerB.classList.remove("active", "is-fading", "is-fallback");
+    ambientActive = "a";
+  }
+  // Bot UI 13.1: 앨범 아트를 192×108 오프스크린 캔버스에 한 번만 그리고 data: URL 로 굽는다.
+  // 화면은 작은 정적 비트맵을 늘려 그리기만 하므로 풀스크린 filter: blur() 의 매 프레임 GPU·비디오 메모리 비용이 사라진다.
+  function renderAmbientBitmap(url, blurPx, cb) {
+    var canvas = document.createElement("canvas");
+    canvas.width = AMBIENT_CANVAS_W;
+    canvas.height = AMBIENT_CANVAS_H;
+    var ctx = null;
+    try { ctx = canvas.getContext("2d"); } catch (err) { ctx = null; }
+    if (!ctx || typeof ctx.filter !== "string") { cb(null); return; }
+    var img = new Image();
+    img.crossOrigin = "anonymous";   // i.ytimg.com 은 ACAO:* — 캔버스가 오염되지 않아 toDataURL 가능
+    var done = false;
+    var timer = setTimeout(function () { if (done) { return; } done = true; cb(null); }, 5000);
+    img.onload = function () {
+      if (done) { return; }
+      done = true;
+      clearTimeout(timer);
+      try {
+        var sw = img.naturalWidth || img.width || AMBIENT_CANVAS_W;
+        var sh = img.naturalHeight || img.height || AMBIENT_CANVAS_H;
+        var pad = Math.ceil(blurPx * 2) + 2;
+        var scale = Math.max((AMBIENT_CANVAS_W + pad * 2) / sw, (AMBIENT_CANVAS_H + pad * 2) / sh);
+        var dw = sw * scale;
+        var dh = sh * scale;
+        ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.65)";
+        ctx.drawImage(img, (AMBIENT_CANVAS_W - dw) / 2, (AMBIENT_CANVAS_H - dh) / 2, dw, dh);
+        ctx.filter = "none";
+        var dataUrl = canvas.toDataURL("image/jpeg", 0.72);  // 오염(tainted) 캔버스면 여기서 SecurityError
+        cb(dataUrl || null);
+      } catch (err) {
+        cb(null);
+      }
+    };
+    img.onerror = function () { if (done) { return; } done = true; clearTimeout(timer); cb(null); };
+    img.src = url;
+  }
+  function applyAmbientLayer(url, fallback) {
+    var layerA = $("ambient-a");
+    var layerB = $("ambient-b");
+    if (!layerA || !layerB) { return; }
+    if (ambientReleaseTimer) { clearTimeout(ambientReleaseTimer); ambientReleaseTimer = null; }
     if (!url) {
-      layerA.classList.remove("active");
-      layerB.classList.remove("active");
+      layerA.classList.remove("active", "is-fading", "is-fallback");
+      layerB.classList.remove("active", "is-fading", "is-fallback");
+      layerA.style.backgroundImage = "";
+      layerB.style.backgroundImage = "";
       ambientActive = null;
       return;
     }
     var next = ambientActive === "a" ? "b" : "a";
     var nextLayer = next === "a" ? layerA : layerB;
     var prevLayer = next === "a" ? layerB : layerA;
+    if (fallback) { nextLayer.classList.add("is-fallback"); } else { nextLayer.classList.remove("is-fallback"); }
     nextLayer.style.backgroundImage = "url('" + url.replace(/['\"]/g, "") + "')";
+    nextLayer.classList.add("is-fading");   // 크로스페이드 중에만 will-change: opacity
     nextLayer.classList.add("active");
     prevLayer.classList.remove("active");
     ambientActive = next;
+    // 0.9초 크로스페이드가 끝나면 이전 레이어의 비트맵을 놓아준다 (비디오 메모리 회수)
+    ambientReleaseTimer = setTimeout(function () {
+      ambientReleaseTimer = null;
+      var nowActive = ambientActive === "a" ? layerA : (ambientActive === "b" ? layerB : null);
+      if (prevLayer === nowActive) { return; }
+      prevLayer.style.backgroundImage = "";
+      prevLayer.classList.remove("is-fading", "is-fallback");
+      nextLayer.classList.remove("is-fading");
+    }, AMBIENT_FADE_MS);
+  }
+  function ambientCacheKey(url, blurPx) {
+    var perf = document.documentElement.getAttribute("data-perf") === "lite" ? "lite" : "full";
+    return String(url) + "|" + blurPx.toFixed(2) + "|" + perf;
+  }
+  function paintAmbient(resolvedUrl) {
+    if (!resolvedUrl) { return; }
+    if (isAmbientLite()) { applyAmbientLiteBackdrop(); return; }
+    var seq = ambientSeq;
+    var blurPx = ambientBlurPx();
+    var key = ambientCacheKey(resolvedUrl, blurPx);
+    var cached = cacheGet(ambientBlurCache, ambientBlurOrder, key);
+    if (cached) {
+      if (cached === "css") { applyAmbientLayer(resolvedUrl, true); }
+      else { applyAmbientLayer(cached, false); }
+      return;
+    }
+    renderAmbientBitmap(resolvedUrl, blurPx, function (dataUrl) {
+      if (seq !== ambientSeq || resolvedUrl !== ambientResolvedUrl) { return; }
+      if (dataUrl) {
+        cachePut(ambientBlurCache, ambientBlurOrder, key, dataUrl);
+        applyAmbientLayer(dataUrl, false);
+      } else {
+        cachePut(ambientBlurCache, ambientBlurOrder, key, "css");
+        applyAmbientLayer(resolvedUrl, true);   // CSS 폴백 (블러 18px 제한)
+      }
+    });
+  }
+  function scheduleAmbientRepaint(delay) {
+    if (!ambientResolvedUrl) { return; }
+    if (ambientRepaintTimer) { clearTimeout(ambientRepaintTimer); }
+    ambientRepaintTimer = setTimeout(function () {
+      ambientRepaintTimer = null;
+      if (!ambientResolvedUrl) { return; }
+      paintAmbient(ambientResolvedUrl);
+    }, typeof delay === "number" ? delay : 90);
   }
   function updateAmbient(thumbnail) {
     var layerA = $("ambient-a");
@@ -8430,12 +8677,19 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     ambientUrl = url;
     var seq = ++ambientSeq;
     if (!url) {
-      applyAmbientLayer("");
+      ambientResolvedUrl = "";
+      applyAmbientLayer("", false);
+      return;
+    }
+    if (isAmbientLite()) {
+      ambientResolvedUrl = url;
+      applyAmbientLiteBackdrop();
       return;
     }
     resolveAmbientThumb(url, function (resolvedUrl) {
       if (seq !== ambientSeq || url !== ambientUrl) { return; }
-      applyAmbientLayer(resolvedUrl);
+      ambientResolvedUrl = resolvedUrl;
+      paintAmbient(resolvedUrl);
     });
   }
 
@@ -8570,7 +8824,11 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
   function startPolling() {
     stopPolling();
     if (document.hidden) { return; }
-    pollTimer = setInterval(function () { refreshStatus(false); }, POLL_INTERVAL_MS);
+    pollTimer = setInterval(function () {
+      // Bot UI 13.1: 탭이 숨겨지면 폴링 타이머 자체를 멈춘다 (보일 때 visibilitychange 가 다시 시작)
+      if (document.hidden) { stopPolling(); return; }
+      refreshStatus(false);
+    }, POLL_INTERVAL_MS);
   }
   function stopPolling() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -8628,6 +8886,9 @@ html[data-perf="lite"] .settings-modal { background: var(--surface-topbar-solid)
     if (!document.hidden) {
       refreshStatus(true);
       startPolling();
+      // Bot UI 13.1: 숨김 동안 건너뛴 진행률·가동시간 시계를 복귀 즉시 한 번 맞춘다
+      renderProgress();
+      renderUptime();
     } else {
       stopPolling();
     }
@@ -9185,18 +9446,20 @@ LOGIN_GATE_HTML = """<!DOCTYPE html>
 }
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f3f4f6;
-  --surface-card: #ffffff;
-  --text: #111214;
-  --muted: #5b6170;
-  --muted-2: #878d99;
-  --border: rgba(17,18,20,0.08);
-  --border-strong: rgba(17,18,20,0.18);
-  --avatar-bg: linear-gradient(135deg, #e2e5ea, #f4f5f7);
-  --shadow: 0 18px 48px rgba(17,18,20,0.14);
+  --bg: #eef2f8;
+  --surface-card: rgba(255,255,255,0.86);
+  --text: #0f172a;
+  --muted: #475569;
+  --muted-2: #64748b;
+  --border: rgba(15,23,42,0.09);
+  --border-strong: rgba(15,23,42,0.18);
+  --avatar-bg: linear-gradient(135deg, #e2e8f0, #f8fafc);
+  --shadow: 0 18px 48px rgba(15,23,42,0.12);
   --login-glow: rgba(88,101,242,0.16);
   --login-glow-2: rgba(168,85,247,0.10);
 }
+[data-theme="light"] body { background: linear-gradient(145deg, #e7edf6 0%, #eef2f8 50%, #e4e9f2 100%) fixed; }
+[data-theme="light"] .login-card { background: var(--surface-card); border-color: rgba(15,23,42,0.09); box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 18px 48px rgba(15,23,42,0.12); }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body {
@@ -9315,7 +9578,7 @@ button { font-family: inherit; }
       root.setAttribute("data-theme-pref", next);
       try { window.localStorage.setItem("botui_theme", next); } catch (err) {}
       var meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) { meta.setAttribute("content", next === "light" ? "#f3f4f6" : "#0b0b0c"); }
+      if (meta) { meta.setAttribute("content", next === "light" ? "#eef2f8" : "#0b0b0c"); }
       syncToggle();
     });
   }
