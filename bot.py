@@ -5,6 +5,7 @@ Python + discord.py[voice] + yt-dlp + ffmpeg 만으로 동작합니다.
 Java/Lavalink 없이 한 대의 안드로이드 폰에서 RAM과 배터리를 아끼는 구성입니다.
 """
 
+import array
 import asyncio
 import copy
 import difflib
@@ -69,7 +70,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "14.3"
+DEFAULT_BOT_UI_VERSION = "14.4"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -102,7 +103,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(14.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(14.4)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -113,13 +114,13 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 14.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 14.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
@@ -176,6 +177,118 @@ VOLUME_MIN = 0          # 볼륨 최소 (%)
 VOLUME_MAX = 100        # 볼륨 최대 (%)
 VOLUME_STEP = 10        # 버튼 한 번에 바뀌는 볼륨 (%)
 VOLUME_RANGE_ERROR = "0~100 사이의 숫자를 입력해 주세요."
+
+# ── Bot UI 14.4: 크로스페이드 (삼성 뮤직풍 곡 간 전환) ──────────────────
+# 곡이 끝나기 직전 crossfade_seconds 동안 다음 곡을 미리 겹쳐 부드럽게 전환한다.
+# 0 = 끔(즉시 컷) · 1~10초 · 기본 3초 · .bot_status.json 에 저장되어 재시작 뒤에도 유지된다.
+CROSSFADE_DEFAULT_SECONDS = 3
+CROSSFADE_MIN_SECONDS = 0
+CROSSFADE_MAX_SECONDS = 10
+CROSSFADE_RANGE_ERROR = "0~10 사이의 숫자를 입력해 주세요."
+CROSSFADE_STATUS_KEY = "crossfade_seconds"
+# 페이드 시작보다 이만큼 먼저 다음 곡 스트림을 백그라운드로 준비해 둔다 (prebuffer 완료 보장)
+CROSSFADE_PREFETCH_LEAD_SECONDS = 3.0
+# 재생 중 곡의 남은 시간을 확인하는 주기 (가벼운 asyncio.sleep — 오디오 스레드를 막지 않는다)
+CROSSFADE_POLL_INTERVAL_SECONDS = 0.25
+# Discord PCM: 48kHz · stereo · signed 16-bit LE → 192,000 bytes/sec · 3,840 bytes/20ms frame
+PCM_BYTES_PER_SECOND = 48000 * 2 * 2
+PCM_FRAME_BYTES = 3840
+PCM_FRAME_SECONDS = 0.02
+
+
+def clamp_crossfade_seconds(
+    value: object, default: int = CROSSFADE_DEFAULT_SECONDS
+) -> int:
+    """크로스페이드 초를 0~10 정수로 보정한다 (숫자가 아니면 default)."""
+    try:
+        fallback = max(
+            CROSSFADE_MIN_SECONDS, min(CROSSFADE_MAX_SECONDS, int(default))
+        )
+    except (TypeError, ValueError):
+        fallback = CROSSFADE_DEFAULT_SECONDS
+    if isinstance(value, bool) or value is None:
+        return fallback
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(number):
+        return fallback
+    rounded = int(round(number))
+    return max(CROSSFADE_MIN_SECONDS, min(CROSSFADE_MAX_SECONDS, rounded))
+
+
+def coerce_crossfade_seconds(value: object) -> Optional[int]:
+    """API·명령용 — 숫자가 아니면 None, 숫자면 0~10 으로 보정한 정수."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    rounded = int(round(number))
+    return max(CROSSFADE_MIN_SECONDS, min(CROSSFADE_MAX_SECONDS, rounded))
+
+
+def format_crossfade_label(seconds: object) -> str:
+    """`0` → `끔`, `3` → `3초` 처럼 표시용 문구를 만든다."""
+    value = clamp_crossfade_seconds(seconds)
+    return "끔" if value <= 0 else f"{value}초"
+
+
+def mix_crossfade_frames(outgoing: bytes, incoming: bytes, progress: float) -> bytes:
+    """두 PCM(48kHz stereo signed 16-bit LE) 프레임을 선형 크로스페이드로 섞는다.
+
+    progress 0.0 = 100% 현재 곡, 0.5 = 50% + 50%, 1.0 = 100% 다음 곡.
+    표준 라이브러리 `array('h')` 만 사용해 Python 3.13+ 에서 제거되는 `audioop` 에 의존하지
+    않는다. 합산 결과가 int16 범위를 넘으면 [-32768, 32767] 로 클램프한다.
+    """
+    try:
+        p = float(progress)
+    except (TypeError, ValueError):
+        p = 0.0
+    if p != p:  # NaN
+        p = 0.0
+    p = max(0.0, min(1.0, p))
+    if p <= 0.0:
+        return bytes(outgoing or b"")
+    if p >= 1.0:
+        return bytes(incoming or b"")
+    a_bytes = bytes(outgoing or b"")
+    b_bytes = bytes(incoming or b"")
+    a_even = len(a_bytes) - (len(a_bytes) % 2)
+    b_even = len(b_bytes) - (len(b_bytes) % 2)
+    a = array.array("h")
+    if a_even:
+        a.frombytes(a_bytes[:a_even])
+    b = array.array("h")
+    if b_even:
+        b.frombytes(b_bytes[:b_even])
+    if sys.byteorder != "little":
+        if len(a):
+            a.byteswap()
+        if len(b):
+            b.byteswap()
+    la = len(a)
+    lb = len(b)
+    n = max(la, lb)
+    out = array.array("h", [0]) * n
+    gain_a = 1.0 - p
+    gain_b = p
+    for i in range(n):
+        sample_a = a[i] if i < la else 0
+        sample_b = b[i] if i < lb else 0
+        value = int(sample_a * gain_a + sample_b * gain_b)
+        if value > 32767:
+            value = 32767
+        elif value < -32768:
+            value = -32768
+        out[i] = value
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
 
 # 플레이어 메시지 수정 최소 간격(초). Discord 메시지 수정 Rate Limit(약 5회/5초) 대응.
 PLAYER_EDIT_DEBOUNCE_SECONDS = 1.0
@@ -1462,6 +1575,145 @@ class PrebufferedAudioSource(discord.AudioSource):
                 logger.debug("오디오 소스 정리 중 오류(무시)", exc_info=True)
         # audio.cleanup() 이 스트림을 닫아 리더 스레드의 read() 를 깨운 뒤 합류한다
         self._join_background_reader()
+
+
+class CrossfadeAudioSource(discord.AudioSource):
+    """실시간 PCM 크로스페이드 믹서 (Bot UI 14.4 · 삼성 뮤직풍).
+
+    현재 곡(outgoing) 프레임과 다음 곡(incoming) 프레임을 곡이 끝나기 전
+    `remaining_seconds` 동안 선형(1.0→0.0 / 0.0→1.0)으로 섞는다. 프레임 진행에 따라
+    incoming 비율이 0→1 로 올라가고, 끝나면 incoming 을 통째로 재생(pass-through)하며
+    `on_handoff(source, True, incoming_seconds)` 를 한 번 부른다. 이 콜백은 AudioPlayer
+    스레드에서 불리므로 봇이 이벤트 루프로 넘긴 뒤 transformer.original 을 incoming 으로
+    교체한다. incoming 이 먼저 끝나면 페이드를 취소하고 `on_handoff(source, False, 0)` 을
+    부른다. 모든 처리는 순수 파이썬 array('h') 로 이뤄지며 오디오 스레드를 막지 않는다.
+    """
+
+    def __init__(
+        self,
+        outgoing_source: discord.AudioSource,
+        incoming_source: discord.AudioSource,
+        *,
+        remaining_seconds: float,
+        fade_seconds: float = CROSSFADE_DEFAULT_SECONDS,
+        on_handoff=None,
+    ) -> None:
+        self._outgoing: Optional[discord.AudioSource] = outgoing_source
+        self._incoming: Optional[discord.AudioSource] = incoming_source
+        self._pass_through: Optional[discord.AudioSource] = None
+        try:
+            remaining = float(remaining_seconds)
+        except (TypeError, ValueError):
+            remaining = 0.0
+        if remaining != remaining or remaining <= 0:
+            remaining = PCM_FRAME_SECONDS
+        self._fade_seconds = max(0.0, float(fade_seconds or 0.0))
+        self._total_frames = max(1, int(round(remaining / PCM_FRAME_SECONDS)))
+        self._frames_consumed = 0
+        self._incoming_bytes = 0
+        self._on_handoff = on_handoff
+        self._handed_off = False
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def remaining_seconds(self) -> float:
+        """처음 붙었을 때 기준 남은 페이드 프레임 비율 (테스트·디버그용)."""
+        return max(0.0, 1.0 - (self._frames_consumed / float(self._total_frames)))
+
+    def read(self) -> bytes:
+        with self._lock:
+            if self._closed:
+                return b""
+            pass_through = self._pass_through
+            outgoing = self._outgoing
+            incoming = self._incoming
+        if pass_through is not None:
+            return pass_through.read()
+        if incoming is None:
+            return outgoing.read() if outgoing is not None else b""
+        out_frame = outgoing.read() if outgoing is not None else b""
+        try:
+            in_frame = incoming.read()
+        except Exception:
+            logger.debug("크로스페이드 다음 곡 read 오류 — 페이드 취소", exc_info=True)
+            in_frame = b""
+        if not in_frame:
+            # 들어오는 곡이 일찍 끝남(짧은 곡 · 스트림 실패) — 페이드를 접고 현재 곡을 그대로 재생
+            self._abort_fade()
+            return out_frame
+        if not out_frame:
+            # 현재 곡이 예상보다 일찍 끝남 — 이미 재생 중인 다음 곡으로 바로 인계
+            self._incoming_bytes += len(in_frame)
+            self._finish_handoff()
+            return in_frame
+        progress = min(1.0, self._frames_consumed / float(self._total_frames))
+        self._frames_consumed += 1
+        self._incoming_bytes += len(in_frame)
+        mixed = mix_crossfade_frames(out_frame, in_frame, progress)
+        if self._frames_consumed >= self._total_frames:
+            self._finish_handoff()
+        return mixed
+
+    def _abort_fade(self) -> None:
+        with self._lock:
+            if self._handed_off or self._closed:
+                return
+            self._handed_off = True
+            self._incoming = None
+        self._fire(False, 0.0)
+
+    def _finish_handoff(self) -> None:
+        with self._lock:
+            if self._handed_off or self._closed:
+                return
+            self._handed_off = True
+            incoming = self._incoming
+            self._pass_through = incoming
+            self._outgoing = None
+            self._incoming = None
+            seconds = self._incoming_bytes / float(PCM_BYTES_PER_SECOND)
+        self._fire(True, seconds)
+
+    def _fire(self, handed_off: bool, incoming_seconds: float) -> None:
+        callback = self._on_handoff
+        if not callable(callback):
+            return
+        try:
+            callback(self, bool(handed_off), float(incoming_seconds))
+        except Exception:
+            logger.debug("크로스페이드 인계 콜백 오류(무시)", exc_info=True)
+
+    def is_opus(self) -> bool:
+        return False
+
+    def detach(self) -> None:
+        """인계 뒤 소유권을 넘겼으므로 정리 없이 참조만 비운다."""
+        with self._lock:
+            self._outgoing = None
+            self._incoming = None
+            self._pass_through = None
+
+    def cleanup(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._handed_off = True
+            sources = (self._outgoing, self._incoming, self._pass_through)
+            self._outgoing = None
+            self._incoming = None
+            self._pass_through = None
+        seen: Set[int] = set()
+        for source in sources:
+            if source is None or id(source) in seen:
+                continue
+            seen.add(id(source))
+            cleanup = getattr(source, "cleanup", None)
+            if callable(cleanup):
+                try:
+                    cleanup()
+                except Exception:
+                    logger.debug("크로스페이드 소스 정리 오류(무시)", exc_info=True)
 
 
 class DirectStreamAudioSource(PrebufferedAudioSource):
@@ -4488,6 +4740,49 @@ def read_status_record(path: Optional[str] = None) -> Dict[str, object]:
     return data if isinstance(data, dict) else {}
 
 
+def extract_crossfade_seconds(
+    record: Dict[str, object], default: int = CROSSFADE_DEFAULT_SECONDS
+) -> int:
+    """`.bot_status.json` 기록에서 크로스페이드 초를 꺼낸다 (없으면 default, 항상 0~10)."""
+    if not isinstance(record, dict) or CROSSFADE_STATUS_KEY not in record:
+        return clamp_crossfade_seconds(default)
+    return clamp_crossfade_seconds(record.get(CROSSFADE_STATUS_KEY), default)
+
+
+def load_crossfade_seconds(
+    path: Optional[str] = None, environ=None
+) -> int:
+    """크로스페이드 설정을 읽는다 — `.bot_status.json` 우선, 없으면 `CROSSFADE_SECONDS`, 기본 3초."""
+    record = read_status_record(path)
+    if isinstance(record, dict) and CROSSFADE_STATUS_KEY in record:
+        return extract_crossfade_seconds(record)
+    env = os.environ if environ is None else environ
+    raw = (env.get("CROSSFADE_SECONDS") or "").strip()
+    if raw:
+        return clamp_crossfade_seconds(raw)
+    return CROSSFADE_DEFAULT_SECONDS
+
+
+def save_crossfade_seconds(seconds: object, path: Optional[str] = None) -> bool:
+    """크로스페이드 초를 `.bot_status.json` 에 원자적으로 저장한다(다른 필드 보존)."""
+    value = clamp_crossfade_seconds(seconds)
+    target = path or STATUS_FILE_PATH
+    payload: Dict[str, object] = dict(read_status_record(target))
+    payload[CROSSFADE_STATUS_KEY] = value
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
 def coerce_channel_id(value: object) -> Optional[int]:
     """양의 정수 채널 ID만 유효한 ID로 본다. (bool·0·음수·문자열 오류는 None)"""
     if isinstance(value, bool):
@@ -4621,6 +4916,9 @@ def write_status_record(
     # 웹 대시보드 업데이트 메모는 생존·종료 기록을 다시 쓸 때도 유지한다
     if isinstance(existing, dict) and isinstance(existing.get("last_web_update"), dict):
         payload["last_web_update"] = existing["last_web_update"]
+    # Bot UI 14.4: 크로스페이드 설정(0 포함)도 생존 하트비트 기록이 지우지 않게 보존한다
+    if isinstance(existing, dict) and CROSSFADE_STATUS_KEY in existing:
+        payload[CROSSFADE_STATUS_KEY] = extract_crossfade_seconds(existing)
     temp_path = f"{target}.tmp"
     try:
         with open(temp_path, "w", encoding="utf-8") as fh:
@@ -6415,6 +6713,41 @@ class Track:
 
 
 @dataclass
+class CrossfadeSession:
+    """한 곡 재생 동안의 크로스페이드 감시·준비 상태 (Bot UI 14.4).
+
+    watchdog(`_crossfade_watch_loop`)가 남은 시간을 확인해 끝나기 `crossfade + 3`초 전에
+    다음 곡 소스를 백그라운드로 준비하고(prefetch), 끝나기 `crossfade`초 전에
+    `CrossfadeAudioSource` 를 현재 PCMVolumeTransformer.original 에 끼워 넣는다.
+    """
+
+    guild_id: int
+    outgoing_track: "Track"
+    outgoing_token: int
+    outgoing_raw: Optional[discord.AudioSource]
+    token_holder: List[int]
+    loop: asyncio.AbstractEventLoop
+    guild: Any = None
+    candidate_track: Optional["Track"] = None
+    from_queue: bool = False
+    repeat_copy: bool = False
+    popped: bool = False
+    append_outgoing_on_handoff: bool = False
+    prepared_source: Optional[discord.AudioSource] = None
+    incoming_raw: Optional[discord.AudioSource] = None
+    prepared_ready: bool = False
+    prefetch_started: bool = False
+    prefetch_failed: bool = False
+    prefetch_task: Optional[asyncio.Task] = None
+    cancelled: bool = False
+    fade_started: bool = False
+    fade_source: Optional["CrossfadeAudioSource"] = None
+    handoff_done: bool = False
+    finished: bool = False
+    task: Optional[asyncio.Task] = None
+
+
+@dataclass
 class GuildState:
     """서버(길드)마다 독립적으로 유지되는 재생 상태."""
 
@@ -6431,6 +6764,10 @@ class GuildState:
     skip_requested: bool = False
     volume: float = 1.0         # 서버별 볼륨 (0.0 ~ 1.0, 기본 100%)
     current_started_at: Optional[float] = None   # 현재 곡 재생 시작 시각 (time.monotonic)
+    # Bot UI 14.4: 크로스페이드 — 현재 곡의 가공 전 원본 소스·토큰 상자·감시 세션
+    current_raw_source: Optional[discord.AudioSource] = None
+    token_holder: Optional[List[int]] = None
+    crossfade_session: Optional["CrossfadeSession"] = None
     last_player_edit_at: float = 0.0             # 마지막 플레이어 메시지 수정 시각 (time.monotonic)
     player_edit_task: Optional[asyncio.Task] = None
     player_edit_pending: bool = False
@@ -8198,6 +8535,8 @@ class MusicBot(commands.Bot):
         self.prior_uptime_seconds: float = 0.0
         # 마지막으로 꺼져 있던 시각·시간 (.bot_status.json 에서 읽어 채운다)
         self.status_file_path: str = STATUS_FILE_PATH
+        # Bot UI 14.4: 크로스페이드 기본 3초 (0~10, .bot_status.json 에 저장되어 재시작 뒤에도 유지)
+        self.crossfade_seconds: int = load_crossfade_seconds(self.status_file_path)
         # 72시간 가동 이력 파일 (.uptime_history.json · Bot UI 12.2)
         self.uptime_history_path: str = UPTIME_HISTORY_FILE_PATH
         self.last_offline_at: Optional[float] = None
@@ -8328,6 +8667,737 @@ class MusicBot(commands.Bot):
             self.states[guild_id] = state
         return state
 
+    # ----- Bot UI 14.4: 크로스페이드 (삼성 뮤직풍 실시간 PCM 크로스페이드) -----
+    def get_crossfade_seconds(self) -> int:
+        return clamp_crossfade_seconds(
+            getattr(self, "crossfade_seconds", CROSSFADE_DEFAULT_SECONDS),
+            CROSSFADE_DEFAULT_SECONDS,
+        )
+
+    def set_crossfade_seconds(
+        self, seconds: object, *, persist: bool = True, path: Optional[str] = None
+    ) -> int:
+        """크로스페이드 초(0~10)를 저장하고 재생 중인 곡에도 바로 반영한다."""
+        value = clamp_crossfade_seconds(seconds, self.get_crossfade_seconds())
+        self.crossfade_seconds = value
+        if persist:
+            target = path or getattr(self, "status_file_path", None) or STATUS_FILE_PATH
+            save_crossfade_seconds(value, target)
+        # 0(끔)으로 바꾸면 아직 페이드가 시작되지 않은 예약(prefetch)을 정리한다
+        for state in list(getattr(self, "states", {}).values()):
+            session = getattr(state, "crossfade_session", None)
+            if (
+                value <= 0
+                and session is not None
+                and not getattr(session, "fade_started", False)
+            ):
+                self.cancel_crossfade(state, restore=False)
+        # 0 보다 큰 값으로 바꿨는데 감시 세션이 없으면 재생 중인 곡부터 바로 켠다
+        if value > 0:
+            for guild_id in list(getattr(self, "states", {}).keys()):
+                try:
+                    self._ensure_crossfade_session(guild_id)
+                except Exception:
+                    logger.debug("크로스페이드 감시 재개 오류(무시)", exc_info=True)
+        return value
+
+    async def handle_crossfade(
+        self, ctx: commands.Context, seconds: Optional[int]
+    ) -> None:
+        guild = ctx.guild
+        if guild is None:
+            await safe_send(ctx, "서버(길드)에서만 사용할 수 있는 명령어예요.")
+            return
+        if seconds is None:
+            current = self.get_crossfade_seconds()
+            await safe_send(
+                ctx,
+                f"🎧 현재 크로스페이드: **{format_crossfade_label(current)}** — "
+                "곡이 바뀔 때 다음 노래를 미리 겹쳐 부드럽게 전환해요. "
+                "(`?크로스페이드 0~10`)",
+            )
+            return
+        if isinstance(seconds, bool) or not isinstance(seconds, int):
+            await safe_send(ctx, f"❌ 크로스페이드는 {CROSSFADE_RANGE_ERROR}")
+            return
+        applied = self.set_crossfade_seconds(
+            clamp_crossfade_seconds(seconds, self.get_crossfade_seconds())
+        )
+        self._notify_dashboard_status(getattr(guild, "id", None))
+        if applied <= 0:
+            await safe_send(
+                ctx,
+                "🎧 크로스페이드를 **끔**으로 설정했어요. "
+                "(곡이 끝나면 바로 다음 곡으로 넘어가요)",
+            )
+        else:
+            await safe_send(
+                ctx,
+                f"🎧 크로스페이드를 **{applied}초**로 설정했어요. "
+                f"곡이 끝나기 {applied}초 전부터 다음 노래를 겹쳐 부드럽게 전환해요.",
+            )
+
+    @staticmethod
+    def _reset_track_for_repeat(track: Track) -> Track:
+        """반복 재생으로 다시 대기열에 넣기 전 직통 스트림 재시도 상태를 초기화한다."""
+        track.direct_attempted = False
+        track.direct_retry_count = 0
+        if isinstance(getattr(track, "direct_failed_clients", None), list):
+            track.direct_failed_clients.clear()
+        track.cache_refresh_attempted = False
+        if getattr(track, "seek_seconds", 0):
+            track.seek_seconds = 0
+        return track
+
+    def _clone_track_for_repeat_crossfade(self, track: Track) -> Track:
+        clone = replace(track)
+        clone.http_headers = dict(track.http_headers or {})
+        clone.direct_failed_clients = []
+        clone.direct_attempted = False
+        clone.direct_retry_count = 0
+        clone.cache_refresh_attempted = False
+        clone.seek_seconds = 0
+        return clone
+
+    def cancel_crossfade(
+        self,
+        state: GuildState,
+        *,
+        restore: bool = True,
+        only_before_fade: bool = False,
+    ) -> None:
+        """진행 중인 크로스페이드 감시·예약 소스를 정리한다.
+
+        restore=True  → 페이드 시작 때 대기열에서 꺼내 둔 다음 곡을 대기열 맨 앞으로 되돌린다
+        restore=False → 되돌리지 않고 임시 파일만 정리한다 (정지·나가기처럼 대기열을 비울 때)
+        only_before_fade=True → 이미 페이드가 시작된 전환은 건드리지 않는다
+        """
+        session = getattr(state, "crossfade_session", None)
+        if session is None:
+            return
+        if only_before_fade and getattr(session, "fade_started", False):
+            return
+        state.crossfade_session = None
+        session.cancelled = True
+        session.finished = True
+        try:
+            current_task = asyncio.current_task()
+        except RuntimeError:
+            current_task = None
+        for task in (session.task, session.prefetch_task):
+            if task is not None and not task.done() and task is not current_task:
+                try:
+                    task.cancel()
+                except Exception:
+                    pass
+        session.task = None
+        session.prefetch_task = None
+        if not session.fade_started:
+            prepared = session.prepared_source
+            session.prepared_source = None
+            session.incoming_raw = None
+            session.prepared_ready = False
+            if prepared is not None:
+                self._cleanup_source(prepared)
+        elif session.fade_source is not None:
+            # 페이드가 시작된 뒤라면 실제 소스 정리는 _cleanup_source(current_source) 가 맡는다
+            session.fade_source = None
+        if session.popped and not session.handoff_done:
+            candidate = session.candidate_track
+            session.popped = False
+            if candidate is not None:
+                if restore:
+                    try:
+                        state.queue.appendleft(candidate)
+                    except Exception:
+                        pass
+                else:
+                    self._cleanup_track(candidate)
+        session.candidate_track = None
+
+    def _start_crossfade_watch(
+        self,
+        guild,
+        state: GuildState,
+        track: Optional[Track],
+        raw_source: Optional[discord.AudioSource],
+        token: int,
+        token_holder: List[int],
+    ) -> Optional[CrossfadeSession]:
+        """새 곡 재생 시작 시 크로스페이드 감시 세션을 만든다 (필요 없으면 None)."""
+        if self.get_crossfade_seconds() <= 0:
+            return None
+        if track is None or raw_source is None:
+            return None
+        if getattr(track, "is_live", False):
+            return None
+        duration = getattr(track, "duration", None)
+        if duration is None or isinstance(duration, bool):
+            return None
+        try:
+            duration_value = float(duration)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(duration_value) or duration_value <= 0:
+            return None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        old = getattr(state, "crossfade_session", None)
+        if old is not None:
+            self.cancel_crossfade(state, restore=False)
+        session = CrossfadeSession(
+            guild_id=int(getattr(guild, "id", 0) or 0),
+            outgoing_track=track,
+            outgoing_token=int(token),
+            outgoing_raw=raw_source,
+            token_holder=token_holder,
+            loop=loop,
+            guild=guild,
+        )
+        state.crossfade_session = session
+        try:
+            session.task = loop.create_task(
+                self._crossfade_watch_loop(guild, state, session)
+            )
+            self._track_background_task(session.task)
+        except Exception:
+            state.crossfade_session = None
+            return None
+        return session
+
+    def _ensure_crossfade_session(self, guild_id: int) -> Optional[CrossfadeSession]:
+        if self.get_crossfade_seconds() <= 0:
+            return None
+        state = self.get_state(guild_id)
+        if getattr(state, "crossfade_session", None) is not None:
+            return state.crossfade_session
+        guild = self.get_guild(guild_id)
+        if guild is None:
+            return None
+        vc = getattr(guild, "voice_client", None)
+        if vc is None or not vc.is_connected():
+            return None
+        if not (vc.is_playing() or vc.is_paused()):
+            return None
+        track = state.current
+        raw = getattr(state, "current_raw_source", None)
+        if track is None or raw is None:
+            return None
+        holder = getattr(state, "token_holder", None)
+        if not isinstance(holder, list) or not holder:
+            holder = [int(getattr(state, "token", 0) or 0)]
+            state.token_holder = holder
+        return self._start_crossfade_watch(guild, state, track, raw, state.token, holder)
+
+    def _pick_crossfade_candidate(
+        self, state: GuildState, outgoing_track: Track
+    ) -> Tuple[Optional[Track], bool, bool]:
+        """다음 곡 후보를 고른다 — (track, 대기열에서 뺄지, 반복 복사본인지)."""
+        repeat = getattr(state, "repeat", RepeatMode.OFF)
+        if repeat == RepeatMode.ONE:
+            return self._clone_track_for_repeat_crossfade(outgoing_track), False, True
+        try:
+            queue = state.queue
+            first = queue[0] if len(queue) > 0 else None
+        except Exception:
+            first = None
+        if first is not None:
+            return first, True, False
+        if repeat == RepeatMode.ALL:
+            return self._clone_track_for_repeat_crossfade(outgoing_track), False, True
+        return None, False, False
+
+    async def _crossfade_watch_loop(
+        self, guild, state: GuildState, session: CrossfadeSession
+    ) -> None:
+        """재생 중 곡의 남은 시간을 감시해 prefetch·페이드 시작을 예약한다."""
+        try:
+            now0 = time.monotonic()
+            started_at = getattr(state, "current_started_at", None)
+            try:
+                active_elapsed = (
+                    max(0.0, now0 - float(started_at))
+                    if started_at is not None
+                    else 0.0
+                )
+            except (TypeError, ValueError):
+                active_elapsed = 0.0
+            last = now0
+            while True:
+                await asyncio.sleep(CROSSFADE_POLL_INTERVAL_SECONDS)
+                if (
+                    session.cancelled
+                    or session.finished
+                    or getattr(state, "crossfade_session", None) is not session
+                ):
+                    return
+                if (
+                    state.token != session.outgoing_token
+                    or state.current is not session.outgoing_track
+                ):
+                    return
+                vc = getattr(guild, "voice_client", None)
+                if vc is None or not vc.is_connected():
+                    return
+                now = time.monotonic()
+                if vc.is_paused():
+                    last = now
+                    continue
+                active_elapsed += max(0.0, now - last)
+                last = now
+                duration = getattr(session.outgoing_track, "duration", None)
+                try:
+                    duration_value = float(duration)
+                except (TypeError, ValueError):
+                    return
+                remaining = duration_value - active_elapsed
+                if remaining <= -1.5:
+                    return  # 곡이 끝나면 after 콜백이 advance() 를 부른다
+                fade_seconds = self.get_crossfade_seconds()
+                if fade_seconds <= 0:
+                    continue
+                # 1) 끝나기 (crossfade + 3)초 전: 다음 곡 소스를 백그라운드로 준비한다
+                if (
+                    not session.prefetch_started
+                    and not session.prefetch_failed
+                    and session.prepared_source is None
+                    and remaining <= fade_seconds + CROSSFADE_PREFETCH_LEAD_SECONDS
+                ):
+                    candidate, from_queue, repeat_copy = (
+                        self._pick_crossfade_candidate(state, session.outgoing_track)
+                    )
+                    if candidate is not None:
+                        session.prefetch_started = True
+                        session.candidate_track = candidate
+                        session.from_queue = from_queue
+                        session.repeat_copy = repeat_copy
+                        session.prefetch_task = asyncio.create_task(
+                            self._prepare_crossfade_candidate(guild, state, session)
+                        )
+                        self._track_background_task(session.prefetch_task)
+                # 2) 끝나기 crossfade 초 전 & 준비 완료: 실제 페이드를 시작한다
+                if (
+                    remaining <= fade_seconds
+                    and session.prepared_ready
+                    and session.prepared_source is not None
+                    and not session.fade_started
+                ):
+                    started = await self._begin_crossfade(
+                        guild, state, session, remaining, fade_seconds
+                    )
+                    if started:
+                        return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("크로스페이드 감시 루프 오류(무시)", exc_info=True)
+
+    async def _prepare_crossfade_candidate(
+        self, guild, state: GuildState, session: CrossfadeSession
+    ) -> None:
+        """다음 곡 소스를 백그라운드에서 미리 해석·선버퍼링한다 (재생 스레드 비차단)."""
+        track = session.candidate_track
+        if track is None:
+            return
+        source: Optional[discord.AudioSource] = None
+        try:
+            source = await self._build_crossfade_track_source(track)
+        except asyncio.CancelledError:
+            if source is not None:
+                self._cleanup_source(source)
+            raise
+        except Exception:
+            logger.debug(
+                "크로스페이드 다음 곡 준비 실패(무시): %s",
+                getattr(track, "title", "?"),
+                exc_info=True,
+            )
+            source = None
+        if session.cancelled or getattr(state, "crossfade_session", None) is not session:
+            if source is not None:
+                self._cleanup_source(source)
+            return
+        if source is None:
+            session.prefetch_failed = True
+            session.prefetch_started = False
+            session.candidate_track = None
+            session.from_queue = False
+            session.repeat_copy = False
+            return
+        session.prepared_source = source
+        session.incoming_raw = source
+        session.prepared_ready = True
+        logger.info(
+            "크로스페이드 다음 곡 준비 완료: %s",
+            getattr(track, "title", "?"),
+        )
+
+    async def _build_crossfade_track_source(
+        self, track: Track
+    ) -> Optional[discord.AudioSource]:
+        """advance() 의 직통 스트림(→파이프 폴백) 경로를 재사용해 다음 곡 소스를 만든다."""
+        if track.needs_stream_resolution:
+            await self.resolve_track_stream(track)
+        raw_source: Optional[discord.AudioSource] = None
+        if track.local_path:
+            ffmpeg_source = discord.FFmpegPCMAudio(
+                track.local_path,
+                before_options=build_ffmpeg_before_options(
+                    track.http_headers, local_path=track.local_path
+                ),
+                options=FFMPEG_OPTIONS,
+            )
+            wrapped = PrebufferedAudioSource(ffmpeg_source)
+            buffered = await asyncio.to_thread(wrapped.prebuffer)
+            if buffered <= 0:
+                wrapped.cleanup()
+                return None
+            raw_source = wrapped
+        else:
+            stream_url = (track.stream_url or "").strip()
+            direct_headers = dict(track.http_headers or {})
+            direct_client = (
+                track.stream_player_client or get_last_working_player_client()
+            )
+            if (
+                not track.direct_attempted
+                and not is_http_stream_url(stream_url)
+                and track.webpage_url
+            ):
+                try:
+                    async with self._extract_semaphore:
+                        direct_result = await asyncio.to_thread(
+                            self._extract_direct_stream_sync,
+                            track.webpage_url,
+                        )
+                except Exception:
+                    logger.debug(
+                        "크로스페이드 직통 스트림 추출 예외(무시)", exc_info=True
+                    )
+                    direct_result = None
+                if direct_result is not None:
+                    stream_url = direct_result.url
+                    direct_headers = direct_result.http_headers
+                    direct_client = direct_result.player_client
+                    track.stream_url = stream_url
+                    track.http_headers = direct_headers
+                    track.stream_player_client = direct_client
+                    track.stream_from_cache = direct_result.from_cache
+            if not track.direct_attempted and is_http_stream_url(stream_url):
+                direct_source: Optional[DirectStreamAudioSource] = None
+                try:
+                    direct_source = DirectStreamAudioSource(
+                        stream_url,
+                        http_headers=direct_headers,
+                        player_client=direct_client,
+                    )
+                except Exception:
+                    logger.debug(
+                        "크로스페이드 직통 스트림 소스 생성 실패 — 파이프로 폴백",
+                        exc_info=True,
+                    )
+                    direct_source = None
+                if direct_source is not None:
+                    buffered = await asyncio.to_thread(direct_source.prebuffer)
+                    if buffered > 0:
+                        raw_source = direct_source
+                        remember_working_player_client(direct_client)
+                    else:
+                        direct_source.cleanup()
+                        if track.webpage_url:
+                            invalidate_cached_direct_stream_result(track.webpage_url)
+                        forget_working_player_client(direct_client)
+                        if (
+                            direct_client is not None
+                            and direct_client not in track.direct_failed_clients
+                        ):
+                            track.direct_failed_clients.append(direct_client)
+                        track.direct_attempted = True
+            if raw_source is None and track.webpage_url:
+                used_client = track.pipe_player_client
+                if used_client is None:
+                    remembered = get_last_working_player_client()
+                    used_client = (
+                        remembered
+                        if remembered in PIPE_PLAYER_CLIENT_SEQUENCE
+                        else PIPE_PLAYER_CLIENT_SEQUENCE[0]
+                    )
+                track.pipe_player_client = used_client
+                pipe_source = PipedYTDLSource(
+                    track.webpage_url, player_client=used_client
+                )
+                buffered = await asyncio.to_thread(pipe_source.prebuffer)
+                if buffered > 0:
+                    raw_source = pipe_source
+                    remember_working_player_client(used_client)
+                else:
+                    pipe_source.cleanup()
+                    return None
+            if raw_source is None and track.stream_url:
+                try:
+                    ffmpeg_source = discord.FFmpegPCMAudio(
+                        track.stream_url,
+                        before_options=build_ffmpeg_before_options(
+                            track.http_headers
+                        ),
+                        options=FFMPEG_OPTIONS,
+                    )
+                except Exception:
+                    logger.debug("크로스페이드 ffmpeg 폴백 생성 실패", exc_info=True)
+                    ffmpeg_source = None
+                if ffmpeg_source is not None:
+                    wrapped = PrebufferedAudioSource(ffmpeg_source)
+                    buffered = await asyncio.to_thread(wrapped.prebuffer)
+                    if buffered <= 0:
+                        wrapped.cleanup()
+                        return None
+                    raw_source = wrapped
+        if raw_source is None:
+            return None
+        start_reader = getattr(raw_source, "start_background_reader", None)
+        if callable(start_reader):
+            start_reader()
+        return raw_source
+
+    def _discard_crossfade_prepared(self, session: CrossfadeSession) -> None:
+        """검증 실패(대기열 변경 등)로 준비해 둔 소스를 버리고 다시 예약할 수 있게 되돌린다."""
+        prepared = session.prepared_source
+        session.prepared_source = None
+        session.incoming_raw = None
+        session.prepared_ready = False
+        if prepared is not None:
+            self._cleanup_source(prepared)
+        session.candidate_track = None
+        session.from_queue = False
+        session.repeat_copy = False
+        session.popped = False
+        session.prefetch_started = False
+        session.prefetch_failed = False
+
+    async def _begin_crossfade(
+        self,
+        guild,
+        state: GuildState,
+        session: CrossfadeSession,
+        remaining_seconds: float,
+        fade_seconds: int,
+    ) -> bool:
+        """끝나기 crossfade 초 전 — 준비된 다음 곡을 현재 소스에 끼워 실시간 믹싱을 시작한다."""
+        async with state.lock:
+            if (
+                session.cancelled
+                or session.finished
+                or getattr(state, "crossfade_session", None) is not session
+            ):
+                return False
+            if (
+                state.token != session.outgoing_token
+                or state.current is not session.outgoing_track
+            ):
+                return False
+            candidate = session.candidate_track
+            prepared = session.prepared_source
+            if candidate is None or prepared is None or not session.prepared_ready:
+                return False
+            vc = getattr(guild, "voice_client", None)
+            if vc is None or not vc.is_connected():
+                return False
+            if session.from_queue:
+                queue = state.queue
+                if len(queue) == 0 or queue[0] is not candidate:
+                    self._discard_crossfade_prepared(session)
+                    return False
+            else:
+                if state.repeat not in (RepeatMode.ONE, RepeatMode.ALL):
+                    self._discard_crossfade_prepared(session)
+                    return False
+            transformer = state.current_source
+            if not isinstance(transformer, discord.PCMVolumeTransformer):
+                current_source = getattr(vc, "source", None)
+                if isinstance(current_source, discord.PCMVolumeTransformer):
+                    transformer = current_source
+                else:
+                    self._discard_crossfade_prepared(session)
+                    return False
+            outgoing_raw = session.outgoing_raw
+            if outgoing_raw is None:
+                self._discard_crossfade_prepared(session)
+                return False
+            if session.from_queue:
+                state.queue.popleft()
+                session.popped = True
+                session.append_outgoing_on_handoff = (
+                    state.repeat == RepeatMode.ALL
+                )
+            fade_source = CrossfadeAudioSource(
+                outgoing_raw,
+                prepared,
+                remaining_seconds=max(0.05, remaining_seconds),
+                fade_seconds=fade_seconds,
+                on_handoff=lambda src, ok, sec, s=session: (
+                    self._crossfade_handoff_from_thread(s, ok, sec)
+                ),
+            )
+            session.fade_source = fade_source
+            session.prepared_source = None
+            session.prepared_ready = False
+            session.incoming_raw = prepared
+            session.fade_started = True
+            transformer.original = fade_source
+            logger.info(
+                "크로스페이드 시작 (남은 %.1fs · 페이드 %s초): %s → %s",
+                max(0.0, float(remaining_seconds or 0.0)),
+                fade_seconds,
+                safe_title(getattr(session.outgoing_track, "title", ""), 40),
+                safe_title(getattr(candidate, "title", ""), 40),
+            )
+            self._notify_dashboard_status(session.guild_id)
+            return True
+
+    def _crossfade_handoff_from_thread(
+        self, session: CrossfadeSession, handed_off: bool, incoming_seconds: float
+    ) -> None:
+        try:
+            loop = session.loop
+            if loop is None or loop.is_closed():
+                return
+            asyncio.run_coroutine_threadsafe(
+                self._complete_crossfade_handoff(session, handed_off, incoming_seconds),
+                loop,
+            )
+        except Exception:
+            logger.exception("크로스페이드 인계 콜백 처리 실패")
+
+    async def _complete_crossfade_handoff(
+        self, session: CrossfadeSession, handed_off: bool, incoming_seconds: float
+    ) -> None:
+        """오디오 스레드가 인계를 마치면 NOW PLAYING·대기열·토큰·대시보드를 갱신한다."""
+        guild = getattr(session, "guild", None) or self.get_guild(session.guild_id)
+        if guild is None:
+            return
+        state = self.get_state(session.guild_id)
+        if session.cancelled or session.finished:
+            return
+        async with state.lock:
+            if session.cancelled or session.finished:
+                return
+            if getattr(state, "crossfade_session", None) is not session:
+                return
+            if (
+                state.token != session.outgoing_token
+                or state.current is not session.outgoing_track
+            ):
+                return
+            candidate = session.candidate_track
+            incoming = session.incoming_raw
+            if candidate is None or incoming is None:
+                return
+            vc = getattr(guild, "voice_client", None)
+            if not handed_off:
+                self._abort_crossfade_handoff(guild, state, session, candidate, incoming)
+                return
+            transformer = state.current_source
+            if not isinstance(transformer, discord.PCMVolumeTransformer):
+                current_source = getattr(vc, "source", None)
+                if isinstance(current_source, discord.PCMVolumeTransformer):
+                    transformer = current_source
+            if isinstance(transformer, discord.PCMVolumeTransformer):
+                transformer.original = incoming
+            if session.fade_source is not None:
+                try:
+                    session.fade_source.detach()
+                except Exception:
+                    pass
+            outgoing = session.outgoing_track
+            if session.from_queue:
+                if state.repeat == RepeatMode.ALL:
+                    self._reset_track_for_repeat(outgoing)
+                    state.queue.append(outgoing)
+                else:
+                    self._cleanup_track(outgoing)
+            # repeat_copy: 원본과 복사본이 같은 임시 파일(local_path)을 공유하므로 파일은 지우지 않는다
+            session.handoff_done = True
+            session.finished = True
+            session.candidate_track = None
+            state.crossfade_session = None
+            state.current = candidate
+            state.current_raw_source = incoming
+            try:
+                played_seconds = max(0.0, float(incoming_seconds or 0.0))
+            except (TypeError, ValueError):
+                played_seconds = 0.0
+            state.current_started_at = time.monotonic() - played_seconds
+            state.token += 1
+            new_token = state.token
+            holder = session.token_holder
+            if isinstance(holder, list) and holder:
+                holder[0] = new_token
+            else:
+                holder = [new_token]
+            state.token_holder = holder
+            outgoing_raw = session.outgoing_raw
+            if outgoing_raw is not None and outgoing_raw is not incoming:
+                try:
+                    asyncio.get_running_loop().run_in_executor(
+                        None, self._cleanup_source, outgoing_raw
+                    )
+                except Exception:
+                    pass
+            logger.info(
+                "크로스페이드 인계 완료 (다음 곡 %.1fs 재생됨): %s",
+                played_seconds,
+                safe_title(getattr(candidate, "title", ""), 50),
+            )
+            self.request_player_update(state, create_if_missing=True)
+            self._notify_dashboard_status(session.guild_id)
+            self._start_crossfade_watch(
+                guild, state, candidate, incoming, new_token, holder
+            )
+
+    def _abort_crossfade_handoff(
+        self,
+        guild,
+        state: GuildState,
+        session: CrossfadeSession,
+        candidate: Track,
+        incoming: discord.AudioSource,
+    ) -> None:
+        """페이드 중이던 다음 곡이 먼저 끝났을 때 — 원래 소스로 되돌리고 다음 곡을 복원한다."""
+        vc = getattr(guild, "voice_client", None)
+        transformer = state.current_source
+        if not isinstance(transformer, discord.PCMVolumeTransformer):
+            current_source = getattr(vc, "source", None)
+            if isinstance(current_source, discord.PCMVolumeTransformer):
+                transformer = current_source
+        if (
+            isinstance(transformer, discord.PCMVolumeTransformer)
+            and session.outgoing_raw is not None
+        ):
+            transformer.original = session.outgoing_raw
+        if session.fade_source is not None:
+            try:
+                session.fade_source.detach()
+            except Exception:
+                pass
+        if session.popped and session.from_queue:
+            try:
+                state.queue.appendleft(candidate)
+            except Exception:
+                pass
+            session.popped = False
+        self._cleanup_source(incoming)
+        session.cancelled = True
+        session.finished = True
+        session.candidate_track = None
+        state.crossfade_session = None
+        logger.warning(
+            "크로스페이드 중 다음 곡 스트림이 먼저 끝나 페이드를 취소했어요: %s",
+            safe_title(getattr(candidate, "title", ""), 50),
+        )
+        self._notify_dashboard_status(session.guild_id)
+
     # ----- 임시 오디오 파일 -----
     def _register_temp_file(self, path: str) -> None:
         if path:
@@ -8364,6 +9434,7 @@ class MusicBot(commands.Bot):
         await self.stop_web_dashboard()
         for state in self.states.values():
             self.cancel_pending_player_update(state)
+            self.cancel_crossfade(state, restore=False)
             self._cleanup_source(state.current_source)
             state.current_source = None
         if self._briefing_task is not None and not self._briefing_task.done():
@@ -9574,14 +10645,30 @@ class MusicBot(commands.Bot):
         self._notify_dashboard_status(guild_id)
 
     @staticmethod
+    def _iter_source_chain(source: Optional[discord.AudioSource]):
+        """PCMVolumeTransformer.original·CrossfadeAudioSource 내부 소스까지 펼쳐 순회한다."""
+        stack = [source]
+        seen: Set[int] = set()
+        while stack:
+            current = stack.pop()
+            if current is None or id(current) in seen:
+                continue
+            seen.add(id(current))
+            yield current
+            if isinstance(current, CrossfadeAudioSource):
+                stack.append(getattr(current, "_outgoing", None))
+                stack.append(getattr(current, "_incoming", None))
+                stack.append(getattr(current, "_pass_through", None))
+            original = getattr(current, "original", None)
+            if original is not None:
+                stack.append(original)
+
+    @staticmethod
     def _snapshot_pipe_failure(
         source: Optional[discord.AudioSource],
     ) -> Optional[Dict[str, object]]:
         """PCMVolumeTransformer 로 감싼 소스에서 PipedYTDLSource 를 찾아 실패 정보를 얻는다."""
-        seen: Set[int] = set()
-        current = source
-        while current is not None and id(current) not in seen:
-            seen.add(id(current))
+        for current in MusicBot._iter_source_chain(source):
             if isinstance(current, PipedYTDLSource):
                 try:
                     return current.failure_snapshot()
@@ -9590,19 +10677,14 @@ class MusicBot(commands.Bot):
                         "yt-dlp 파이프 실패 확인 중 오류(무시)", exc_info=True
                     )
                     return None
-            current = getattr(current, "original", None)
         return None
 
     @staticmethod
     def _source_is_direct_stream(source: Optional[discord.AudioSource]) -> bool:
         """PCMVolumeTransformer 로 감싼 소스 체인에 DirectStreamAudioSource 가 있는지 확인한다."""
-        seen: Set[int] = set()
-        current = source
-        while current is not None and id(current) not in seen:
-            seen.add(id(current))
+        for current in MusicBot._iter_source_chain(source):
             if isinstance(current, DirectStreamAudioSource):
                 return True
-            current = getattr(current, "original", None)
         return False
 
     def _handle_prebuffer_cancelled(
@@ -9747,8 +10829,11 @@ class MusicBot(commands.Bot):
         async with state.lock:
             vc = guild.voice_client
             if vc is None or not vc.is_connected():
+                self.cancel_crossfade(state, restore=False)
                 self._cleanup_source(state.current_source)
                 state.current_source = None
+                state.current_raw_source = None
+                state.token_holder = None
                 self._cleanup_track(state.current)
                 state.current = None
                 state.current_started_at = None
@@ -9766,6 +10851,8 @@ class MusicBot(commands.Bot):
             state.skip_requested = False
 
             if finished is not None:
+                # Bot UI 14.4: 이전 곡의 크로스페이드 감시·예약 소스를 먼저 정리한다
+                self.cancel_crossfade(state, restore=False)
                 # 이전 곡의 파이프(yt-dlp·ffmpeg) 프로세스를 정리한다.
                 # 정리하기 전에 yt-dlp 가 스스로 비정상 종료(403·'봇 확인' 등)했는지와
                 # 직통 스트림 소스였는지 확인해 둔다.
@@ -9773,6 +10860,7 @@ class MusicBot(commands.Bot):
                 was_direct_source = self._source_is_direct_stream(state.current_source)
                 self._cleanup_source(state.current_source)
                 state.current_source = None
+                state.current_raw_source = None
                 failed = self.is_abnormal_stream_end(state, finished, error, skip_requested)
                 if failed:
                     if error is not None:
@@ -10106,11 +11194,17 @@ class MusicBot(commands.Bot):
                     source = discord.PCMVolumeTransformer(raw_source, volume=state.volume)
                     state.token += 1
                     token = state.token
+                    # Bot UI 14.4: 크로스페이드 인계 때 토큰을 바꿔치기할 수 있는 1칸 상자
+                    token_box = [token]
+                    state.token_holder = token_box
                     state.current = track
                     state.current_source = source
+                    state.current_raw_source = raw_source
                     vc.play(
                         source,
-                        after=lambda e, gid=guild.id, tkn=token: self._after_callback(gid, tkn, e),
+                        after=lambda e, gid=guild.id, box=token_box: self._after_callback(
+                            gid, box[0], e
+                        ),
                     )
                     # Bot UI 12.0: play() 직후부터 백그라운드 리더가 1.5초치 PCM 을 계속 채워
                     # 링 버퍼를 유지한다 (선버퍼 30프레임을 먼저 꺼내는 동안 벌써 채워진다)
@@ -10118,6 +11212,10 @@ class MusicBot(commands.Bot):
                     if callable(start_reader):
                         start_reader()
                     state.current_started_at = time.monotonic()
+                    # Bot UI 14.4: 곡이 끝나기 (crossfade + 3)초 전에 다음 곡을 준비하는 감시 시작
+                    self._start_crossfade_watch(
+                        guild, state, track, raw_source, token, token_box
+                    )
                     # Bot UI 12.4: 곡이 시작되자마자 웹 대시보드에 새 상태를 푸시한다
                     self._notify_dashboard_status(guild.id)
                     # 단계별 소요 시간을 Termux 로그 한 줄로 남긴다 (다음 ?재생 때 병목 진단용)
@@ -10139,6 +11237,7 @@ class MusicBot(commands.Bot):
                     logger.exception("libopus 미로드로 재생 실패")
                     self._cleanup_source(state.current_source)
                     state.current_source = None
+                    state.current_raw_source = None
                     self._cleanup_track(track)
                     state.current = None
                     state.current_started_at = None
@@ -10152,6 +11251,7 @@ class MusicBot(commands.Bot):
                     logger.exception("곡 재생 시작 실패: %s", track.title)
                     self._cleanup_source(state.current_source)
                     state.current_source = None
+                    state.current_raw_source = None
                     self._cleanup_track(track)
                     state.current = None
                     state.current_started_at = None
@@ -10167,8 +11267,10 @@ class MusicBot(commands.Bot):
                 return
 
             # 대기열이 비었다
+            self.cancel_crossfade(state, restore=False)
             state.current = None
             state.current_source = None
+            state.current_raw_source = None
             state.current_started_at = None
             state.token += 1
             self.request_player_update(state, create_if_missing=True)
@@ -10261,21 +11363,27 @@ class MusicBot(commands.Bot):
                     raise MusicError("선택한 위치에서 재생을 시작하지 못했어요.")
 
             # 이전 곡의 after 콜백이 다음 곡으로 넘기지 않도록 먼저 토큰을 올린다
+            # Bot UI 14.4: 탐색 전 크로스페이드 예약(꺼내 둔 다음 곡 포함)을 정리한다
+            self.cancel_crossfade(state, restore=True)
             state.token += 1
             token = state.token
+            token_box = [token]
+            state.token_holder = token_box
             try:
                 vc.stop()
             except Exception:
                 logger.debug("탐색 전 기존 재생 정지 중 오류(무시)", exc_info=True)
             self._cleanup_source(state.current_source)
             state.current_source = None
+            state.current_raw_source = None
             source = discord.PCMVolumeTransformer(raw_source, volume=state.volume)
             state.current_source = source
             state.current = track
+            state.current_raw_source = raw_source
             vc.play(
                 source,
-                after=lambda e, gid=guild.id, tkn=token: self._after_callback(
-                    gid, tkn, e
+                after=lambda e, gid=guild.id, box=token_box: self._after_callback(
+                    gid, box[0], e
                 ),
             )
             # Bot UI 12.0: 탐색 후 재생에서도 백그라운드 리더가 1.5초치 PCM 을 계속 채운다
@@ -10283,6 +11391,7 @@ class MusicBot(commands.Bot):
             if callable(start_reader):
                 start_reader()
             state.current_started_at = time.monotonic() - offset
+            self._start_crossfade_watch(guild, state, track, raw_source, token, token_box)
             if was_paused:
                 vc.pause()
             self.request_player_update(state, create_if_missing=True)
@@ -10374,9 +11483,12 @@ class MusicBot(commands.Bot):
             if state.current is not None:
                 title = state.current.title
                 state.skip_requested = True
+                # Bot UI 14.4: 페이드 중이면 꺼내 둔 다음 곡을 대기열 맨 앞으로 되돌린다
+                self.cancel_crossfade(state, restore=True)
                 vc.stop()
                 self._cleanup_source(state.current_source)
                 state.current_source = None
+                state.current_raw_source = None
 
         if title is None:
             await safe_send(ctx, "⏭️ 지금 재생 중인 곡이 없어요.")
@@ -10423,6 +11535,7 @@ class MusicBot(commands.Bot):
             return
 
         async with state.lock:
+            self.cancel_crossfade(state, restore=False)
             removed = list(state.queue)
             if state.current is not None:
                 removed.append(state.current)
@@ -10439,6 +11552,7 @@ class MusicBot(commands.Bot):
                 self.request_player_update(state, create_if_missing=True, force=True)
             self._cleanup_source(state.current_source)
             state.current_source = None
+            state.current_raw_source = None
             self._cleanup_tracks(removed)
 
         await safe_send(ctx, "⏹️ 재생을 멈추고 대기열을 비웠어요. (봇은 채널에 그대로 있어요)")
@@ -10455,6 +11569,7 @@ class MusicBot(commands.Bot):
             return
 
         async with state.lock:
+            self.cancel_crossfade(state, restore=False)
             removed = list(state.queue)
             if state.current is not None:
                 removed.append(state.current)
@@ -10467,6 +11582,7 @@ class MusicBot(commands.Bot):
             await vc.disconnect(force=False)
             self._cleanup_source(state.current_source)
             state.current_source = None
+            state.current_raw_source = None
             self._cleanup_tracks(removed)
 
         self.cancel_pending_player_update(state)
@@ -11077,7 +12193,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -12782,6 +13898,11 @@ HELP_MUSIC_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
     ("현재곡", "지금 재생 중인 곡 보기 (np)", True),
     ("반복 [꺼짐|한곡|전체]", "반복 모드 바꾸기 (빼면 순서대로 순환)", True),
     ("볼륨 [0~100]", "볼륨 조절 (빼면 현재 볼륨 확인)", True),
+    (
+        "크로스페이드 [0~10초]",
+        "곡 전환 시 다음 노래를 미리 겹쳐 부드럽게 (0 = 끔 · 별칭: crossfade, 페이드)",
+        True,
+    ),
     ("셔플", "대기열 순서 섞기", True),
     (
         "단축어 설정 <이름> <검색어|URL>",
@@ -13058,6 +14179,16 @@ async def repeat_command(ctx: commands.Context, mode: Optional[str] = None) -> N
 @app_commands.describe(level="볼륨 (0~100, 빼면 현재 볼륨 확인)")
 async def volume_command(ctx: commands.Context, level: Optional[int] = None) -> None:
     await bot.handle_volume(ctx, level)
+
+
+@bot.hybrid_command(
+    name="크로스페이드",
+    aliases=["crossfade", "페이드"],
+    description="곡이 바뀔 때 다음 노래를 미리 겹쳐 부드럽게 전환합니다. (0~10초 · 0 = 끔)",
+)
+@app_commands.describe(seconds="크로스페이드 초 (0~10, 0 = 끔 · 빼면 현재 설정 확인)")
+async def crossfade_command(ctx: commands.Context, seconds: Optional[int] = None) -> None:
+    await bot.handle_crossfade(ctx, seconds)
 
 
 @bot.hybrid_command(

@@ -109,6 +109,7 @@ ALLOWED_ACTIONS = (
     "loop",
     "repeat",
     "volume",
+    "crossfade",
     "queue_remove",
     "queue_clear",
     "shuffle",
@@ -1702,6 +1703,24 @@ def compute_uptime_72h_fields(bot: Any, now: float) -> tuple:
     return percent, bars
 
 
+def resolve_crossfade_seconds(bot: Any, bot_mod: Any = None) -> int:
+    """봇의 크로스페이드 설정을 0~10 정수로 돌려준다 (필드가 없으면 기본 3초)."""
+    if bot_mod is None:
+        bot_mod = _bot_module()
+    default = int(getattr(bot_mod, "CROSSFADE_DEFAULT_SECONDS", 3) or 3)
+    clamp = getattr(bot_mod, "clamp_crossfade_seconds", None)
+    raw = getattr(bot, "crossfade_seconds", default)
+    if callable(clamp):
+        try:
+            return int(clamp(raw, default))
+        except Exception:
+            pass
+    try:
+        return max(0, min(10, int(raw)))
+    except Exception:
+        return default
+
+
 def build_public_status_payload(
     bot: Any,
     guild_id: Optional[int] = None,
@@ -1799,6 +1818,8 @@ def build_public_status_payload(
         "server_time_text": bot_mod.format_kst_timestamp(now),
         "auto_refresh_seconds": AUTO_REFRESH_SECONDS,
         "low_battery_warning": bool(low_battery.get("low_battery_warning")),
+        # Bot UI 14.4: 삼성 뮤직풍 크로스페이드 초 (0 = 끔 · 1~10 · 공개 설정)
+        "crossfade_seconds": resolve_crossfade_seconds(bot, bot_mod),
     }
 
 
@@ -2323,6 +2344,12 @@ async def perform_skip(bot: Any, guild_id: int) -> Dict[str, Any]:
             raise ActionError("지금 재생 중인 곡이 없어요.", 409)
         title = getattr(current, "title", None) or "이름 없는 곡"
         state.skip_requested = True
+        cancel = getattr(bot, "cancel_crossfade", None)
+        if callable(cancel):
+            try:
+                cancel(state, restore=True)
+            except Exception:
+                logger.debug("스킵 전 크로스페이드 정리 중 오류(무시)", exc_info=True)
         vc.stop()
         _cleanup_current_source(bot, state)
     return {
@@ -2367,6 +2394,12 @@ async def perform_leave(bot: Any, guild_id: int) -> Dict[str, Any]:
         return {"ok": True, "action": "leave", "message": "👋 음성 채널에서 나왔어요."}
 
     async def _leave_locked() -> None:
+        cancel = getattr(bot, "cancel_crossfade", None)
+        if callable(cancel):
+            try:
+                cancel(state, restore=False)
+            except Exception:
+                logger.debug("나가기 전 크로스페이드 정리 중 오류(무시)", exc_info=True)
         queue = getattr(state, "queue", None)
         try:
             removed = list(queue) if queue is not None else []
@@ -2776,6 +2809,55 @@ async def perform_volume(
     }
 
 
+async def perform_crossfade(bot: Any, seconds: Any) -> Dict[str, Any]:
+    """Bot UI 14.4: 곡 간 크로스페이드 초(0~10, 0 = 끔)를 전역 설정으로 바꾼다."""
+    bot_mod = _bot_module()
+    coerce = getattr(bot_mod, "coerce_crossfade_seconds", None)
+    if callable(coerce):
+        value = coerce(seconds)
+    elif isinstance(seconds, bool) or seconds is None:
+        value = None
+    else:
+        try:
+            number = float(seconds)
+        except (TypeError, ValueError):
+            number = None
+        if number is None or not math.isfinite(number):
+            value = None
+        else:
+            value = max(0, min(10, int(round(number))))
+    if value is None:
+        raise ActionError("크로스페이드 시간은 0~10초 사이 숫자로 보내 주세요.", 400)
+    setter = getattr(bot, "set_crossfade_seconds", None)
+    if callable(setter):
+        applied = int(setter(value))
+    else:
+        clamp = getattr(bot_mod, "clamp_crossfade_seconds", None)
+        applied = int(clamp(value)) if callable(clamp) else int(value)
+        try:
+            bot.crossfade_seconds = applied
+        except Exception:
+            pass
+    label_fn = getattr(bot_mod, "format_crossfade_label", None)
+    label = (
+        label_fn(applied)
+        if callable(label_fn)
+        else ("끔" if applied <= 0 else f"{applied}초")
+    )
+    message = (
+        "🎧 크로스페이드를 끔으로 설정했어요."
+        if applied <= 0
+        else f"🎧 크로스페이드를 {applied}초로 설정했어요."
+    )
+    return {
+        "ok": True,
+        "action": "crossfade",
+        "crossfade_seconds": applied,
+        "crossfade_label": label,
+        "message": message,
+    }
+
+
 async def perform_queue_remove(bot: Any, guild_id: int, index: Optional[int]) -> Dict[str, Any]:
     """대기열에서 index(0부터) 번째 곡을 뺀다."""
     _guild, _vc, state = _find_player(bot, guild_id)
@@ -2790,6 +2872,13 @@ async def perform_queue_remove(bot: Any, guild_id: int, index: Optional[int]) ->
         count = 0
     if index < 0 or index >= count:
         raise ActionError("그 번호의 곡이 대기열에 없어요.", 404)
+    if index == 0:
+        cancel = getattr(bot, "cancel_crossfade", None)
+        if callable(cancel):
+            try:
+                cancel(state, restore=False, only_before_fade=True)
+            except Exception:
+                logger.debug("대기열 제거 전 크로스페이드 정리 오류(무시)", exc_info=True)
     try:
         track = queue[index]
         del queue[index]
@@ -2817,6 +2906,12 @@ async def perform_queue_clear(bot: Any, guild_id: int) -> Dict[str, Any]:
         removed = list(queue or [])
     except TypeError:
         removed = []
+    cancel = getattr(bot, "cancel_crossfade", None)
+    if callable(cancel):
+        try:
+            cancel(state, restore=False, only_before_fade=True)
+        except Exception:
+            logger.debug("대기열 비우기 전 크로스페이드 정리 오류(무시)", exc_info=True)
     if queue is not None and hasattr(queue, "clear"):
         queue.clear()
     cleanup_tracks = getattr(bot, "_cleanup_tracks", None)
@@ -2869,6 +2964,12 @@ async def perform_stop(bot: Any, guild_id: int) -> Dict[str, Any]:
     lock = getattr(state, "lock", None)
 
     async def _do_stop() -> int:
+        cancel = getattr(bot, "cancel_crossfade", None)
+        if callable(cancel):
+            try:
+                cancel(state, restore=False)
+            except Exception:
+                logger.debug("정지 전 크로스페이드 정리 중 오류(무시)", exc_info=True)
         queue = getattr(state, "queue", None)
         try:
             removed: List[Any] = list(queue or [])
@@ -4804,6 +4905,50 @@ class DashboardServer:
             data.get("query") or data.get("q") or "", live=live
         )
 
+    async def _attach_action_status(
+        self,
+        request: web.Request,
+        result: Dict[str, Any],
+        guild_id: Optional[int],
+        *,
+        skip_snapshot: bool = False,
+    ) -> web.Response:
+        """액션 응답에 최신 상태 스냅샷을 붙이고 WebSocket 클라이언트에 즉시 푸시한다."""
+        if not skip_snapshot:
+            try:
+                status_authenticated = self.is_admin_authenticated(request)
+                status_user = self.discord_user_payload(request)
+                # Bot UI 14.1: 하드웨어는 캐시 스냅샷만 (요청 경로에서 서브프로세스 금지)
+                action_hardware = get_cached_hardware_snapshot(
+                    _bot_module(),
+                    keys=_HARDWARE_KEYS if status_authenticated else _HARDWARE_PUBLIC_KEYS,
+                )
+                status_payload = await asyncio.to_thread(
+                    build_status_payload,
+                    self.bot,
+                    authenticated=status_authenticated,
+                    guild_id=guild_id,
+                    visible_guild_ids=self.visible_guild_ids_for(request),
+                    discord_user_id=(status_user or {}).get("id") or None,
+                    hardware=action_hardware,
+                )
+                status_payload["ok"] = True
+                status_payload["user"] = status_user
+                status_payload["discord_oauth"] = self._discord_oauth_info()
+                if status_authenticated:
+                    status_payload["last_update"] = self.get_last_update()
+                    self._attach_admin_update_info(status_payload)
+                result["status"] = status_payload
+            except Exception:
+                logger.exception("웹 대시보드 액션 후 상태를 만들지 못했어요")
+        # Bot UI 12.4: 연결된 WebSocket 클라이언트(폰·폴더블·PC)에 새 상태를 즉시 푸시한다
+        if self._ws_clients:
+            try:
+                await self.broadcast_status(guild_id)
+            except Exception:
+                logger.debug("WebSocket 상태 푸시 실패(무시)", exc_info=True)
+        return json_response(result)
+
     async def handle_action(self, request: web.Request) -> web.Response:
         if (request.content_type or "").lower() != "application/json":
             return _error_response("Content-Type 은 application/json 이어야 해요.", 415)
@@ -4826,6 +4971,14 @@ class DashboardServer:
             return _error_response("관리자 로그인이 필요해요.", 401)
 
         try:
+            # Bot UI 14.4: 크로스페이드 설정은 서버(길드)와 무관한 전역 설정 — guild_id 없이도 허용
+            if action == "crossfade":
+                guild_id = coerce_guild_id(data.get("guild_id"))
+                result = await perform_crossfade(
+                    self.bot,
+                    data.get("seconds", data.get("crossfade_seconds", data.get("value"))),
+                )
+                return await self._attach_action_status(request, result, guild_id)
             if action in GUILD_ACTIONS:
                 guild_id = coerce_guild_id(data.get("guild_id"))
                 if guild_id is None:
@@ -4888,40 +5041,9 @@ class DashboardServer:
                 # 응답에 최신 상태 스냅샷을 같이 돌려줘 화면이 폴링을 기다리지 않고 즉시 갱신된다
                 # (볼륨 드래그 중간 틱 quiet 는 가벼운 응답만 돌려준다)
                 skip_snapshot = action == "volume" and bool(data.get("quiet"))
-                if not skip_snapshot:
-                    try:
-                        status_authenticated = self.is_admin_authenticated(request)
-                        status_user = self.discord_user_payload(request)
-                        # Bot UI 14.1: 하드웨어는 캐시 스냅샷만 (요청 경로에서 서브프로세스 금지)
-                        action_hardware = get_cached_hardware_snapshot(
-                            _bot_module(),
-                            keys=_HARDWARE_KEYS if status_authenticated else _HARDWARE_PUBLIC_KEYS,
-                        )
-                        status_payload = await asyncio.to_thread(
-                            build_status_payload,
-                            self.bot,
-                            authenticated=status_authenticated,
-                            guild_id=guild_id,
-                            visible_guild_ids=self.visible_guild_ids_for(request),
-                            discord_user_id=(status_user or {}).get("id") or None,
-                            hardware=action_hardware,
-                        )
-                        status_payload["ok"] = True
-                        status_payload["user"] = status_user
-                        status_payload["discord_oauth"] = self._discord_oauth_info()
-                        if status_authenticated:
-                            status_payload["last_update"] = self.get_last_update()
-                            self._attach_admin_update_info(status_payload)
-                        result["status"] = status_payload
-                    except Exception:
-                        logger.exception("웹 대시보드 액션 후 상태를 만들지 못했어요")
-                # Bot UI 12.4: 연결된 WebSocket 클라이언트(폰·폴더블·PC)에 새 상태를 즉시 푸시한다
-                if self._ws_clients:
-                    try:
-                        await self.broadcast_status(guild_id)
-                    except Exception:
-                        logger.debug("WebSocket 상태 푸시 실패(무시)", exc_info=True)
-                return json_response(result)
+                return await self._attach_action_status(
+                    request, result, guild_id, skip_snapshot=skip_snapshot
+                )
 
             # 봇 전체 제어 (재시작·업데이트) — 응답을 먼저 돌려주고 조금 뒤에 실행한다
             if self._maintenance_busy:
@@ -7367,6 +7489,14 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     </div>
     <button type="button" class="btn-ghost ambient-reset" id="ambient-reset-btn">기본값</button>
   </div>
+  <div class="settings-section" id="crossfade-section">
+    <h3>재생 전환</h3>
+    <div class="ambient-control">
+      <div class="ambient-control-head"><label for="crossfade-slider">🎧 크로스페이드 (곡 간 전환)</label><span class="ambient-value" id="crossfade-value">3초</span></div>
+      <input type="range" class="ambient-range" id="crossfade-slider" min="0" max="10" step="1" value="3" aria-label="크로스페이드 (곡 간 전환)">
+    </div>
+    <p class="settings-note" id="crossfade-note">삼성 뮤직처럼 곡이 끝나기 직전 다음 노래를 미리 겹쳐 부드럽게 전환해요. 0초면 끔 · 변경하면 모든 청취자에게 바로 적용돼요.</p>
+  </div>
   <div class="settings-section">
     <h3>애니메이션 느낌</h3>
     <div class="theme-seg" id="motion-seg" role="radiogroup" aria-label="애니메이션 느낌">
@@ -7428,6 +7558,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     volumePending: null,
     volumePendingFinal: false,
     lastVolume: 100,
+    crossfadeSeconds: 3,
     playerKey: "",
     uptimeBase: 0,
     uptimeBaseAt: 0,
@@ -8087,6 +8218,113 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
   }
   loadAmbientPrefs();
   applyTheme(currentThemePref(), false);
+
+  // ----- Bot UI 14.4: 크로스페이드 슬라이더 (서버 전역 설정 · 0~10초 · 기본 3초) -----
+  // 사용자별 localStorage 가 아니라 서버(/api/action {action:"crossfade"})에 저장되어
+  // 모든 청취자·모든 기기에 즉시 똑같이 적용된다.
+  var CROSSFADE_MIN = 0;
+  var CROSSFADE_MAX = 10;
+  var CROSSFADE_DEFAULT = 3;
+  var crossfadeSlider = $("crossfade-slider");
+  var crossfadeValue = $("crossfade-value");
+  var crossfadeDragging = false;
+  var crossfadeTimer = null;
+  var crossfadeSeq = 0;
+  function clampCrossfadeSeconds(raw) {
+    var n = Number(raw);
+    if (!isFinite(n)) { return CROSSFADE_DEFAULT; }
+    return Math.max(CROSSFADE_MIN, Math.min(CROSSFADE_MAX, Math.round(n)));
+  }
+  function formatCrossfadeLabel(seconds) {
+    var value = clampCrossfadeSeconds(seconds);
+    return value <= 0 ? "끔" : value + "초";
+  }
+  function renderCrossfadeSlider(seconds, force) {
+    var value = clampCrossfadeSeconds(seconds);
+    if (crossfadeValue) { crossfadeValue.textContent = formatCrossfadeLabel(value); }
+    if (crossfadeSlider && (force || !crossfadeDragging)) { crossfadeSlider.value = String(value); }
+  }
+  function syncCrossfadeFromServer(seconds) {
+    if (seconds === null || seconds === undefined || seconds === "") { return; }
+    if (crossfadeDragging) { return; }
+    var value = clampCrossfadeSeconds(seconds);
+    state.crossfadeSeconds = value;
+    renderCrossfadeSlider(value, false);
+  }
+  async function sendCrossfade(seconds) {
+    var value = clampCrossfadeSeconds(seconds);
+    var seq = ++crossfadeSeq;
+    var guildId = currentGuildId();
+    var payload = { action: "crossfade", seconds: value };
+    if (guildId) { payload.guild_id = guildId; }
+    var res = null;
+    var body = {};
+    try {
+      res = await fetch("/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload)
+      });
+      try { body = await res.json(); } catch (err) { body = {}; }
+    } catch (err) {
+      res = null;
+      body = {};
+    }
+    if (seq !== crossfadeSeq) { return; }
+    if (!res) {
+      showToast("서버에 연결하지 못했어요.", "error");
+      return;
+    }
+    if (!res.ok || body.ok === false) {
+      showToast(body.error || "크로스페이드를 바꾸지 못했어요.", "error");
+      if (!crossfadeDragging) { renderCrossfadeSlider(state.crossfadeSeconds, true); }
+      return;
+    }
+    var applied = body.crossfade_seconds !== undefined ? body.crossfade_seconds : value;
+    state.crossfadeSeconds = clampCrossfadeSeconds(applied);
+    if (!crossfadeDragging) {
+      renderCrossfadeSlider(state.crossfadeSeconds, true);
+      showToast("🎧 크로스페이드: " + formatCrossfadeLabel(state.crossfadeSeconds), "ok");
+    }
+    if (body.status && typeof body.status === "object") {
+      appliedSeq = ++statusSeq;
+      if (statusController && statusController.abort) {
+        try { statusController.abort(); } catch (err) {}
+      }
+      statusController = null;
+      applyStatus(body.status);
+    }
+  }
+  function commitCrossfadeDrag(immediate) {
+    if (!crossfadeDragging && !immediate) { return; }
+    crossfadeDragging = false;
+    if (crossfadeTimer) { clearTimeout(crossfadeTimer); crossfadeTimer = null; }
+    sendCrossfade(state.crossfadeSeconds);
+  }
+  if (crossfadeSlider) {
+    var beginCrossfadeDrag = function () { crossfadeDragging = true; };
+    crossfadeSlider.addEventListener("pointerdown", beginCrossfadeDrag);
+    crossfadeSlider.addEventListener("touchstart", beginCrossfadeDrag, { passive: true });
+    crossfadeSlider.addEventListener("input", function () {
+      crossfadeDragging = true;
+      var value = clampCrossfadeSeconds(crossfadeSlider.value);
+      state.crossfadeSeconds = value;
+      renderCrossfadeSlider(value, false);
+      if (crossfadeTimer) { clearTimeout(crossfadeTimer); }
+      crossfadeTimer = setTimeout(function () {
+        crossfadeTimer = null;
+        if (!crossfadeDragging) { sendCrossfade(state.crossfadeSeconds); }
+      }, 220);
+    });
+    ["change", "pointerup", "touchend", "pointercancel"].forEach(function (evName) {
+      crossfadeSlider.addEventListener(evName, function () {
+        if (!crossfadeDragging) { return; }
+        commitCrossfadeDrag(true);
+      });
+    });
+    renderCrossfadeSlider(CROSSFADE_DEFAULT, true);
+  }
 
   // ----- Bot UI 12.0: ⚙️ 설정 모달 (테마 · 계정 · 로그아웃) -----
   var settingsModal = $("settings-modal");
@@ -10952,6 +11190,7 @@ html[data-idle="1"] .idle-pill { display: inline-flex; }
     applyPublicStatus(data);
     applyAdminUpdateDot(data);
     applyBatteryWarning(data);
+    syncCrossfadeFromServer(data.crossfade_seconds);
     renderGuildSelect(data);
     renderVoiceSelect(data);
     if (wsIsOpen()) { subscribeControlWs(currentGuildId()); }

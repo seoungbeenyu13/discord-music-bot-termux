@@ -1,4 +1,5 @@
 import asyncio
+import array
 import io
 import json
 import logging
@@ -3761,7 +3762,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 14.3"
+    assert lines[1] == "음악 명령어 · Bot UI 14.4"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3855,7 +3856,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 14.3"
+    assert embed.title == "음악 명령어 · Bot UI 14.4"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3879,6 +3880,7 @@ HELP_MUSIC_FIELDS = {
     "?현재곡",
     "?반복 [꺼짐|한곡|전체]",
     "?볼륨 [0~100]",
+    "?크로스페이드 [0~10초]",
     "?셔플",
     "?단축어 설정 <이름> <검색어|URL>",
     "?입장",
@@ -3904,26 +3906,26 @@ HELP_FEATURE_FIELDS = {
 
 
 def test_bot_ui_10_0_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "14.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "14.3"
-    assert bot_module.load_bot_ui_version() == "14.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 14.3"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*"
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "14.4"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "14.4"
+    assert bot_module.load_bot_ui_version() == "14.4"
+    assert bot_module.format_bot_ui_version() == "Bot UI 14.4"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 14.3"
+    assert embed.title == "음악 명령어 · Bot UI 14.4"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
     assert set(fields) == HELP_MUSIC_FIELDS
-    assert len(fields) == 12
+    assert len(fields) == 13
     # 기본값(인자 없음)도 음악 탭이다
     assert set(_embed_fields(bot_module.build_help_embed())) == HELP_MUSIC_FIELDS
     # 기능 명령어는 음악 탭에 없다
@@ -3942,7 +3944,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 14.3"
+    assert embed.title == "기능 명령어 · Bot UI 14.4"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3976,7 +3978,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 14.3"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 14.4"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3987,24 +3989,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 14.3"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 14.4"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 14.3", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 14.3", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 14.3", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 14.3", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 14.3", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 14.3", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 14.3", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 14.3", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 14.3", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 14.3", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 14.3", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 14.4", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 14.4", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 14.4", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 14.4", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 14.4", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 14.4", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 14.4", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 14.4", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 14.4", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 14.4", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 14.4", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -13378,10 +13380,10 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
 
 def test_version_file_exists_with_10_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "14.3\n"
-    assert bot_module.load_bot_ui_version() == "14.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 14.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "14.3"
+    assert version_path.read_text(encoding="utf-8") == "14.4\n"
+    assert bot_module.load_bot_ui_version() == "14.4"
+    assert bot_module.format_bot_ui_version() == "Bot UI 14.4"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "14.4"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -13396,10 +13398,10 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "13.4"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "14.3"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "14.4"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "14.3"
+    assert bot_module.load_bot_ui_version(str(missing)) == "14.4"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -13412,12 +13414,12 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
     # version 생략 시 VERSION 파일(13.1)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -13470,7 +13472,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -13509,7 +13511,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -13555,8 +13557,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*"
     assert bot._startup_greeting_sent is True
 
 
@@ -13607,7 +13609,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟑*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟒.𝟒*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -13678,7 +13680,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 14.3"
+    assert _embed_fields(embed)["버전"] == "Bot UI 14.4"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -13697,7 +13699,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "14.3" in readme
+    assert "14.4" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
@@ -13711,7 +13713,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟏𝟒.𝟑*" in env_example
+    assert "*𝟏𝟒.𝟒*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -14942,14 +14944,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 14.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 14.4)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 14.3)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 14.4)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -14995,7 +14997,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 14.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 14.4)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -15041,7 +15043,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 14.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 14.4)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -18619,3 +18621,344 @@ def test_repeat_one_and_all_reset_direct_stream_state_for_instant_replay(
         played = vc.played[0]["source"]
         assert isinstance(played.original, bot_module.DirectStreamAudioSource)
         assert played.original.stream_url == url
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 14.4 — 삼성 뮤직풍 실시간 PCM 크로스페이드
+# ---------------------------------------------------------------------------
+def _pcm_frame_of(value: int, samples: int = 1920) -> bytes:
+    return array.array("h", [int(value)] * samples).tobytes()
+
+
+def _decode_pcm_samples(frame: bytes):
+    buf = array.array("h")
+    buf.frombytes(frame)
+    if sys.byteorder != "little":
+        buf.byteswap()
+    return list(buf)
+
+
+class _ListAudioSource(discord.AudioSource):
+    """정해 둔 PCM 프레임을 차례로 내는 테스트용 소스."""
+
+    def __init__(self, frames) -> None:
+        self.frames = deque(frames)
+        self.read_calls = 0
+        self.cleanup_calls = 0
+
+    def read(self) -> bytes:
+        self.read_calls += 1
+        if self.frames:
+            return self.frames.popleft()
+        return b""
+
+    def is_opus(self) -> bool:
+        return False
+
+    def cleanup(self) -> None:
+        self.cleanup_calls += 1
+
+
+def test_crossfade_pcm_frame_math_endpoints_mid_and_clamping():
+    frame_a = _pcm_frame_of(12000)
+    frame_b = _pcm_frame_of(4000)
+    assert len(frame_a) == bot_module.PCM_FRAME_BYTES == 3840
+
+    # t = 0.0 → 100% 현재 곡, t = 1.0 → 100% 다음 곡 (원본 바이트 그대로)
+    assert bot_module.mix_crossfade_frames(frame_a, frame_b, 0.0) == frame_a
+    assert bot_module.mix_crossfade_frames(frame_a, frame_b, 1.0) == frame_b
+    # t = 0.5 → 50% A + 50% B  (6000 + 2000 = 8000)
+    mid = bot_module.mix_crossfade_frames(frame_a, frame_b, 0.5)
+    assert len(mid) == 3840
+    mid_samples = _decode_pcm_samples(mid)
+    assert set(mid_samples) == {8000}
+
+    # 끝점 근처 (0.001 → ≈A, 0.999 → ≈B)
+    near_start = _decode_pcm_samples(bot_module.mix_crossfade_frames(frame_a, frame_b, 0.001))
+    near_end = _decode_pcm_samples(bot_module.mix_crossfade_frames(frame_a, frame_b, 0.999))
+    assert abs(near_start[0] - 12000) <= 10
+    assert abs(near_end[0] - 4000) <= 10
+
+    # int16 클램핑 — 양·음수 최대값이 넘쳐도 오버플로 없이 [-32768, 32767]
+    max_frame = _pcm_frame_of(32767)
+    min_frame = _pcm_frame_of(-32768)
+    clipped_hi = _decode_pcm_samples(bot_module.mix_crossfade_frames(max_frame, max_frame, 0.5))
+    clipped_lo = _decode_pcm_samples(bot_module.mix_crossfade_frames(min_frame, min_frame, 0.5))
+    assert set(clipped_hi) == {32767}
+    assert set(clipped_lo) == {-32768}
+    mixed_polarity = _decode_pcm_samples(bot_module.mix_crossfade_frames(max_frame, min_frame, 0.5))
+    assert all(-32768 <= value <= 32767 for value in mixed_polarity)
+    # 길이가 다른 프레임도 안전하게 섞는다 (빠진 쪽은 무음으로 간주)
+    shorter = bot_module.mix_crossfade_frames(frame_a, b"", 0.5)
+    assert len(shorter) == len(frame_a)
+    assert set(_decode_pcm_samples(shorter[:10])) == {6000}
+    # NaN·범위 밖 progress 도 안전하게 0/1 로 고정
+    assert bot_module.mix_crossfade_frames(frame_a, frame_b, float("nan")) == frame_a
+    assert bot_module.mix_crossfade_frames(frame_a, frame_b, -3.0) == frame_a
+    assert bot_module.mix_crossfade_frames(frame_a, frame_b, 9.0) == frame_b
+
+
+def test_crossfade_setting_clamping_persistence_and_command(tmp_path, registered_bot):
+    clamp = bot_module.clamp_crossfade_seconds
+    coerce = bot_module.coerce_crossfade_seconds
+    assert clamp(None) == 3
+    assert clamp(-5) == 0
+    assert clamp(99) == 10
+    assert clamp("7") == 7
+    assert clamp("abc") == 3
+    assert clamp(True) == 3
+    assert coerce(None) is None
+    assert coerce(True) is None
+    assert coerce("abc") is None
+    assert coerce(99) == 10
+    assert coerce(-1) == 0
+    assert coerce("4") == 4
+    assert bot_module.format_crossfade_label(0) == "끔"
+    assert bot_module.format_crossfade_label(3) == "3초"
+    assert bot_module.format_crossfade_label(10) == "10초"
+
+    path = tmp_path / ".bot_status.json"
+    # 저장된 값도 없고 CROSSFADE_SECONDS 도 없으면 기본 3초
+    assert bot_module.load_crossfade_seconds(str(path), environ={}) == 3
+    assert bot_module.load_crossfade_seconds(str(path), environ={"CROSSFADE_SECONDS": "6"}) == 6
+    assert bot_module.save_crossfade_seconds(7, str(path)) is True
+    assert bot_module.load_crossfade_seconds(str(path), environ={}) == 7
+    # 30초 생존 하트비트(write_status_record)가 크로스페이드 설정을 지우지 않는다
+    assert bot_module.write_status_record(
+        str(path), last_alive_at=1234.0, first_started_at=1000.0
+    ) is True
+    assert json.loads(path.read_text(encoding="utf-8"))["crossfade_seconds"] == 7
+    assert bot_module.save_crossfade_seconds(0, str(path)) is True
+    assert bot_module.load_crossfade_seconds(str(path), environ={}) == 0
+    # 파일 값이 CROSSFADE_SECONDS 환경변수보다 우선한다
+    assert bot_module.load_crossfade_seconds(str(path), environ={"CROSSFADE_SECONDS": "6"}) == 0
+
+    bot = bot_module.MusicBot()
+    bot.status_file_path = str(path)
+    bot.crossfade_seconds = 3
+    vc = FakeVoiceClient()
+    guild = FakeGuild(140, vc)
+    ctx = FakeContext(guild)
+    asyncio.run(bot.handle_crossfade(ctx, None))
+    assert "3초" in ctx.sent[-1][0][0]
+    asyncio.run(bot.handle_crossfade(ctx, 7))
+    assert bot.crossfade_seconds == 7
+    assert "7초" in ctx.sent[-1][0][0]
+    assert json.loads(path.read_text(encoding="utf-8"))["crossfade_seconds"] == 7
+    # 0~10 범위로 보정한다 (99 → 10)
+    asyncio.run(bot.handle_crossfade(ctx, 99))
+    assert bot.crossfade_seconds == 10
+    assert "10초" in ctx.sent[-1][0][0]
+    asyncio.run(bot.handle_crossfade(ctx, 0))
+    assert bot.crossfade_seconds == 0
+    assert "끔" in ctx.sent[-1][0][0]
+    assert json.loads(path.read_text(encoding="utf-8"))["crossfade_seconds"] == 0
+
+    # 접두사 명령과 별칭 (?크로스페이드 · ?crossfade · ?페이드)
+    for content in ("?크로스페이드 5", "?crossfade 5", "?페이드 5"):
+        c = asyncio.run(registered_bot.get_context(_make_prefix_message(content)))
+        assert c.valid
+        assert c.command.name == "크로스페이드"
+        assert isinstance(c.command, discord.ext.commands.HybridCommand)
+    assert registered_bot.tree.get_command("크로스페이드") is not None
+
+
+def test_crossfade_audio_source_mixes_hands_off_and_aborts():
+    # 1) 페이드 프레임 수만큼 progress 0→1 로 섞고, 끝나면 다음 곡을 pass-through 한다
+    out_frames = [_pcm_frame_of(10000) for _ in range(6)]
+    in_frames = [_pcm_frame_of(20000 + index) for index in range(10)]
+    outgoing = _ListAudioSource(out_frames)
+    incoming = _ListAudioSource(in_frames)
+    callbacks = []
+    source = bot_module.CrossfadeAudioSource(
+        outgoing,
+        incoming,
+        remaining_seconds=0.06,  # 3프레임 남은 시점에 붙었다
+        fade_seconds=1,
+        on_handoff=lambda src, handed_off, seconds: callbacks.append(
+            (src, handed_off, seconds)
+        ),
+    )
+    frame0 = source.read()
+    frame1 = source.read()
+    frame2 = source.read()
+    assert set(_decode_pcm_samples(frame0)) == {10000}  # p=0 → 100% A
+    expected1 = int(10000 * (1 - 1 / 3) + 20001 * (1 / 3))
+    expected2 = int(10000 * (1 - 2 / 3) + 20002 * (2 / 3))
+    assert set(_decode_pcm_samples(frame1)) == {expected1}
+    assert set(_decode_pcm_samples(frame2)) == {expected2}
+    # 3프레임을 다 섞으면 정확히 한 번 인계 콜백(True)이 불린다
+    assert len(callbacks) == 1
+    assert callbacks[0][1] is True
+    assert callbacks[0][2] == pytest.approx(3 * 3840 / 192000)
+    # 인계 뒤에는 다음 곡의 4번째 프레임이 그대로 이어진다 (앞 3프레임이 두 번 재생되지 않는다)
+    frame3 = source.read()
+    assert set(_decode_pcm_samples(frame3)) == {20003}
+    assert incoming.read_calls == 4
+    # 인계 뒤에는 이전 곡 소유권을 봇이 따로 정리하므로 fade 소스는 지금 재생 중인 incoming 만 정리한다
+    source.cleanup()
+    assert incoming.cleanup_calls == 1
+
+    # 2) 다음 곡이 먼저 끊기면 페이드를 접고 현재 곡을 그대로 재생하며(False) 한 번만 알린다
+    out2 = _ListAudioSource([_pcm_frame_of(10000) for _ in range(5)])
+    in2 = _ListAudioSource([_pcm_frame_of(20000)])  # 1프레임뿐
+    callbacks2 = []
+    source2 = bot_module.CrossfadeAudioSource(
+        out2,
+        in2,
+        remaining_seconds=0.10,
+        fade_seconds=1,
+        on_handoff=lambda src, handed_off, seconds: callbacks2.append(handed_off),
+    )
+    assert set(_decode_pcm_samples(source2.read())) == {10000}  # p=0
+    # 두 번째 read 에서 incoming 이 EOF → 페이드 취소, 현재 곡 프레임 그대로
+    assert set(_decode_pcm_samples(source2.read())) == {10000}
+    assert callbacks2 == [False]
+    assert set(_decode_pcm_samples(source2.read())) == {10000}
+    assert callbacks2 == [False]
+    source2.cleanup()
+    # 취소된 다음 곡 소스는 봇이 session.incoming_raw 로 따로 정리한다
+    assert out2.cleanup_calls == 1
+
+    # 3) 현재 곡이 예상보다 먼저 끝나면 그 자리에서 다음 곡으로 인계한다
+    out3 = _ListAudioSource([_pcm_frame_of(10000)])  # 1프레임만 남음
+    in3 = _ListAudioSource([_pcm_frame_of(20000 + i) for i in range(4)])
+    callbacks3 = []
+    source3 = bot_module.CrossfadeAudioSource(
+        out3,
+        in3,
+        remaining_seconds=0.10,
+        fade_seconds=1,
+        on_handoff=lambda src, handed_off, seconds: callbacks3.append(handed_off),
+    )
+    assert set(_decode_pcm_samples(source3.read())) == {10000}
+    # 다음 read 에서 outgoing EOF → 다음 곡 프레임을 그대로 반환하고 인계
+    handoff_frame = source3.read()
+    assert set(_decode_pcm_samples(handoff_frame)) == {20001}
+    assert callbacks3 == [True]
+    assert set(_decode_pcm_samples(source3.read())) == {20002}
+    source3.cleanup()
+
+
+def test_crossfade_prefetch_fade_handoff_and_skip_restore(monkeypatch, tmp_path):
+    monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
+
+    async def run_to_fade(bot, state, guild, vc, first, second):
+        state.queue.extend([first, second])
+        await bot.advance(guild, state)
+        session = state.crossfade_session
+        assert session is not None
+        # duration 1.2초 · 크로스페이드 1초 → 0.25초 안에 예약이 끝나고 페이드가 시작된다
+        for _ in range(60):
+            await asyncio.sleep(0.05)
+            if session.fade_started:
+                break
+        assert session.fade_started is True
+        assert isinstance(vc.source.original, bot_module.CrossfadeAudioSource)
+        return session
+
+    # ----- 1) 프리페치 → 페이드 → 인계: 다음 곡 첫 구간이 두 번 재생되지 않는다 -----
+    bot = bot_module.MusicBot()
+    bot.status_file_path = str(tmp_path / "bot1_status.json")
+    bot.set_crossfade_seconds(1, persist=False)
+    vc = FakeVoiceClient()
+    guild = FakeGuild(150, vc)
+    state = bot.get_state(150)
+    first = make_track(
+        title="현재 곡",
+        stream_url="https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251&id=first",
+        duration=1.2,
+    )
+    second = make_track(
+        title="다음 곡",
+        stream_url="https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251&id=second",
+        webpage_url="https://www.youtube.com/watch?v=second",
+        duration=180.0,
+    )
+
+    async def scenario_handoff():
+        session = await run_to_fade(bot, state, guild, vc, first, second)
+        old_token = state.token
+        first_raw = session.outgoing_raw
+        incoming_raw = session.incoming_raw
+        # 페이드 시작 때 다음 곡이 대기열에서 꺼내져 세션에 묶여 있다
+        assert session.popped is True
+        assert state.queue == deque()
+        # AudioPlayer 대신 read() 를 반복 호출해 페이드·인계를 진행한다
+        for _ in range(90):
+            vc.source.read()
+            await asyncio.sleep(0)
+            if state.current is second:
+                break
+        await asyncio.sleep(0.05)
+        assert state.current is second
+        assert state.token == old_token + 1
+        assert state.current_raw_source is incoming_raw
+        assert isinstance(vc.source.original, bot_module.DirectStreamAudioSource)
+        assert vc.source.original is incoming_raw
+        assert vc.source.original.stream_url == second.stream_url
+        # NOW PLAYING 진행률이 이미 재생된 다음 곡 구간만큼 보정돼 있다
+        assert time.monotonic() - state.current_started_at > 0.2
+        assert state.crossfade_session is not None  # 다음 곡용 감시가 새로 붙는다
+        assert state.crossfade_session.outgoing_token == state.token
+        # 이전 곡의 ffmpeg 소스는 백그라운드에서 정리된다
+        for _ in range(20):
+            await asyncio.sleep(0.05)
+            if first_raw.audio.cleanup_calls >= 1:
+                break
+        assert first_raw.audio.cleanup_calls >= 1
+        bot.cancel_crossfade(state, restore=False)
+        bot._cleanup_source(state.current_source)
+        bot.cancel_pending_player_update(state)
+        for task in list(bot._background_tasks):
+            task.cancel()
+        await asyncio.sleep(0.02)
+
+    asyncio.run(scenario_handoff())
+
+    # ----- 2) 페이드 중 스킵: 꺼내 둔 다음 곡을 대기열 맨 앞으로 되돌리고 소스를 깨끗이 정리 -----
+    bot2 = bot_module.MusicBot()
+    bot2.status_file_path = str(tmp_path / "bot2_status.json")
+    bot2.set_crossfade_seconds(1, persist=False)
+    vc2 = FakeVoiceClient()
+    guild2 = FakeGuild(151, vc2)
+    state2 = bot2.get_state(151)
+    first2 = make_track(
+        title="스킵될 곡",
+        stream_url="https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251&id=skipfirst",
+        duration=1.2,
+    )
+    second2 = make_track(
+        title="복원될 다음 곡",
+        stream_url="https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251&id=skipsecond",
+        webpage_url="https://www.youtube.com/watch?v=skipsecond",
+        duration=180.0,
+    )
+
+    async def scenario_skip():
+        session = await run_to_fade(bot2, state2, guild2, vc2, first2, second2)
+        outgoing_raw = session.outgoing_raw
+        incoming_raw = session.incoming_raw
+        ctx = FakeContext(guild2, channel=None)
+        await bot2.handle_skip(ctx)
+        assert session.cancelled is True
+        assert state2.crossfade_session is None
+        assert state2.queue[0] is second2
+        assert state2.skip_requested is True
+        # 페이드 소스 정리가 양쪽 ffmpeg 소스를 모두 정리한다
+        assert outgoing_raw.audio.cleanup_calls >= 1
+        assert incoming_raw.audio.cleanup_calls >= 1
+        # 스킵 뒤 advance 가 복원된 다음 곡을 새 소스로 재생한다
+        await bot2.advance(guild2, state2, finished_token=state2.token)
+        assert state2.current is second2
+        assert len(vc2.played) == 2
+        assert isinstance(vc2.played[-1]["source"].original, bot_module.DirectStreamAudioSource)
+        assert vc2.played[-1]["source"].original.stream_url == second2.stream_url
+        bot2.cancel_crossfade(state2, restore=False)
+        bot2._cleanup_source(state2.current_source)
+        bot2.cancel_pending_player_update(state2)
+        for task in list(bot2._background_tasks):
+            task.cancel()
+        await asyncio.sleep(0.02)
+
+    asyncio.run(scenario_skip())
