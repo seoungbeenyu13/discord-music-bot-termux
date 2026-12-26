@@ -66,7 +66,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "10.1"
+DEFAULT_BOT_UI_VERSION = "10.2"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +99,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.1)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.2)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +110,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 10.1` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 10.2` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟐*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟐*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -3330,6 +3330,10 @@ LOW_BATTERY_THRESHOLD_PERCENT = 15   # 이 값 미만으로 떨어지면 배터�
 LOW_BATTERY_RESET_PERCENT = 20       # 이 값 이상 회복(또는 충전 시작)하면 알림 상태 초기화
 LOW_BATTERY_CHECK_INTERVAL_SECONDS = 60.0  # 배터리 부족 확인 주기(초)
 LOW_BATTERY_ALERT_COLOR = 0xE67E22   # 주황 (배터리 부족 알림 임베드)
+LOW_BATTERY_CMD_COLOR = 0xE74C3C     # 빨강 (?배터리 15% 미만·충전 아님 강조)
+BATTERY_READ_FAILED_MESSAGE = (
+    "배터리 정보를 읽지 못했어요. Termux:API 앱과 `termux-api` 패키지를 확인해 주세요."
+)
 GIB = 1024 ** 3
 KST = timezone(timedelta(hours=9))
 
@@ -3725,6 +3729,26 @@ def format_battery_text(battery: Optional[Dict[str, object]]) -> Optional[str]:
     if not parts:
         return None
     return " · ".join(parts)
+
+
+def build_battery_embed(battery: Optional[Dict[str, object]]) -> Optional[discord.Embed]:
+    """`?배터리` 응답 임베드. 잔량·충전 상태·온도를 한눈에 보여 준다.
+
+    읽을 수 있는 값이 하나도 없으면 None. 잔량이 15% 미만이고 충전 중이 아니면
+    빨간색으로 강조하고 충전 안내를 덧붙인다.
+    """
+    text = format_battery_text(battery)
+    if not text:
+        return None
+    low = should_send_low_battery_alert(battery)
+    description = text
+    if low:
+        description += "\n⚠️ 배터리가 부족해요! 충전기를 꽂아 주세요."
+    return discord.Embed(
+        title="🔋 배터리 상태",
+        description=description,
+        color=LOW_BATTERY_CMD_COLOR if low else COLOR_PLAYING,
+    )
 
 
 def read_status_record(path: Optional[str] = None) -> Dict[str, object]:
@@ -9214,8 +9238,21 @@ class MusicBot(commands.Bot):
     async def handle_status(self, ctx: commands.Context) -> None:
         await safe_send(ctx, embed=self.build_status_embed())
 
+    async def handle_battery(self, ctx: commands.Context) -> None:
+        """폰 배터리 잔량·충전 상태·온도를 보여 준다 (`?배터리` / `/배터리`)."""
+        try:
+            battery = await asyncio.to_thread(read_battery_status)
+        except Exception:
+            logger.exception("배터리 상태 읽기 중 오류")
+            battery = {}
+        embed = build_battery_embed(battery)
+        if embed is None:
+            await safe_send(ctx, BATTERY_READ_FAILED_MESSAGE)
+            return
+        await safe_send(ctx, embed=embed)
+
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟏*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟐*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
@@ -10798,6 +10835,7 @@ HELP_FEATURE_COMMANDS: Tuple[Tuple[str, str, bool], ...] = (
         True,
     ),
     ("상태", "봇 핑 · 업타임 · 폰 상태 확인 (핑, status)", True),
+    ("배터리", "폰 배터리 잔량·충전 상태·온도 확인 (battery, 잔량)", True),
     ("버전", "현재 Bot UI 버전 확인 (version, ver)", True),
     (
         "최근업데이트",
@@ -11087,6 +11125,15 @@ async def search_command(ctx: commands.Context, *, query: str) -> None:
 )
 async def status_command(ctx: commands.Context) -> None:
     await bot.handle_status(ctx)
+
+
+@bot.hybrid_command(
+    name="배터리",
+    aliases=["battery", "잔량"],
+    description="봇이 돌아가는 폰의 배터리 잔량·충전 상태·온도를 확인합니다.",
+)
+async def battery_command(ctx: commands.Context) -> None:
+    await bot.handle_battery(ctx)
 
 
 @bot.hybrid_command(
