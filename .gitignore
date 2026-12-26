@@ -9,3 +9,4 @@ cookies.txt
 .briefing_config.json
 .shortcuts.json
 .update_allowed_users.json
+.dashboard_secret

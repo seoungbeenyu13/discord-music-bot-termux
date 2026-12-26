@@ -38,6 +38,8 @@ from discord.ext import commands
 from dotenv import load_dotenv
 import yt_dlp
 
+import web_dashboard
+
 load_dotenv()
 
 # ---------------------------------------------------------------------------
@@ -66,7 +68,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "10.5"
+DEFAULT_BOT_UI_VERSION = "11.0"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -99,7 +101,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(10.5)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.0)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -110,19 +112,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 10.5` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 11.0` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟎*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟎*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -7111,6 +7113,8 @@ class MusicBot(commands.Bot):
         self.wordchain_games: Dict[int, WordChainGame] = {}
         self._wordchain_locks: Dict[int, asyncio.Lock] = {}
         self._wordchain_lobby_tasks: Dict[int, asyncio.Task] = {}
+        # 실시간 웹 대시보드 (setup_hook 에서 비동기로 시작, close() 에서 정리)
+        self.web_dashboard: Optional[web_dashboard.DashboardServer] = None
 
     # ----- 시작 -----
     async def setup_hook(self) -> None:
@@ -7118,6 +7122,11 @@ class MusicBot(commands.Bot):
         self.record_startup_status()
         self.start_status_heartbeat()
         self.start_briefing_scheduler()
+        try:
+            await self.start_web_dashboard()
+        except Exception:
+            # 대시보드 문제로 봇 본체 실행을 막지 않는다
+            logger.exception("웹 대시보드 시작 중 예상 못 한 오류 — 봇은 계속 실행합니다.")
         ensure_opus_loaded()
         guild_id = int(GUILD_ID_RAW) if GUILD_ID_RAW.isdigit() else None
         try:
@@ -7134,6 +7143,41 @@ class MusicBot(commands.Bot):
                 )
         except Exception:
             logger.exception("슬래시 명령어 동기화 실패 — 봇은 계속 실행합니다.")
+
+    # ----- 실시간 웹 대시보드 (web_dashboard.py) -----
+    async def start_web_dashboard(self) -> bool:
+        """실시간 웹 대시보드 서버를 시작한다. 이미 떠 있으면 다시 켜지 않는다.
+
+        `WEB_DASHBOARD_ENABLED=0` 이면 건너뛰고, 포트 바인딩 같은 오류가 나도
+        봇 본체 실행을 막지 않도록 예외를 잡아 False 만 돌려준다.
+        """
+        if not web_dashboard.resolve_dashboard_enabled():
+            logger.info("웹 대시보드가 꺼져 있어요 (WEB_DASHBOARD_ENABLED=0).")
+            return False
+        server = self.web_dashboard
+        if server is not None and server.is_running:
+            return False
+        try:
+            if server is None:
+                server = web_dashboard.DashboardServer(self)
+                self.web_dashboard = server
+            started = await server.start()
+            return started
+        except Exception as exc:
+            logger.warning(
+                "웹 대시보드를 시작하지 못했어요 — 봇은 그대로 실행합니다: %s", exc
+            )
+            return False
+
+    async def stop_web_dashboard(self) -> None:
+        """대시보드 서버를 정리한다 (close() · restart_after_update() 생명주기)."""
+        server = self.web_dashboard
+        if server is None:
+            return
+        try:
+            await server.stop()
+        except Exception:
+            logger.debug("웹 대시보드 종료 중 오류(무시)", exc_info=True)
 
     def log_missing_js_runtime_warning(self) -> bool:
         """yt-dlp 가 쓸 JS 런타임(deno/node)이 없으면 Termux 로그에 한 번만 경고한다."""
@@ -7201,6 +7245,7 @@ class MusicBot(commands.Bot):
         self._temp_files.clear()
 
     async def close(self) -> None:
+        await self.stop_web_dashboard()
         for state in self.states.values():
             self.cancel_pending_player_update(state)
             self._cleanup_source(state.current_source)
@@ -9495,7 +9540,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟎.𝟓*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟎*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:
