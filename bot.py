@@ -68,7 +68,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "11.4"
+DEFAULT_BOT_UI_VERSION = "11.5"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -101,7 +101,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.4)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(11.5)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -112,19 +112,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 11.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 11.5` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟒*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -3995,6 +3995,9 @@ def write_status_record(
         )
     if resolved_accumulated is not None:
         payload["accumulated_uptime_seconds"] = resolved_accumulated
+    # 웹 대시보드 업데이트 메모는 생존·종료 기록을 다시 쓸 때도 유지한다
+    if isinstance(existing, dict) and isinstance(existing.get("last_web_update"), dict):
+        payload["last_web_update"] = existing["last_web_update"]
     temp_path = f"{target}.tmp"
     try:
         with open(temp_path, "w", encoding="utf-8") as fh:
@@ -4020,6 +4023,37 @@ def save_startup_channel_id(channel_id: object, path: Optional[str] = None) -> b
     target = path or STATUS_FILE_PATH
     payload: Dict[str, object] = dict(read_status_record(target))
     payload["startup_channel_id"] = valid
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
+def save_last_web_update(note: Dict[str, object], path: Optional[str] = None) -> bool:
+    """웹 대시보드 업데이트 결과 메모를 `.bot_status.json` 에 저장한다(다른 필드 보존)."""
+    if not isinstance(note, dict):
+        return False
+    target = path or STATUS_FILE_PATH
+    payload: Dict[str, object] = dict(read_status_record(target))
+    clean: Dict[str, object] = {}
+    for key in ("status", "version", "updated_at"):
+        value = note.get(key)
+        if value is not None and not isinstance(value, (dict, list)):
+            clean[key] = value
+    commits = note.get("commits")
+    if isinstance(commits, (list, tuple)):
+        clean["commits"] = [
+            str(item)[:120] for item in list(commits)[:5] if str(item).strip()
+        ]
+    payload["last_web_update"] = clean
     temp_path = f"{target}.tmp"
     try:
         with open(temp_path, "w", encoding="utf-8") as fh:
@@ -9851,7 +9885,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟒*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟏.𝟓*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:

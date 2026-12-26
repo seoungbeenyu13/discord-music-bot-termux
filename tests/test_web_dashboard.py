@@ -531,7 +531,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v11.4" in page
+        assert "v11.5" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -608,7 +608,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 11.4"
+        assert payload["version"] == "Bot UI 11.5"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -754,7 +754,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 11.4"
+        assert payload["version"] == "Bot UI 11.5"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -814,7 +814,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v11.4" in page
+        assert "Bot UI" in page and "v11.5" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1002,7 +1002,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
 
     payload = web_dashboard.build_status_payload(bot, authenticated=False)
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 11.4"
+    assert payload["version"] == "Bot UI 11.5"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -1916,6 +1916,10 @@ def test_update_action_merges_and_restarts_bot(tmp_path, monkeypatch):
 
     async def fake_run_git(args, **kwargs):
         git_calls.append(list(args))
+        if args[:2] == ["rev-parse", "HEAD"]:
+            return 0, "1111111\n", ""
+        if args[0] == "log":
+            return 0, "새 기능 추가\x1f사유: 테스트\n\x1e버그 수정\x1f\x1e", ""
         return 0, "Updating 111..222\nFast-forward\n", ""
 
     monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
@@ -1927,9 +1931,13 @@ def test_update_action_merges_and_restarts_bot(tmp_path, monkeypatch):
         resp = await client.post("/api/action", json={"action": "update"})
         assert resp.status == 200
         await asyncio.sleep(0.1)
-        assert git_calls == [["merge", "--ff-only", "FETCH_HEAD"]]
+        assert ["merge", "--ff-only", "FETCH_HEAD"] in git_calls
         assert bot.restart_calls == 1
         assert server._maintenance_busy is False
+        # 업데이트 결과(받은 커밋 목록)가 관리자 상태에 남는다
+        last = server.get_last_update()
+        assert last["status"] == "updated"
+        assert last["commits"] == ["새 기능 추가", "버그 수정"]
 
     run_with_client(server, scenario)
 
@@ -1969,7 +1977,13 @@ def test_run_bot_update_handles_missing_git(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", no_git)
     result = asyncio.run(web_dashboard.run_bot_update(bot))
-    assert result == {"ok": False, "stage": "fetch", "detail": "git을 찾을 수 없어요"}
+    assert result == {
+        "ok": False,
+        "status": "error",
+        "stage": "fetch",
+        "detail": "git을 찾을 수 없어요",
+        "commits": [],
+    }
     assert bot.restart_calls == 0
 
 
@@ -2178,7 +2192,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 11.4",
+        "Bot UI 11.5",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2197,7 +2211,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 11.4",
+        "Bot UI 11.5",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2218,8 +2232,8 @@ def test_dashboard_documents_env_gitignore_and_readme():
 
 
 def test_rendered_pages_have_responsive_mobile_ui_and_3tab_structure():
-    pub = web_dashboard.render_dashboard_html("Bot UI 11.4", authenticated=False)
-    adm = web_dashboard.render_dashboard_html("Bot UI 11.4", authenticated=True)
+    pub = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=True)
 
     for page in (pub, adm):
         # 3탭 구조와 반응형 브레이크포인트
@@ -2290,7 +2304,7 @@ def test_search_normalize_and_media_url_helpers():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 11.4 — 실제 봇 이름 표시 · 모바일 탭/오버레이 · 앰비언트 배경 · 빠른 갱신
+# Bot UI 11.5 — 실제 봇 이름 표시 · 모바일 탭/오버레이 · 앰비언트 배경 · 빠른 갱신
 # ---------------------------------------------------------------------------
 def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
     bot, guild, _vc, _state = make_playing_bot(tmp_path)
@@ -2327,11 +2341,11 @@ def test_dashboard_displays_actual_bot_name_and_falls_back(tmp_path):
 
     # 서버 렌더 초기값도 HTML 이스케이프한다
     escaped = web_dashboard.render_dashboard_html(
-        "Bot UI 11.4", authenticated=False, bot_name="<b>x&y</b>"
+        "Bot UI 11.5", authenticated=False, bot_name="<b>x&y</b>"
     )
     assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in escaped
     assert "<b>x&y</b>" not in escaped
-    assert web_dashboard.render_dashboard_html("Bot UI 11.4", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
+    assert web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False, bot_name="") .count(">Bot UI</div>") == 2
 
 
 def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
@@ -2339,7 +2353,7 @@ def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 11.4", authenticated=auth, bot_name="리마인"
+            "Bot UI 11.5", authenticated=auth, bot_name="리마인"
         )
         # 모바일 하단 탭 버튼 3개가 모두 유효한 data-tab 을 갖고 JS 가 함께 바인딩한다
         for tab in ("music", "status", "admin"):
@@ -2416,7 +2430,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 11.4"
+        assert body["status"]["version"] == "Bot UI 11.5"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -2427,7 +2441,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
     run_with_client(server, scenario)
 
     assert web_dashboard.AUTO_REFRESH_SECONDS == 1.5
-    page = web_dashboard.render_dashboard_html("Bot UI 11.4", authenticated=False)
+    page = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False)
     for needle in (
         "POLL_INTERVAL_MS = 1500",
         "new AbortController()",
@@ -2618,7 +2632,7 @@ def test_seek_offset_ffmpeg_before_options():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 11.4 — 가동일수 누적 저장 (KST 달력 날짜 기준) · 누적 가동시간
+# Bot UI 11.5 — 가동일수 누적 저장 (KST 달력 날짜 기준) · 누적 가동시간
 # ---------------------------------------------------------------------------
 KST_TZ = datetime.timezone(datetime.timedelta(hours=9))
 
@@ -2780,7 +2794,7 @@ def test_status_tab_cards_show_cumulative_days_and_session_clock():
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 11.4", authenticated=auth, bot_name="리마인"
+            "Bot UI 11.5", authenticated=auth, bot_name="리마인"
         )
         assert 'id="uptime-days"' in page
         assert 'id="uptime-clock"' in page
@@ -2804,3 +2818,302 @@ def test_status_tab_cards_show_cumulative_days_and_session_clock():
         assert scripts
         for script in scripts:
             esprima.parseScript(script)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 11.5 — 볼륨 실시간 페이더 · 탐색(seek) 잠금 · 재생 아이콘 · 웹 업데이트 상태
+# ---------------------------------------------------------------------------
+def test_volume_slider_is_live_throttled_with_stale_poll_protection():
+    import esprima
+
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html(
+            "Bot UI 11.5", authenticated=auth, bot_name="리마인"
+        )
+        # 드래그(input) 중에도 조용히 ~80ms 마다 서버 볼륨을 바꾼다
+        assert "VOLUME_LIVE_THROTTLE_MS = 80" in page
+        assert "VOLUME_LOCK_MS = 800" in page
+        assert "queueVolumeSend(value, false)" in page
+        assert "function flushVolumeSend()" in page
+        assert "state.volumeInFlight" in page
+        assert "state.volumePending" in page
+        assert "payload.quiet = true" in page
+        # 늦게 도착한 폴링·옛 응답이 슬라이더를 되돌리지 않는다
+        assert "volumeSeq" in page and "volumeLockUntil" in page
+        assert "if (state.volumeDragging || Date.now() < state.volumeLockUntil) { return; }" in page
+        assert "seq === state.volumeSeq" in page
+        assert "var isLatest = (seq === state.volumeSeq) && state.volumePending === null;" in page
+        # 포인터를 놓으면 스로틀을 취소하고 최종 값을 즉시 보낸다
+        assert "function commitVolume(value)" in page
+        assert "queueVolumeSend(num, true)" in page
+        # 실시간 틱은 토스트를 띄우지 않고, 최종 응답에서만 한 번 띄운다
+        assert "if (isFinal) { showToast(body.message" in page
+        assert 'showToast("🔊 볼륨을' not in page
+        bind_block = page.split("function bindVolumeSlider(slider)", 1)[1].split(
+            "function toggleMute(btn)", 1
+        )[0]
+        input_block = bind_block.split('slider.addEventListener("input"', 1)[1].split(
+            'slider.addEventListener("change"', 1
+        )[0]
+        assert "queueVolumeSend(value, false);" in input_block
+        assert "showToast" not in input_block
+        assert "sendAction(" not in input_block
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        assert scripts
+        for script in scripts:
+            esprima.parseScript(script)
+
+
+def test_seek_slider_has_lock_and_sequence_protection():
+    import esprima
+
+    page = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False)
+    assert "SEEK_LOCK_MS = 1500" in page
+    assert "seekLockUntil" in page and "seekSeq" in page and "state.seeking" in page
+    assert "function seekLocked()" in page
+    assert "if (!seekLocked() && (key !== state.playerKey" in page
+    assert "if (seq !== state.seekSeq) { return; }" in page
+    assert "state.seekLockUntil = Date.now() + SEEK_LOCK_MS;" in page
+    assert "var seq = ++state.seekSeq;" in page
+    # 드래그 중에는 seek POST 를 보내지 않고(ffmpeg 재시작으로 음악이 끊기지 않게)
+    # 포인터를 놓을 때 한 번만 보낸다
+    assert 'sendAction({ action: "seek"' not in page
+    assert "sendSeek(guildId, target, seq);" in page
+    preview_block = page.split("function previewSeek(value)", 1)[1].split(
+        "function setSeekSliders(value)", 1
+    )[0]
+    assert "sendSeek(" not in preview_block and "fetch(" not in preview_block
+    # 응답이 돌아올 때까지 잠금을 유지하고, 최신 응답일 때만 풀고 새 위치로 맞춘다
+    assert "state.seeking = true;" in page
+    assert "state.seeking = false;" in page
+    assert "progress.base = freshPos;" in page
+    assert "var dragging = !!state.seeking || !!state.seekDragging;" in page
+    scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+    assert scripts
+    for script in scripts:
+        esprima.parseScript(script)
+
+
+def test_rapid_volume_actions_update_state_and_source_in_order(tmp_path):
+    bot, guild, vc, state = make_playing_bot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def scenario(client):
+        levels = [85, 80, 75, 70, 65, 60, 55, 50, 45, 40, 36]
+        for level in levels:
+            resp = await client.post(
+                "/api/action",
+                json={
+                    "action": "volume",
+                    "guild_id": str(guild.id),
+                    "level": level,
+                    "quiet": True,
+                },
+            )
+            assert resp.status == 200
+            body = await resp.json()
+            assert body["ok"] is True and body["volume"] == level
+            # 드래그 중간 틱(quiet)은 상태 스냅샷 없이 가볍게 답한다
+            assert "status" not in body
+            assert state.volume == pytest.approx(level / 100.0)
+            assert vc.source.volume == pytest.approx(level / 100.0)
+        # 포인터를 놓을 때의 최종 요청은 최신 상태 스냅샷까지 함께 돌려준다
+        final = await client.post(
+            "/api/action",
+            json={"action": "volume", "guild_id": str(guild.id), "level": 36},
+        )
+        assert final.status == 200
+        final_body = await final.json()
+        assert final_body["volume"] == 36
+        assert final_body["status"]["player"]["volume"] == 36
+        assert state.volume == pytest.approx(0.36)
+        assert vc.source.volume == pytest.approx(0.36)
+
+    run_with_client(server, scenario)
+
+
+def test_play_pause_svg_icons_toggle_via_attributes_not_hidden_property():
+    import esprima
+
+    pub = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=False)
+    adm = web_dashboard.render_dashboard_html("Bot UI 11.5", authenticated=True)
+    for page in (pub, adm):
+        # SVGElement 는 el.hidden 프로퍼티가 hidden 속성으로 이어지지 않는다 — 쓰지 않는다
+        assert "pauseIcon.hidden" not in page
+        assert "playIcon.hidden" not in page
+        assert re.search(r"(icon|svg)[^\n]*\.hidden\s*=", page) is None
+        assert "function setVisible(el, visible)" in page
+        assert 'el.removeAttribute("hidden");' in page
+        assert 'el.setAttribute("hidden", "");' in page
+        assert 'el.style.display = "none";' in page
+        assert "setVisible($(pair[0]), showPause);" in page
+        assert "setVisible($(pair[1]), !showPause);" in page
+        # 처음(재생 중인 곡 없음)은 ▶ 아이콘이 보이고 II 아이콘은 숨겨져 있다
+        for prefix in ("", "mini-", "sheet-"):
+            pause_tag = re.search(r'<svg id="%sicon-pause"[^>]*>' % prefix, page).group(0)
+            play_tag = re.search(r'<svg id="%sicon-play"[^>]*>' % prefix, page).group(0)
+            assert " hidden" in pause_tag, prefix
+            assert " hidden" not in play_tag, prefix
+        # 누르는 즉시 낙관적으로 아이콘을 뒤집는다
+        assert "function togglePlayOptimistic(btn)" in page
+        assert "setRunIcons(!wasPlaying, false);" in page
+        assert 'sendAction({ action: "toggle_pause", guild_id: guildId }, btn);' in page
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        assert scripts
+        for script in scripts:
+            esprima.parseScript(script)
+    # 관리자 페이지에만 업데이트 상태 박스와 렌더러가 있다
+    assert 'id="update-status"' in adm and 'id="update-status"' not in pub
+    assert "renderLastUpdate" in adm and "renderLastUpdate" not in pub
+
+
+def test_web_update_status_up_to_date_populated_and_admin_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
+    monkeypatch.setattr(web_dashboard, "UPDATE_DELAY_SECONDS", 0)
+    bot = DummyBot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def fake_fetch(*args, **kwargs):
+        return 0, "", ""
+
+    async def fake_head_equal(*args, **kwargs):
+        return True
+
+    async def fake_log(args, **kwargs):
+        return 0, "최근 커밋 제목\x1f\x1e", ""
+
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
+    monkeypatch.setattr(bot_module, "is_head_equal_to_fetch_head", fake_head_equal)
+    monkeypatch.setattr(bot_module, "_run_git", fake_log)
+
+    async def scenario(client):
+        # 공개 상태에는 last_update 가 없다
+        public = await (await client.get("/api/status")).json()
+        assert "last_update" not in public
+        assert (await do_login(client)).status == 303
+        resp = await client.post("/api/action", json={"action": "update"})
+        assert resp.status == 200
+        await asyncio.sleep(0.1)
+        assert bot.restart_calls == 0
+        assert server._maintenance_busy is False
+        admin = await (await client.get("/api/status")).json()
+        info = admin["last_update"]
+        assert info["status"] == "up-to-date"
+        assert "최신" in info["message"]
+        assert info["commits"] == ["최근 커밋 제목"]
+        assert info["updated_at"] is not None and info["updated_at_text"]
+        # 결과는 토스트처럼 사라지지 않고 상태에 남아 있다
+        again = await (await client.get("/api/status")).json()
+        assert again["last_update"]["status"] == "up-to-date"
+
+    run_with_client(server, scenario)
+
+
+def test_web_update_status_error_populated_and_hidden_after_logout(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_dashboard, "LOGIN_FAILURE_DELAY_SECONDS", 0)
+    monkeypatch.setattr(web_dashboard, "UPDATE_DELAY_SECONDS", 0)
+    bot = DummyBot(tmp_path)
+    server = make_server(bot, tmp_path)
+
+    async def failing_fetch(*args, **kwargs):
+        return 128, "", "fatal: unable to access 'https://github.com/...': Could not resolve host"
+
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", failing_fetch)
+
+    async def scenario(client):
+        assert (await do_login(client)).status == 303
+        resp = await client.post("/api/action", json={"action": "update"})
+        assert resp.status == 200
+        await asyncio.sleep(0.1)
+        assert bot.restart_calls == 0
+        assert server._maintenance_busy is False
+        admin = await (await client.get("/api/status")).json()
+        info = admin["last_update"]
+        assert info["status"] == "error"
+        assert "Could not resolve host" in info["detail"]
+        assert info["message"] == "업데이트 실패"
+        # 로그아웃하면 관리자 전용 last_update 가 다시 숨겨진다
+        await client.post("/logout")
+        public = await (await client.get("/api/status")).json()
+        assert "last_update" not in public
+
+    run_with_client(server, scenario)
+
+
+def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
+    bot = DummyBot(tmp_path)
+    stages = []
+
+    async def fake_fetch(*args, **kwargs):
+        return 0, "", ""
+
+    async def fake_head_equal(*args, **kwargs):
+        return False
+
+    async def fake_run_git(args, **kwargs):
+        if args[:2] == ["rev-parse", "HEAD"]:
+            return 0, "abc1234\n", ""
+        if args[0] == "log":
+            return 0, "새 기능\x1f사유: 테스트\n\x1e버그 수정\x1f\x1e", ""
+        return 0, "Fast-forward\n", ""
+
+    monkeypatch.setattr(bot_module, "run_git_fetch_with_progress", fake_fetch)
+    monkeypatch.setattr(bot_module, "is_head_equal_to_fetch_head", fake_head_equal)
+    monkeypatch.setattr(bot_module, "_run_git", fake_run_git)
+
+    result = asyncio.run(web_dashboard.run_bot_update(bot, on_state=stages.append))
+    assert [state["stage"] for state in stages] == [
+        "fetching",
+        "merging",
+        "restarting",
+        "updated",
+    ]
+    assert result["ok"] is True and result["status"] == "updated"
+    assert result["commits"] == ["새 기능", "버그 수정"]
+    assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
+    assert stages[-1]["version"] == "11.5"
+    assert bot.restart_calls == 1
+
+
+def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
+    status_path = tmp_path / ".bot_status.json"
+    status_path.write_text(json.dumps({"last_alive_at": 1.0}), encoding="utf-8")
+    bot = DummyBot(tmp_path)
+    bot.status_file_path = str(status_path)
+    bot.resolve_startup_greeting_channel_id = lambda: 777000111
+
+    saved = web_dashboard.persist_web_update_note(
+        bot, commits=["새 기능"], version="11.5"
+    )
+    assert saved is True
+    record = json.loads(status_path.read_text(encoding="utf-8"))
+    assert record["startup_channel_id"] == 777000111
+    assert record["last_web_update"]["commits"] == ["새 기능"]
+    assert record["last_web_update"]["version"] == "11.5"
+    assert record["last_web_update"]["status"] == "updated"
+
+    # 저장된 메모는 재시작 뒤 새 대시보드 서버의 last_update 로 이어진다
+    server = make_server(bot, tmp_path)
+    info = server.get_last_update()
+    assert info["status"] == "updated"
+    assert info["commits"] == ["새 기능"]
+    assert info["version"] == "11.5"
+    assert info["updated_at"] is not None and info["updated_at_text"]
+
+    # 채널을 모르면 새 채널을 지어내지 않는다
+    status_path2 = tmp_path / ".bot_status2.json"
+    bot2 = DummyBot(tmp_path)
+    bot2.status_file_path = str(status_path2)
+    bot2.resolve_startup_greeting_channel_id = lambda: None
+    web_dashboard.persist_web_update_note(bot2, commits=["x"], version="11.5")
+    record2 = json.loads(status_path2.read_text(encoding="utf-8"))
+    assert "startup_channel_id" not in record2
+    # 생존·종료 기록을 다시 써도 시작 채널·업데이트 메모가 유지된다
+    bot_module.write_status_record(
+        str(status_path2),
+        last_alive_at=123.0,
+        startup_channel_id=777000111,
+    )
+    record3 = json.loads(status_path2.read_text(encoding="utf-8"))
+    assert record3["startup_channel_id"] == 777000111
+    assert record3["last_web_update"]["commits"] == ["x"]

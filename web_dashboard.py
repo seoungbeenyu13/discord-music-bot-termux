@@ -31,7 +31,7 @@ import random
 import secrets as secrets_module
 import time
 import urllib.parse
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from aiohttp import web
 
@@ -1448,8 +1448,15 @@ async def perform_loop(bot: Any, guild_id: int, mode: Any = None) -> Dict[str, A
     }
 
 
-async def perform_volume(bot: Any, guild_id: int, level: Any) -> Dict[str, Any]:
-    """서버별 볼륨(%)을 0~100 으로 설정한다."""
+async def perform_volume(
+    bot: Any, guild_id: int, level: Any, *, quiet: bool = False
+) -> Dict[str, Any]:
+    """서버별 볼륨(%)을 0~100 으로 설정한다.
+
+    `quiet=True` 는 대시보드 볼륨 슬라이더를 드래그하는 동안의 중간 틱용이다.
+    state.volume·source.volume 은 즉시 메모리에서 바꾸고, 느릴 수 있는 디스코드
+    플레이어 메시지 수정은 기다리지 않고 디바운스 예약만 해 둔다.
+    """
     bot_mod = _bot_module()
     clamped = coerce_volume(level)
     if clamped is None:
@@ -1457,11 +1464,19 @@ async def perform_volume(bot: Any, guild_id: int, level: Any) -> Dict[str, Any]:
     _guild, vc, state = _find_player(bot, guild_id)
     state = _ensure_state(bot, guild_id, state)
     apply = getattr(bot, "apply_volume", None)
+    applied = clamped
     if callable(apply):
         try:
             applied = int(apply(state, vc, clamped))
         except Exception:
             applied = clamped
+            state.volume = applied / 100.0
+            source = getattr(vc, "source", None)
+            if source is not None and hasattr(source, "volume"):
+                try:
+                    source.volume = state.volume
+                except Exception:
+                    pass
     else:
         applied = clamped
         state.volume = applied / 100.0
@@ -1471,7 +1486,16 @@ async def perform_volume(bot: Any, guild_id: int, level: Any) -> Dict[str, Any]:
                 source.volume = state.volume
             except Exception:
                 pass
-    await _refresh_player_message(bot, state)
+    if quiet:
+        # 드래그 중간 틱: Discord 메시지 수정(HTTP)을 기다리지 않고 디바운스만 예약한다
+        schedule = getattr(bot, "request_player_update", None)
+        if callable(schedule) and getattr(state, "player_message", None) is not None:
+            try:
+                schedule(state, create_if_missing=False)
+            except Exception:
+                logger.debug("플레이어 메시지 갱신 예약 중 오류(무시)", exc_info=True)
+    else:
+        await _refresh_player_message(bot, state)
     return {
         "ok": True,
         "action": "volume",
@@ -1780,27 +1804,126 @@ async def run_bot_restart(bot: Any) -> None:
     await restart()
 
 
-async def run_bot_update(bot: Any) -> Dict[str, Any]:
+UPDATE_COMMIT_PREVIEW_LIMIT = 5
+UPDATE_RECENT_COMMIT_LIMIT = 3
+UPDATE_STATUS_MESSAGES = {
+    "fetching": "업데이트 확인 중...",
+    "merging": "새 버전 적용 중...",
+    "restarting": "업데이트 완료 · 재시작 중...",
+    "up-to-date": "이미 최신 버전이에요",
+    "updated": "업데이트 완료",
+    "error": "업데이트 실패",
+}
+
+
+def _short_commit_subjects(
+    entries: Any, limit: int = UPDATE_COMMIT_PREVIEW_LIMIT
+) -> List[str]:
+    """`fetch_git_update_subjects` 결과(제목+사유 항목)에서 한 줄 제목만 골라 짧게 줄인다."""
+    lines: List[str] = []
+    for entry in entries or []:
+        if not isinstance(entry, str):
+            continue
+        parts = entry.splitlines()
+        first = parts[0].strip() if parts else ""
+        if not first:
+            continue
+        text = " ".join(first.split())
+        if len(text) > 80:
+            text = text[:79].rstrip() + "…"
+        lines.append(text)
+        if len(lines) >= limit:
+            break
+    return lines
+
+
+def persist_web_update_note(
+    bot: Any, *, commits: Optional[List[str]] = None, version: str = ""
+) -> bool:
+    """웹 대시보드 업데이트 직전에 `.bot_status.json` 에 짧은 메모를 남긴다.
+
+    - 이미 알고 있는 시작 환영 채널(`startup_channel_id`)이 있으면 그대로 저장해
+      재시작 뒤 시작 환영 메시지가 이어지게 한다. 모르면 새 채널을 지어내지 않는다.
+    - 받은 커밋·버전·시각을 `last_web_update` 로 남겨 재시작 뒤에도 결과를 볼 수 있게 한다.
+    """
+    status_path = getattr(bot, "status_file_path", None)
+    if not isinstance(status_path, str) or not status_path.strip():
+        return False
+    bot_mod = _bot_module()
+    saved_any = False
+    channel_id = None
+    resolver = getattr(bot, "resolve_startup_greeting_channel_id", None)
+    if callable(resolver):
+        try:
+            channel_id = resolver()
+        except Exception:
+            channel_id = None
+    if channel_id is not None:
+        save_channel = getattr(bot_mod, "save_startup_channel_id", None)
+        if callable(save_channel):
+            try:
+                saved_any = bool(save_channel(channel_id, status_path)) or saved_any
+            except Exception:
+                logger.debug("시작 채널 저장 중 오류(무시)", exc_info=True)
+    save_note = getattr(bot_mod, "save_last_web_update", None)
+    if callable(save_note):
+        note = {
+            "status": "updated",
+            "commits": list(commits or []),
+            "version": version or "",
+            "updated_at": time.time(),
+        }
+        try:
+            saved_any = bool(save_note(note, status_path)) or saved_any
+        except Exception:
+            logger.debug("웹 업데이트 메모 저장 중 오류(무시)", exc_info=True)
+    return saved_any
+
+
+async def run_bot_update(bot: Any, on_state: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     """`?업데이트` 와 같은 순서: git fetch → HEAD 비교 → merge --ff-only → 재시작.
 
-    응답을 보낸 뒤 백그라운드 태스크에서 실행되며, 결과 dict 를 로그로만 남긴다.
+    응답을 보낸 뒤 백그라운드 태스크에서 실행된다. 진행 단계는 `on_state(dict)` 로
+    알리고, 결과 dict 는 대시보드가 `last_update` 로 남겨 화면에 계속 보여 준다.
     """
     bot_mod = _bot_module()
+
+    def emit(stage: str, **extra: Any) -> None:
+        if not callable(on_state):
+            return
+        state: Dict[str, Any] = {"stage": stage}
+        state.update(extra)
+        try:
+            on_state(state)
+        except Exception:
+            logger.debug("업데이트 상태 콜백 처리 중 오류(무시)", exc_info=True)
+
+    def fail(stage: str, detail: str) -> Dict[str, Any]:
+        emit("error", detail=detail)
+        return {
+            "ok": False,
+            "status": "error",
+            "stage": stage,
+            "detail": detail,
+            "commits": [],
+        }
+
+    emit("fetching")
     try:
         fetch_code, fetch_out, fetch_err = await bot_mod.run_git_fetch_with_progress(None)
     except asyncio.TimeoutError:
         logger.warning("웹 대시보드 업데이트: git fetch 시간 초과")
-        return {"ok": False, "stage": "fetch", "detail": "git fetch 시간 초과"}
+        return fail("fetch", "git fetch 시간 초과")
     except FileNotFoundError:
         logger.warning("웹 대시보드 업데이트: git을 찾을 수 없어요")
-        return {"ok": False, "stage": "fetch", "detail": "git을 찾을 수 없어요"}
+        return fail("fetch", "git을 찾을 수 없어요")
     except OSError as exc:
         logger.warning("웹 대시보드 업데이트: git fetch 실행 오류: %s", exc)
-        return {"ok": False, "stage": "fetch", "detail": str(exc)}
+        return fail("fetch", str(exc))
     if fetch_code != 0:
         detail = bot_mod.summarize_git_error(fetch_out, fetch_err)
         logger.warning("웹 대시보드 업데이트: fetch 실패: %s", detail)
-        return {"ok": False, "stage": "fetch", "detail": detail}
+        return fail("fetch", detail)
 
     try:
         already_latest = await bot_mod.is_head_equal_to_fetch_head()
@@ -1808,7 +1931,31 @@ async def run_bot_update(bot: Any) -> Dict[str, Any]:
         already_latest = False
     if already_latest:
         logger.info("웹 대시보드 업데이트: 이미 최신 버전이에요.")
-        return {"ok": True, "stage": "up-to-date"}
+        recent: List[str] = []
+        try:
+            recent = _short_commit_subjects(
+                await bot_mod.fetch_git_update_subjects(""),
+                limit=UPDATE_RECENT_COMMIT_LIMIT,
+            )
+        except Exception:
+            recent = []
+        emit("up-to-date", commits=recent)
+        return {
+            "ok": True,
+            "status": "up-to-date",
+            "stage": "up-to-date",
+            "commits": recent,
+        }
+
+    # merge 전의 HEAD 를 기억해 두었다가 새로 받은 커밋 제목만 골라낸다.
+    before_head = ""
+    get_head = getattr(bot_mod, "fetch_git_head_sha", None)
+    if callable(get_head):
+        try:
+            before_head = await get_head()
+        except Exception:
+            before_head = ""
+    emit("merging")
 
     try:
         merge_code, merge_out, merge_err = await bot_mod._run_git(
@@ -1816,21 +1963,56 @@ async def run_bot_update(bot: Any) -> Dict[str, Any]:
         )
     except asyncio.TimeoutError:
         logger.warning("웹 대시보드 업데이트: git merge 시간 초과")
-        return {"ok": False, "stage": "merge", "detail": "git merge 시간 초과"}
+        return fail("merge", "git merge 시간 초과")
     except FileNotFoundError:
         logger.warning("웹 대시보드 업데이트: git을 찾을 수 없어요")
-        return {"ok": False, "stage": "merge", "detail": "git을 찾을 수 없어요"}
+        return fail("merge", "git을 찾을 수 없어요")
     except OSError as exc:
         logger.warning("웹 대시보드 업데이트: git merge 실행 오류: %s", exc)
-        return {"ok": False, "stage": "merge", "detail": str(exc)}
+        return fail("merge", str(exc))
     combined = f"{merge_out}\n{merge_err}"
     if merge_code != 0:
         detail = bot_mod.summarize_git_error(merge_out, merge_err)
         logger.warning("웹 대시보드 업데이트: merge 실패: %s", detail)
-        return {"ok": False, "stage": "merge", "detail": detail}
+        return fail("merge", detail)
     if bot_mod.is_git_up_to_date_output(combined):
         logger.info("웹 대시보드 업데이트: 이미 최신 버전이에요.")
-        return {"ok": True, "stage": "up-to-date"}
+        recent = []
+        try:
+            recent = _short_commit_subjects(
+                await bot_mod.fetch_git_update_subjects(""),
+                limit=UPDATE_RECENT_COMMIT_LIMIT,
+            )
+        except Exception:
+            recent = []
+        emit("up-to-date", commits=recent)
+        return {
+            "ok": True,
+            "status": "up-to-date",
+            "stage": "up-to-date",
+            "commits": recent,
+        }
+
+    commits: List[str] = []
+    try:
+        commits = _short_commit_subjects(
+            await bot_mod.fetch_git_update_subjects(before_head),
+            limit=UPDATE_COMMIT_PREVIEW_LIMIT,
+        )
+    except Exception:
+        commits = []
+    try:
+        new_version = str(bot_mod.load_bot_ui_version() or "")
+    except Exception:
+        new_version = ""
+
+    emit("restarting", commits=commits, version=new_version)
+    # 웹에서 업데이트해도 재시작 뒤 시작 환영 메시지가 이어지게, 이미 아는 시작 채널을 보존하고
+    # 받은 커밋·버전을 `.bot_status.json` 에 메모로 남긴다(새 채널은 지어내지 않는다).
+    try:
+        persist_web_update_note(bot, commits=commits, version=new_version)
+    except Exception:
+        logger.debug("웹 업데이트 메모 저장 중 오류(무시)", exc_info=True)
 
     logger.info("웹 대시보드 업데이트 적용 완료 — 봇을 재시작합니다.")
     try:
@@ -1839,8 +2021,15 @@ async def run_bot_update(bot: Any) -> Dict[str, Any]:
         raise
     except Exception as exc:
         logger.exception("웹 대시보드 업데이트 후 재시작 실패")
-        return {"ok": False, "stage": "restart", "detail": str(exc)}
-    return {"ok": True, "stage": "restarted"}
+        return fail("restart", str(exc))
+    emit("updated", commits=commits, version=new_version)
+    return {
+        "ok": True,
+        "status": "updated",
+        "stage": "restarted",
+        "commits": commits,
+        "version": new_version,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1898,6 +2087,105 @@ class DashboardServer:
         self.bound_port: Optional[int] = None
         self._tasks: Set[asyncio.Task] = set()
         self._maintenance_busy = False
+        self._last_update: Dict[str, Any] = self._load_persisted_last_update()
+
+    # ----- 웹 업데이트 진행·결과 상태 (관리자 전용 /api/status.last_update) -----
+    def _load_persisted_last_update(self) -> Dict[str, Any]:
+        base: Dict[str, Any] = {
+            "status": "idle",
+            "message": "",
+            "detail": "",
+            "commits": [],
+            "version": "",
+            "updated_at": None,
+            "updated_at_text": "",
+        }
+        status_path = getattr(self.bot, "status_file_path", None)
+        bot_mod = _bot_module()
+        reader = getattr(bot_mod, "read_status_record", None)
+        if (
+            not isinstance(status_path, str)
+            or not status_path.strip()
+            or not callable(reader)
+        ):
+            return base
+        try:
+            record = reader(status_path) or {}
+        except Exception:
+            return base
+        note = record.get("last_web_update") if isinstance(record, dict) else None
+        if not isinstance(note, dict) or not note:
+            return base
+        try:
+            version = str(note.get("version") or bot_mod.format_bot_ui_version())
+        except Exception:
+            version = str(note.get("version") or "")
+        stamp = ""
+        updated_at = note.get("updated_at")
+        if isinstance(updated_at, (int, float)) and not isinstance(updated_at, bool):
+            try:
+                stamp = bot_mod.format_kst_timestamp(float(updated_at))
+            except Exception:
+                stamp = ""
+        else:
+            updated_at = None
+        commits = note.get("commits")
+        base.update(
+            status="updated",
+            message=UPDATE_STATUS_MESSAGES["updated"],
+            commits=[str(item) for item in commits] if isinstance(commits, list) else [],
+            version=version,
+            updated_at=updated_at,
+            updated_at_text=stamp,
+        )
+        return base
+
+    def get_last_update(self) -> Dict[str, Any]:
+        """마지막 웹 업데이트 단계·결과 사본 (관리자만 볼 수 있게 호출부에서 제한)."""
+        snapshot = dict(self._last_update)
+        snapshot["commits"] = list(self._last_update.get("commits") or [])
+        return snapshot
+
+    def _set_last_update(
+        self,
+        status: str,
+        message: str = "",
+        *,
+        detail: str = "",
+        commits: Optional[List[Any]] = None,
+        version: str = "",
+    ) -> Dict[str, Any]:
+        bot_mod = _bot_module()
+        if not version:
+            try:
+                version = bot_mod.format_bot_ui_version()
+            except Exception:
+                version = ""
+        now = time.time()
+        try:
+            stamp = bot_mod.format_kst_timestamp(now)
+        except Exception:
+            stamp = ""
+        self._last_update = {
+            "status": status,
+            "message": message or UPDATE_STATUS_MESSAGES.get(status, ""),
+            "detail": detail,
+            "commits": [str(item) for item in (commits or []) if str(item).strip()],
+            "version": version,
+            "updated_at": now,
+            "updated_at_text": stamp,
+        }
+        return self.get_last_update()
+
+    def _on_update_state(self, state: Dict[str, Any]) -> None:
+        stage = str((state or {}).get("stage") or "")
+        commits = list((state or {}).get("commits") or [])
+        version = str((state or {}).get("version") or "")
+        detail = str((state or {}).get("detail") or "")
+        if stage in ("fetching", "merging", "up-to-date", "restarting", "updated"):
+            self._set_last_update(stage, commits=commits, version=version)
+        elif stage == "error":
+            self._set_last_update("error", detail=detail, commits=commits, version=version)
 
     # ----- 생명주기 -----
     @property
@@ -2068,6 +2356,9 @@ class DashboardServer:
             logger.exception("웹 대시보드 상태를 만들지 못했어요")
             return _error_response("상태를 읽지 못했어요.", 500)
         payload["ok"] = True
+        # 마지막 웹 업데이트 상태·결과는 관리자(/api/status 인증됨)에게만 내려준다
+        if authenticated:
+            payload["last_update"] = self.get_last_update()
         return json_response(payload)
 
     async def _serve_search(self, query: Any) -> web.Response:
@@ -2154,7 +2445,9 @@ class DashboardServer:
                     result = await perform_loop(self.bot, guild_id, data.get("mode"))
                 elif action == "volume":
                     level = data.get("level", data.get("volume"))
-                    result = await perform_volume(self.bot, guild_id, level)
+                    result = await perform_volume(
+                        self.bot, guild_id, level, quiet=bool(data.get("quiet"))
+                    )
                 elif action == "queue_remove":
                     index = coerce_index(data.get("index"))
                     result = await perform_queue_remove(self.bot, guild_id, index)
@@ -2173,17 +2466,22 @@ class DashboardServer:
                 else:
                     result = await perform_queue_clear(self.bot, guild_id)
                 # 응답에 최신 상태 스냅샷을 같이 돌려줘 화면이 폴링을 기다리지 않고 즉시 갱신된다
-                try:
-                    status_payload = await asyncio.to_thread(
-                        build_status_payload,
-                        self.bot,
-                        authenticated=is_authenticated(request),
-                        guild_id=guild_id,
-                    )
-                    status_payload["ok"] = True
-                    result["status"] = status_payload
-                except Exception:
-                    logger.exception("웹 대시보드 액션 후 상태를 만들지 못했어요")
+                # (볼륨 드래그 중간 틱 quiet 는 가벼운 응답만 돌려준다)
+                skip_snapshot = action == "volume" and bool(data.get("quiet"))
+                if not skip_snapshot:
+                    try:
+                        status_payload = await asyncio.to_thread(
+                            build_status_payload,
+                            self.bot,
+                            authenticated=is_authenticated(request),
+                            guild_id=guild_id,
+                        )
+                        status_payload["ok"] = True
+                        if is_authenticated(request):
+                            status_payload["last_update"] = self.get_last_update()
+                        result["status"] = status_payload
+                    except Exception:
+                        logger.exception("웹 대시보드 액션 후 상태를 만들지 못했어요")
                 return json_response(result)
 
             # 봇 전체 제어 (재시작·업데이트) — 응답을 먼저 돌려주고 조금 뒤에 실행한다
@@ -2201,6 +2499,7 @@ class DashboardServer:
                         "message": "🔄 잠시 후 봇을 재시작할게요.",
                     }
                 )
+            self._set_last_update("fetching")
             self._schedule_maintenance(self._run_update_guarded, UPDATE_DELAY_SECONDS)
             return json_response(
                 {
@@ -2244,17 +2543,24 @@ class DashboardServer:
 
     async def _run_update_guarded(self) -> None:
         try:
-            result = await run_bot_update(self.bot)
+            result = await run_bot_update(self.bot, on_state=self._on_update_state)
             if not result.get("ok"):
                 logger.warning(
                     "웹 대시보드 업데이트 실패(%s): %s",
                     result.get("stage"),
                     result.get("detail", ""),
                 )
+                if self._last_update.get("status") != "error":
+                    self._set_last_update(
+                        "error",
+                        detail=str(result.get("detail") or ""),
+                        commits=list(result.get("commits") or []),
+                    )
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("웹 대시보드 업데이트 처리 중 오류")
+            self._set_last_update("error", detail=str(exc))
         finally:
             self._maintenance_busy = False
 
@@ -2945,8 +3251,8 @@ __ADMIN_STYLE__
         </button>
       </div>
       <button type="button" class="play-btn" id="play-btn" title="일시정지 / 재개" aria-label="일시정지 / 재개">
-        <svg id="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
-        <svg id="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M8 5v14l11-7z"/></svg>
+        <svg id="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+        <svg id="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
       </button>
       <div class="pb-side right">
         <button type="button" class="pb-icon" id="skip-btn" title="스킵" aria-label="스킵">
@@ -2998,8 +3304,8 @@ __ADMIN_STYLE__
       <div class="pb-uploader" id="mini-uploader"></div>
     </div>
     <button type="button" class="mini-btn mini-play" id="mini-play-btn" title="일시정지 / 재개" aria-label="일시정지 / 재개">
-      <svg id="mini-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
-      <svg id="mini-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M8 5v14l11-7z"/></svg>
+      <svg id="mini-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+      <svg id="mini-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
     </button>
     <button type="button" class="mini-btn" id="mini-skip-btn" title="스킵" aria-label="스킵">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4l10 8-10 8V4z"/><rect x="17" y="4" width="2.5" height="16" rx="1"/></svg>
@@ -3041,8 +3347,8 @@ __ADMIN_STYLE__
       </button>
     </div>
     <button type="button" class="play-btn" id="sheet-play-btn" title="일시정지 / 재개" aria-label="일시정지 / 재개">
-      <svg id="sheet-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
-      <svg id="sheet-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M8 5v14l11-7z"/></svg>
+      <svg id="sheet-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+      <svg id="sheet-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
     </button>
     <div class="pb-side right">
       <button type="button" class="pb-icon" id="sheet-skip-btn" title="스킵" aria-label="스킵">
@@ -3073,6 +3379,13 @@ __ADMIN_STYLE__
     selectedGuildId: null,
     selectedChannelId: "",
     volumeDragging: false,
+    volumeSeq: 0,
+    volumeLockUntil: 0,
+    volumeTimer: null,
+    volumeLastSentAt: 0,
+    volumeInFlight: false,
+    volumePending: null,
+    volumePendingFinal: false,
     lastVolume: 100,
     playerKey: "",
     uptimeBase: 0,
@@ -3082,8 +3395,18 @@ __ADMIN_STYLE__
     firstStartedAt: 0,
     firstStartedAtText: "",
     seekDragging: false,
+    seeking: false,
+    seekSeq: 0,
+    seekLockUntil: 0,
     seekPreview: null
   };
+  // 볼륨 실시간 페이더: 드래그 중 ~80ms 마다 조용히 반영하고, 마지막 명령 뒤에는
+  // 잠금 시간 동안 늦게 도착한 폴링이 슬라이더를 옛 값으로 되돌리지 못하게 한다
+  var VOLUME_LIVE_THROTTLE_MS = 80;
+  var VOLUME_LOCK_MS = 800;
+  // 탐색(seek)은 ffmpeg 재시작이 필요해 포인터를 놓을 때 1번만 보내고, 응답이
+  // 돌아올 때까지(최대 1.5초) 늦은 폴링·틱이 표시 위치를 뒤로 되돌리지 못하게 잠근다
+  var SEEK_LOCK_MS = 1500;
   var progress = { playing: false, paused: false, base: 0, baseAt: 0, duration: 0, live: false };
 
   function fmtText(value) {
@@ -3093,6 +3416,18 @@ __ADMIN_STYLE__
   function setText(id, value) {
     var el = $(id);
     if (el) { el.textContent = fmtText(value); }
+  }
+  // SVGElement 는 el.hidden 프로퍼티가 hidden 속성으로 이어지지 않는다(재생/일시정지
+  // 아이콘이 영원히 바뀌지 않던 원인). 모든 아이콘 표시 전환은 속성+style 로 확실히 한다.
+  function setVisible(el, visible) {
+    if (!el) { return; }
+    if (visible) {
+      el.removeAttribute("hidden");
+      el.style.display = "";
+    } else {
+      el.setAttribute("hidden", "");
+      el.style.display = "none";
+    }
   }
   function setBar(id, percent) {
     var el = $(id);
@@ -3440,10 +3775,8 @@ __ADMIN_STYLE__
   function setRunIcons(isPlaying, isPaused) {
     var showPause = !!isPlaying && !isPaused;
     [["icon-pause", "icon-play"], ["mini-icon-pause", "mini-icon-play"], ["sheet-icon-pause", "sheet-icon-play"]].forEach(function (pair) {
-      var pauseIcon = $(pair[0]);
-      var playIcon = $(pair[1]);
-      if (pauseIcon) { pauseIcon.hidden = !showPause; }
-      if (playIcon) { playIcon.hidden = showPause; }
+      setVisible($(pair[0]), showPause);
+      setVisible($(pair[1]), !showPause);
     });
     ["play-btn", "mini-play-btn", "sheet-play-btn"].forEach(function (id) {
       var btn = $(id);
@@ -3454,6 +3787,11 @@ __ADMIN_STYLE__
     });
   }
 
+  // 드래그 중이거나 seek 응답을 기다리는 잠금 시간에는 폴링·틱이 표시 위치를
+  // 옛 위치로 되돌리지 못한다 (seek 후늦게 도착한 /api/status 를 막는다)
+  function seekLocked() {
+    return !!state.seeking || !!state.seekDragging || Date.now() < state.seekLockUntil;
+  }
   function applyProgress(player) {
     var cur = player.current;
     if (!cur) {
@@ -3463,8 +3801,11 @@ __ADMIN_STYLE__
       progress.duration = 0;
       progress.live = false;
       state.playerKey = "";
-      state.seekDragging = false;
-      state.seekPreview = null;
+      if (!seekLocked()) {
+        state.seekDragging = false;
+        state.seeking = false;
+        state.seekPreview = null;
+      }
       renderProgress();
       return;
     }
@@ -3474,7 +3815,7 @@ __ADMIN_STYLE__
     if (!isFinite(pos) || pos < 0) { pos = 0; }
     var key = String(player.guild_id || "") + "|" + String(cur.title || "") + "|" + String(dur || 0);
     var livePos = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
-    if (!state.seekDragging && (key !== state.playerKey || Math.abs(pos - livePos) > 2.5)) {
+    if (!seekLocked() && (key !== state.playerKey || Math.abs(pos - livePos) > 2.5)) {
       state.playerKey = key;
       progress.base = pos;
       progress.baseAt = performance.now();
@@ -3488,7 +3829,9 @@ __ADMIN_STYLE__
   function renderProgress() {
     var elapsed = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
     if (progress.duration > 0) { elapsed = Math.min(elapsed, progress.duration); }
-    var dragging = !!state.seekDragging;
+    // 탐색 중(드래그·응답 대기)에는 미리보기 위치를 그리고, 폴링·250ms 틱은 슬라이더를
+    // 되돌리지 않는다.
+    var dragging = !!state.seeking || !!state.seekDragging;
     var preview = (dragging && state.seekPreview !== null && state.seekPreview !== undefined) ? Number(state.seekPreview) : null;
     var shown = elapsed;
     if (preview !== null && isFinite(preview)) {
@@ -3631,16 +3974,17 @@ __ADMIN_STYLE__
 
   function syncVolumeUi(volume) {
     if (!isFinite(volume)) { volume = 100; }
+    // 드래그 중이거나 마지막 볼륨 명령의 응답을 기다리는 잠금 창에는 늦게 도착한
+    // 폴링의 옛 볼륨이 슬라이더·수치·음소거 아이콘을 되돌리지 않게 한다
+    if (state.volumeDragging || Date.now() < state.volumeLockUntil) { return; }
     var slider = $("volume-slider");
     var sheetSlider = $("sheet-volume-slider");
-    if (!state.volumeDragging) {
-      if (slider) { slider.value = String(volume); }
-      if (sheetSlider) { sheetSlider.value = String(volume); }
-      setText("volume-readout", volume + "%");
-      setText("sheet-volume-readout", volume + "%");
-      updateMuteIcon(volume);
-      if (volume > 0) { state.lastVolume = volume; }
-    }
+    if (slider) { slider.value = String(volume); }
+    if (sheetSlider) { sheetSlider.value = String(volume); }
+    setText("volume-readout", volume + "%");
+    setText("sheet-volume-readout", volume + "%");
+    updateMuteIcon(volume);
+    if (volume > 0) { state.lastVolume = volume; }
   }
 
   function renderPlayer(player) {
@@ -3764,7 +4108,33 @@ __ADMIN_STYLE__
       });
     });
   }
-  bindAction(["play-btn", "mini-play-btn", "sheet-play-btn"], "toggle_pause");
+  // 재생/일시정지 버튼: 누르는 즉시 아이콘을 낙관적으로 뒤집어 반응시키고,
+  // 액션 응답에 담긴 권위 있는 상태로 다시 맞춘다
+  function togglePlayOptimistic(btn) {
+    var guildId = currentGuildId();
+    if (!guildId) { return; }
+    var player = (state.status && state.status.player) || null;
+    if (!player || !player.current) { return; }
+    var wasPlaying = !!(player.is_playing && !player.is_paused);
+    // 클릭 전에 떠 있던 폴링이 낡은 재생 상태로 되돌리지 않게 무효화한다
+    appliedSeq = ++statusSeq;
+    if (statusController && statusController.abort) {
+      try { statusController.abort(); } catch (err) {}
+    }
+    statusController = null;
+    setRunIcons(!wasPlaying, false);
+    player.is_playing = !wasPlaying;
+    player.is_paused = wasPlaying;
+    sendAction({ action: "toggle_pause", guild_id: guildId }, btn);
+  }
+  ["play-btn", "mini-play-btn", "sheet-play-btn"].forEach(function (id) {
+    var btn = $(id);
+    if (!btn) { return; }
+    btn.addEventListener("click", function (ev) {
+      if (ev && ev.stopPropagation) { ev.stopPropagation(); }
+      togglePlayOptimistic(btn);
+    });
+  });
   bindAction(["skip-btn", "mini-skip-btn", "sheet-skip-btn"], "skip");
   bindAction(["repeat-btn", "sheet-repeat-btn"], "loop");
   bindAction(["shuffle-btn", "sheet-shuffle-btn"], "shuffle");
@@ -3773,23 +4143,98 @@ __ADMIN_STYLE__
   bindAction(["leave-btn", "sheet-leave-btn"], "leave");
 
   // ----- 진행률 바 탐색 (데스크톱 바 + 모바일 시트) -----
+  // 드래그 중에는 POST 를 보내지 않는다(ffmpeg -ss 재시작이 순식간에 여러 번 일어나면
+  // Termux 오디오가 끊긴다). 포인터를 놓을 때 1번만 보내되, 표시는 즉시 새 위치로
+  // 옮기고 응답이 돌아올 때까지 잠가서 느린 폴링·틱이 옛 위치로 되돌리지 못하게 한다.
   function previewSeek(value) {
     state.seekDragging = true;
+    state.seeking = true;
     state.seekPreview = value;
     renderProgress();
+  }
+  function setSeekSliders(value) {
+    ["seek-slider", "sheet-seek-slider"].forEach(function (id) {
+      var el = $(id);
+      if (el && !el.disabled) { el.value = String(value); }
+    });
+  }
+  async function sendSeek(guildId, target, seq) {
+    var res = null;
+    var body = {};
+    try {
+      res = await fetch("/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ action: "seek", guild_id: guildId, position_seconds: target })
+      });
+      try { body = await res.json(); } catch (err) { body = {}; }
+    } catch (err) {
+      res = null;
+      body = {};
+    }
+    if (seq !== state.seekSeq) { return; }   // 더 새로운 탐색이 있으면 옛 응답은 버린다
+    // 응답이 왔으니 잠금을 풀고 서버의 새 위치 기준으로 다시 이어간다
+    state.seeking = false;
+    state.seekDragging = false;
+    state.seekPreview = null;
+    state.seekLockUntil = 0;
+    if (!res) {
+      showToast("서버에 연결하지 못했어요.", "error");
+      refreshStatus(true);
+      return;
+    }
+    if (!res.ok || body.ok === false) {
+      showToast(body.error || "위치를 옮기지 못했어요.", "error");
+      if (res.status === 401) { refreshStatus(true); }
+      renderProgress();
+      refreshStatus(true);
+      return;
+    }
+    if (body.status && typeof body.status === "object") {
+      appliedSeq = ++statusSeq;
+      if (statusController && statusController.abort) {
+        try { statusController.abort(); } catch (err) {}
+      }
+      statusController = null;
+      var freshPlayer = body.status.player || null;
+      var freshCur = freshPlayer && freshPlayer.current;
+      if (freshCur) {
+        var freshPos = Number(freshPlayer.position_seconds || 0);
+        if (isFinite(freshPos) && freshPos >= 0) {
+          progress.base = freshPos;
+          progress.baseAt = performance.now();
+        }
+      }
+      applyStatus(body.status);
+    }
+    showToast(body.message || "위치를 옮겼어요.", "ok");
+    renderProgress();
+    refreshStatus(true);
   }
   function commitSeek(slider) {
     var target = Number(slider.value);
     if (!isFinite(target) || target < 0) { target = 0; }
     if (progress.duration > 0) { target = Math.min(target, progress.duration); }
+    // 포인터를 놓는 즉시 표시 시간·노브를 새 위치로 확정하고,
+    // seek 응답이 돌아올 때까지 늦은 폴링·틱이 옛 위치로 되돌리지 못하게 잠근다
     state.seekDragging = false;
-    state.seekPreview = null;
+    state.seeking = true;
+    state.seekPreview = target;
+    state.seekLockUntil = Date.now() + SEEK_LOCK_MS;
+    var seq = ++state.seekSeq;
     progress.base = target;
     progress.baseAt = performance.now();
+    setSeekSliders(target);
     renderProgress();
     var guildId = currentGuildId();
-    if (!guildId) { return; }
-    sendAction({ action: "seek", guild_id: guildId, position_seconds: target }, null);
+    if (!guildId) {
+      state.seeking = false;
+      state.seekPreview = null;
+      state.seekLockUntil = 0;
+      return;
+    }
+    sendSeek(guildId, target, seq);
   }
   ["seek-slider", "sheet-seek-slider"].forEach(function (id) {
     var slider = $(id);
@@ -3817,24 +4262,130 @@ __ADMIN_STYLE__
       sendAction({ action: "queue_clear", guild_id: guildId }, queueClearEl);
     });
   }
+  // ----- 볼륨 실시간 페이더 (DJ 페이더처럼 드래그 중 반영) -----
+  function setVolumeUi(value) {
+    var num = Number(value);
+    if (!isFinite(num)) { return; }
+    num = Math.max(0, Math.min(100, Math.round(num)));
+    var slider = $("volume-slider");
+    var sheetSlider = $("sheet-volume-slider");
+    if (slider) { slider.value = String(num); }
+    if (sheetSlider) { sheetSlider.value = String(num); }
+    setText("volume-readout", num + "%");
+    setText("sheet-volume-readout", num + "%");
+    updateMuteIcon(num);
+    if (num > 0) { state.lastVolume = num; }
+  }
+  function queueVolumeSend(level, finalRequest) {
+    var num = Number(level);
+    if (!isFinite(num)) { return; }
+    state.volumePending = Math.max(0, Math.min(100, Math.round(num)));
+    state.volumePendingFinal = !!finalRequest;
+    if (!state.volumeInFlight) { flushVolumeSend(); }
+  }
+  async function flushVolumeSend() {
+    if (state.volumeInFlight) { return; }
+    if (state.volumePending === null) { return; }
+    var guildId = currentGuildId();
+    if (!guildId) { state.volumePending = null; state.volumePendingFinal = false; return; }
+    var wait = state.volumePendingFinal ? 0 : (VOLUME_LIVE_THROTTLE_MS - (Date.now() - state.volumeLastSentAt));
+    if (wait > 0) {
+      if (!state.volumeTimer) {
+        state.volumeTimer = setTimeout(function () {
+          state.volumeTimer = null;
+          flushVolumeSend();
+        }, wait);
+      }
+      return;
+    }
+    if (state.volumeTimer) { clearTimeout(state.volumeTimer); state.volumeTimer = null; }
+    var level = state.volumePending;
+    var isFinal = !!state.volumePendingFinal && !state.volumeDragging;
+    state.volumePending = null;
+    state.volumePendingFinal = false;
+    var seq = ++state.volumeSeq;
+    state.volumeLastSentAt = Date.now();
+    state.volumeInFlight = true;
+    state.volumeLockUntil = Math.max(state.volumeLockUntil, Date.now() + VOLUME_LOCK_MS);
+    // 드래그 중간 틱은 quiet:true 로 보내 서버가 무거운 상태 스냅샷·디스코드 메시지
+    // 수정을 기다리지 않고 state.volume·source.volume 만 즉시 바꾸게 한다
+    var payload = { action: "volume", guild_id: guildId, level: level };
+    if (!isFinal) { payload.quiet = true; }
+    var res = null;
+    var body = {};
+    try {
+      res = await fetch("/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload)
+      });
+      try { body = await res.json(); } catch (err) { body = {}; }
+    } catch (err) {
+      res = null;
+      body = {};
+    }
+    state.volumeInFlight = false;
+    // 더 새로운 볼륨 요청이 없을 때만 이 응답을 화면에 반영한다(옛 응답 무시)
+    var isLatest = (seq === state.volumeSeq) && state.volumePending === null;
+    if (!res) {
+      if (isLatest && !state.volumeDragging) {
+        state.volumeLockUntil = 0;
+        showToast("서버에 연결하지 못했어요.", "error");
+      }
+    } else if (!res.ok || body.ok === false) {
+      if (seq === state.volumeSeq) {
+        showToast(body.error || "볼륨을 바꾸지 못했어요.", "error");
+        if (res.status === 401) { refreshStatus(true); }
+      }
+      if (isLatest && !state.volumeDragging) { state.volumeLockUntil = 0; }
+    } else if (isLatest && !state.volumeDragging) {
+      // 마지막 응답이면 잠금을 풀고 최신 스냅샷을 깨끗이 반영한다
+      state.volumeLockUntil = 0;
+      if (body.status && typeof body.status === "object") {
+        appliedSeq = ++statusSeq;
+        if (statusController && statusController.abort) {
+          try { statusController.abort(); } catch (err) {}
+        }
+        statusController = null;
+        applyStatus(body.status);
+      }
+      if (isFinal) { showToast(body.message || "완료했어요.", "ok"); }
+    }
+    if (state.volumePending !== null) { flushVolumeSend(); }
+  }
+  function commitVolume(value) {
+    var num = Number(value);
+    if (!isFinite(num)) { return; }
+    num = Math.max(0, Math.min(100, Math.round(num)));
+    state.volumeDragging = false;
+    state.volumeLockUntil = Date.now() + VOLUME_LOCK_MS;
+    if (state.volumeTimer) { clearTimeout(state.volumeTimer); state.volumeTimer = null; }
+    setVolumeUi(num);
+    var guildId = currentGuildId();
+    if (!guildId) { state.volumeLockUntil = 0; return; }
+    // 포인터를 놓으면 대기 중인 스로틀을 취소하고 최종 값을 즉시 보낸다
+    queueVolumeSend(num, true);
+  }
   function bindVolumeSlider(slider) {
     if (!slider) { return; }
     slider.addEventListener("input", function () {
       state.volumeDragging = true;
+      state.volumeLockUntil = Date.now() + VOLUME_LOCK_MS;
       var value = Number(slider.value);
+      if (!isFinite(value)) { return; }
+      value = Math.max(0, Math.min(100, Math.round(value)));
       var other = slider.id === "volume-slider" ? $("sheet-volume-slider") : $("volume-slider");
       if (other) { other.value = String(value); }
       setText("volume-readout", value + "%");
       setText("sheet-volume-readout", value + "%");
       updateMuteIcon(value);
+      if (value > 0) { state.lastVolume = value; }
+      // 조용히(토스트 없이) ~80ms 마다 서버 볼륨을 실시간 반영한다
+      queueVolumeSend(value, false);
     });
     slider.addEventListener("change", function () {
-      var value = Number(slider.value);
-      state.volumeDragging = false;
-      if (value > 0) { state.lastVolume = value; }
-      var guildId = currentGuildId();
-      if (!guildId) { return; }
-      sendAction({ action: "volume", guild_id: guildId, level: value });
+      commitVolume(slider.value);
     });
   }
   bindVolumeSlider($("volume-slider"));
@@ -3846,15 +4397,7 @@ __ADMIN_STYLE__
     var slider = $("volume-slider") || $("sheet-volume-slider");
     var current = slider ? Number(slider.value) : 100;
     var target = current > 0 ? 0 : (state.lastVolume > 0 ? state.lastVolume : 100);
-    var desktopSlider = $("volume-slider");
-    var sheetSlider = $("sheet-volume-slider");
-    if (desktopSlider) { desktopSlider.value = String(target); }
-    if (sheetSlider) { sheetSlider.value = String(target); }
-    setText("volume-readout", target + "%");
-    setText("sheet-volume-readout", target + "%");
-    updateMuteIcon(target);
-    state.volumeDragging = false;
-    sendAction({ action: "volume", guild_id: guildId, level: target }, btn);
+    commitVolume(target);
   }
   ["mute-btn", "sheet-mute-btn"].forEach(function (id) {
     var btn = $(id);
@@ -4223,18 +4766,87 @@ ADMIN_PANEL_AUTH_HTML = """<div class="panel-head" data-admin-authenticated="1">
       <button type="button" class="btn-ghost" id="confirm-no">취소</button>
     </div>
   </div>
+  <div class="update-status" id="update-status" hidden role="status" aria-live="polite">
+    <p class="update-status-line" id="update-status-text"></p>
+    <p class="update-status-detail" id="update-status-detail" hidden></p>
+    <ul class="update-commits" id="update-commits" hidden></ul>
+    <p class="update-status-time" id="update-status-time" hidden></p>
+  </div>
   <p class="hint">업데이트는 깃허브에서 새 코드를 받아 적용한 뒤 봇을 재시작해요. 재시작·업데이트는 확인을 한 번 더 눌러야 실행돼요.</p>
 </section>"""
 
 ADMIN_STYLE_CSS = """#shutdown-card .big { font-size: 0.95rem; font-weight: 700; line-height: 1.4; }
 .confirm-box { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--danger); border-radius: 12px; background: var(--danger-bg); }
-.confirm-box p { font-weight: 700; font-size: 0.92rem; }"""
+.confirm-box p { font-weight: 700; font-size: 0.92rem; }
+.update-status { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--card-2); }
+.update-status.pending { border-color: rgba(255, 255, 255, 0.28); }
+.update-status.ok { border-color: rgba(74, 222, 128, 0.45); }
+.update-status.error { border-color: var(--danger); background: var(--danger-bg); }
+.update-status-line { font-size: 0.9rem; font-weight: 700; }
+.update-status-detail { margin-top: 4px; font-size: 0.82rem; color: var(--muted); word-break: break-word; }
+.update-commits { margin: 6px 0 0; padding-left: 18px; font-size: 0.82rem; color: var(--muted); }
+.update-commits li { margin: 2px 0; word-break: break-word; }
+.update-status-time { margin-top: 4px; font-size: 0.75rem; color: var(--muted); }"""
 
 ADMIN_SCRIPT_JS = """
+  // 웹 업데이트 진행 단계·결과를 관리 페이지에 계속 보여 준다 (토스트처럼 사라지지 않는다)
+  function renderLastUpdate(info) {
+    var box = $("update-status");
+    if (!box) { return; }
+    if (!info || !info.status || info.status === "idle") {
+      box.hidden = true;
+      box.className = "update-status";
+      return;
+    }
+    var status = String(info.status);
+    var text = info.message || "";
+    if (!text) {
+      if (status === "fetching") { text = "업데이트 확인 중..."; }
+      else if (status === "merging") { text = "새 버전 적용 중..."; }
+      else if (status === "restarting") { text = "업데이트 완료 · 재시작 중..."; }
+      else if (status === "up-to-date") { text = "이미 최신 버전이에요"; }
+      else if (status === "updated") { text = "업데이트 완료"; }
+      else if (status === "error") { text = "업데이트 실패"; }
+    }
+    box.hidden = false;
+    box.className = "update-status" + (
+      status === "error" ? " error" : ((status === "up-to-date" || status === "updated") ? " ok" : " pending")
+    );
+    setText("update-status-text", text);
+    var detail = $("update-status-detail");
+    if (detail) {
+      var detailText = info.detail ? String(info.detail) : "";
+      if (status === "error" && detailText) { detailText = "오류: " + detailText; }
+      detail.textContent = detailText;
+      detail.hidden = !detailText;
+    }
+    var list = $("update-commits");
+    if (list) {
+      list.replaceChildren();
+      var commits = info.commits || [];
+      commits.forEach(function (subject) {
+        var li = document.createElement("li");
+        li.textContent = String(subject);
+        list.appendChild(li);
+      });
+      list.hidden = commits.length === 0;
+    }
+    var timeEl = $("update-status-time");
+    if (timeEl) {
+      var stamp = info.updated_at_text ? ("🕒 " + info.updated_at_text) : "";
+      if (status === "updated" && info.version) {
+        stamp = "Bot UI " + info.version + (stamp ? " · " + stamp : "");
+      }
+      timeEl.textContent = stamp;
+      timeEl.hidden = !stamp;
+    }
+  }
+
   var pendingConfirm = null;
 
   function applyAdminParts(data) {
     if (data.authenticated !== true) { return; }
+    renderLastUpdate(data.last_update);
     setText("shutdown-text", data.last_shutdown_text);
 
     var bat = data.battery || {};
@@ -4326,6 +4938,8 @@ ADMIN_SCRIPT_JS = """
       return true;
     }
     if (payload.action === "update") {
+      // 확인을 누른 즉시 "확인 중..." 상태를 박스에 띄우고, 결과는 폴링으로 계속 받아 보여 준다
+      renderLastUpdate({ status: "fetching", message: "업데이트 확인 중..." });
       setSync("업데이트를 진행하고 있어요. 잠시만 기다려 주세요…", false);
       return true;
     }
