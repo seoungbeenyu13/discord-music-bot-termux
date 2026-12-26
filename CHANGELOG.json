@@ -2,6 +2,25 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v12.5",
+      "version": "12.5",
+      "tag": "업데이트",
+      "title": "[Bot UI 12.5] 🧊 리퀴드 글래스 · 실크 스프링 애니메이션 · 중앙 슬림 검색창 · 로그인 유지 · 가독성 개선",
+      "date": "2026-12-26",
+      "summary": "Apple Liquid Glass 표면과 부드러운 스프링 애니메이션으로 대시보드가 한층 매끄러워졌어요. PC에서는 검색창이 최대 520px로 슬림하게 가운데 정렬되고 검색 결과도 바로 아래에 이어 붙어요. 앨범 아트 배경은 더 진하게(블러는 연하게) 바꿨고 설정에서 블러 강도·배경 진하기·애니메이션 느낌(차분한·컴포트·활발한)을 직접 맞출 수 있어요. 봇을 업데이트하거나 재시작해도 Discord·관리자 로그인이 풀리지 않습니다.",
+      "changes": [
+        "중앙 슬림 검색창 — 데스크톱(1024px 초과)에서 상단 바를 3열 그리드(1fr · min(520px, …) · 1fr)로 바꿔 검색창과 붙어 있는 검색 결과 드롭다운(#search-results-card)을 최대 520px · 가운데 정렬로 표시. 1025~1360px 좁은 화면에서는 음성 채널 드롭다운·채널 입장 버튼과 겹치지 않도록 가운데 폭을 자동으로 줄이고, 폴더블·태블릿(641~1024px)과 모바일(≤640px)은 전체 폭 반응형 유지. 상단 바 z-index 25 · 드롭다운 z-index 60으로 NOW PLAYING·대기열 위에 떠서 가려지지 않음",
+        "Apple Liquid Glass — 카드·사이드바·상단 바·플레이어 바·검색창·검색 드롭다운·설정 모달·모바일 시트·탭 바에 backdrop-filter: blur(22px) saturate(165%)(-webkit-backdrop-filter 포함) 반투명 유리 표면과 inset 0 1px 0 rgba(255,255,255,0.14) 하이라이트·헤어라인 테두리를 적용. 다크 카드 rgba(18,20,26,0.72) · 라이트 카드 rgba(255,255,255,0.78) 바탕으로 글자가 또렷하게 읽힘",
+        "실크 스프링 애니메이션 — --ease-spring: cubic-bezier(0.22, 1, 0.36, 1)과 GPU 합성(transform·opacity)만 사용: 탭 패널 전환(panelIn 260ms, translateY 8px→0), 검색 결과 드롭다운(searchDropIn, scaleY(0.96) translateY(-4px)→1, 0), 설정 모달·모바일 시트 스케일·슬라이드, 버튼·카드 호버 들림(translateY(-1px))과 누름(scale(0.97)), 대기열·검색 결과 행 순차 페이드·슬라이드(rowIn, 35ms 스태거), 활성 탭 표시 전환. @media (prefers-reduced-motion: reduce)에서 모든 애니메이션·호버 들림 해제",
+        "애니메이션 느낌 3단계 — ⚙️ 설정에 차분한(calm, cubic-bezier(0.25, 0.1, 0.25, 1)) · 컴포트(comfort, 기본, cubic-bezier(0.22, 1, 0.36, 1)) · 활발한(lively, cubic-bezier(0.34, 1.56, 0.64, 1) · --motion-scale 1.05) 선택 버튼 추가. <html data-motion> 과 localStorage botui_motion_preset 으로 사용자별 저장하고 첫 화면 전 인라인 스크립트로 적용",
+        "설정 › 배경 효과 — 블러 강도(0~100%, 기본 42% → --ambient-blur 42px로 매핑)와 배경 진하기(0~100%, 다크 기본 60% · 라이트 기본 32% → --ambient-opacity 0.60/0.32) 라이브 슬라이더와 기본값 리셋 버튼 추가. localStorage botui_ambient_blur · botui_ambient_opacity 에 사용자별 저장하고 페이지 로드 때 즉시 적용",
+        "앰비언트 배경 조정 — '블러는 연하고 배경은 진하게': filter: blur(var(--ambient-blur, 42px)) saturate(1.7)로 블러 반지름 68px→42px, 다크 .ambient-layer.active opacity 0.60, 라이트 0.32 로 앨범 아트 색을 더 진하게",
+        "가독성·타이포그래피 — Pretendard 가변 웹폰트(jsdelivr CDN, CSP style-src·font-src 허용)를 대시보드·로그인 페이지에 연결하고 -webkit-font-smoothing: antialiased · -moz-osx-font-smoothing: grayscale 적용. 보조 글자 대비 상향(--muted #b8becb 다크 · #4b5160 라이트), 유리 위 제목류에 text-shadow: 0 1px 3px rgba(0,0,0,0.28)(라이트는 해제)",
+        "로그인 유지(중요 버그 수정) — ?업데이트·?재시작 뒤 Discord OAuth2 세션(_discord_sessions)이 메모리에만 있어 로그인이 풀리던 문제를 고쳐 Discord 세션과 관리자 세션을 .dashboard_sessions.json(0600 · 임시 파일 + os.replace 원자적 저장 · .gitignore)에 영속 저장. 만료된 세션은 불러오기·저장 때 정리하고, 로그아웃(/logout · /api/logout · /api/auth/logout)에서 저장 항목을 지우고 재사용을 막으며 토큰 값은 로그에 남기지 않음",
+        "ESC 로 오버레이 닫기 — 전역 keydown 핸들러 하나로 ① 설정 모달 → ② 모바일 Now Playing 시트 · 관리자 확인 상자 · 소식 상세 → ③ 통합 검색 결과 드롭다운 순으로 가장 위에 열린 것부터 Escape 로 닫힘"
+      ]
+    },
+    {
       "id": "v12.4",
       "version": "12.4",
       "tag": "업데이트",

@@ -12,3 +12,4 @@ cookies.txt
 .dashboard_secret
 .notices.json
 .uptime_history.json
+.dashboard_sessions.json

@@ -69,7 +69,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "12.4"
+DEFAULT_BOT_UI_VERSION = "12.5"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -102,7 +102,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(12.4)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(12.5)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -113,19 +113,19 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 12.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 12.5` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟓*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
 
 def format_startup_greeting(version: Optional[str] = None) -> str:
-    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟒*`"""
+    """봇 시작 환영 메시지. 예: `환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟓*`"""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"환영합니다 {format_bot_ui_brand(ver)}"
 
@@ -855,7 +855,7 @@ class ResolvedStreamEntry:
 STREAM_CACHE_TTL_SECONDS = 180
 STREAM_CACHE_MAX_ENTRIES = 32
 # 검색 결과 상위 몇 곡을 미리 풀지 / `+ 추가`가 진행 중인 미리 풀기를 기다려 주는 최대 시간
-SEARCH_PREFETCH_COUNT = 2
+SEARCH_PREFETCH_COUNT = 1
 PREFETCH_JOIN_TIMEOUT_SECONDS = 6.0
 _RESOLVED_STREAM_CACHE: "OrderedDict[str, Tuple[ResolvedStreamEntry, float]]" = OrderedDict()
 _RESOLVED_STREAM_CACHE_LOCK = threading.Lock()
@@ -2126,7 +2126,10 @@ def _search_results_from_ytdlp_flat(
 
 
 def extract_search_results_sync(
-    query: str, limit: int = MAX_SEARCH_RESULTS
+    query: str,
+    limit: int = MAX_SEARCH_RESULTS,
+    *,
+    allow_ytdlp_fallback: bool = True,
 ) -> List[Dict[str, Any]]:
     """웹 대시보드 검색용 — 유튜브 영상 검색 결과를 가벼운 dict 목록으로 돌려준다.
 
@@ -2134,6 +2137,9 @@ def extract_search_results_sync(
     1. TTL 10분·128개 인메모리 검색 캐시 (같은 검색어는 즉시 ~1ms)
     2. youtubei/v1/search 직통 POST (~0.5초, yt-dlp 초기화 없음)
     3. 위가 실패하거나 0건이면 yt-dlp flat 검색(`ytsearchN:`)으로 폴백
+
+    Bot UI 12.5: `allow_ytdlp_fallback=False` (실시간 타이핑 검색 live=1) 면
+    youtubei 직통만 쓰고 yt-dlp 프로세스는 전혀 띄우지 않는다.
     """
     text = (query or "").strip()
     if not text:
@@ -2154,7 +2160,7 @@ def extract_search_results_sync(
     except Exception as exc:
         logger.debug("직통 유튜브 검색 실패 — yt-dlp 폴백: %s", exc)
         results = []
-    if not results:
+    if not results and allow_ytdlp_fallback:
         try:
             results = _search_results_from_ytdlp_flat(text, count)
         except Exception as exc:
@@ -8608,24 +8614,40 @@ class MusicBot(commands.Bot):
         )
 
     async def search_tracks(
-        self, query: str, limit: int = MAX_SEARCH_RESULTS
+        self,
+        query: str,
+        limit: int = MAX_SEARCH_RESULTS,
+        *,
+        prefetch: bool = True,
+        live: bool = False,
     ) -> List[Dict[str, Any]]:
         """웹 대시보드 검색용 — 유튜브 검색 결과를 dict 목록으로 돌려준다.
 
-        Bot UI 12.3: 검색이 끝나면 상위 1~2곡의 오디오 스트림을 백그라운드에서 미리 풀어
+        Bot UI 12.3: 검색이 끝나면 상위 곡의 오디오 스트림을 백그라운드에서 미리 풀어
         `+ 추가`를 눌렀을 때 곧바로 재생할 수 있게 한다 (응답은 기다리지 않음).
+        Bot UI 12.5: `live=True`(타이핑 중 실시간 검색)나 `prefetch=False` 면
+        prefetch_track_stream(yt-dlp)을 전혀 띄우지 않고, youtubei 직통만 쓴다.
         """
         async with self._extract_semaphore:
-            results = await asyncio.to_thread(extract_search_results_sync, query, limit)
-        for item in (results or [])[:SEARCH_PREFETCH_COUNT]:
-            if not isinstance(item, dict):
-                continue
-            url = item.get("webpage_url") or item.get("url")
-            if url:
-                try:
-                    self._ensure_prefetch_task(str(url))
-                except RuntimeError:
-                    pass
+            if live:
+                results = await asyncio.to_thread(
+                    extract_search_results_sync,
+                    query,
+                    limit,
+                    allow_ytdlp_fallback=False,
+                )
+            else:
+                results = await asyncio.to_thread(extract_search_results_sync, query, limit)
+        if prefetch and not live:
+            for item in (results or [])[:SEARCH_PREFETCH_COUNT]:
+                if not isinstance(item, dict):
+                    continue
+                url = item.get("webpage_url") or item.get("url")
+                if url:
+                    try:
+                        self._ensure_prefetch_task(str(url))
+                    except RuntimeError:
+                        pass
         return results
 
     async def extract_tracks(self, query: str, requester: discord.abc.User) -> List[Track]:
@@ -11045,7 +11067,7 @@ class MusicBot(commands.Bot):
         await safe_send(ctx, embed=embed)
 
     async def handle_version(self, ctx: commands.Context) -> None:
-        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟒*`처럼 담백하게 보여준다."""
+        """현재 Bot UI 버전을 `𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟐.𝟓*`처럼 담백하게 보여준다."""
         await safe_send(ctx, content=format_bot_ui_brand())
 
     async def handle_recent_updates(self, ctx: commands.Context) -> None:

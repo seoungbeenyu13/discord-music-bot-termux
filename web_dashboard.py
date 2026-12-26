@@ -52,6 +52,11 @@ DASHBOARD_LOGOUT_PATH = "/logout"
 SESSION_COOKIE_NAME = "botui_dashboard_session"
 SESSION_TTL_SECONDS = 7 * 24 * 60 * 60          # 7일
 SESSION_MESSAGE_PREFIX = "botui-dashboard-session"
+# Bot UI 12.5: 봇 재시작(?업데이트 · ?재시작) 뒤에도 로그인이 풀리지 않도록
+# Discord OAuth2 세션·관리자 세션을 .dashboard_sessions.json 에 영속 저장한다 (0600 · gitignore)
+SESSIONS_FILENAME = ".dashboard_sessions.json"
+SESSIONS_STORE_VERSION = 1
+MAX_PERSISTED_DISCORD_SESSIONS = 500
 RANDOM_PASSWORD_BYTES = 12                      # token_urlsafe(12) → 16글자 랜덤 비밀번호
 
 AUTO_REFRESH_SECONDS = 1.5
@@ -65,7 +70,7 @@ WEB_REQUESTER_NAME = "웹 대시보드"
 # Bot UI 12.3: Discord 로그인 사용자가 음성 채널에 없을 때 `+ 추가`를 막는 안내 문구
 VOICE_CHANNEL_REQUIRED_FOR_ADD_MESSAGE = "먼저 음성 채널에 들어가 주세요!"
 # Bot UI 12.3: 검색 응답 직후 앞의 몇 곡을 미리 풀지 (응답은 기다리지 않음)
-SEARCH_PREFETCH_COUNT = 2
+SEARCH_PREFETCH_COUNT = 1
 ALLOWED_MEDIA_HOSTS = ("youtube.com", "youtu.be")
 
 # 로그인 실패 시 무차별 대입을 늦추는 짧은 지연(초). 테스트에서는 0으로 바꿔요.
@@ -121,8 +126,8 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": (
-        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-        "connect-src 'self'; img-src 'self' data: https:; form-action 'self'; "
+        "default-src 'none'; style-src 'unsafe-inline' https://cdn.jsdelivr.net; script-src 'unsafe-inline'; "
+        "connect-src 'self' https://cdn.jsdelivr.net; img-src 'self' data: https:; font-src https://cdn.jsdelivr.net data:; form-action 'self'; "
         "base-uri 'none'; frame-ancestors 'none'"
     ),
 }
@@ -311,6 +316,33 @@ def resolve_notices_path(base_dir: Optional[str] = None) -> str:
     """관리자가 작성한 소식 `.notices.json` 경로. 기본은 `web_dashboard.py` 옆 폴더예요."""
     root = base_dir or os.path.dirname(os.path.abspath(__file__))
     return os.path.join(root, NOTICES_FILENAME)
+
+
+def resolve_sessions_path(base_dir: Optional[str] = None) -> str:
+    """Bot UI 12.5: 로그인 세션 영속 파일 `.dashboard_sessions.json` 경로.
+
+    기본은 `.dashboard_secret` 과 같은 폴더(봇 저장소)이고 `.gitignore` 에 들어 있어
+    깃허브에 올라가지 않는다.
+    """
+    root = base_dir or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(root, SESSIONS_FILENAME)
+
+
+def hash_session_token(token: Optional[str]) -> str:
+    """세션 토큰 원문 대신 저장·비교할 SHA-256 해시 (파일에 토큰 원문을 쓰지 않는다)."""
+    if not token or not isinstance(token, str):
+        return ""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def session_token_expiry(token: Optional[str]) -> int:
+    """`만료시각.서명` 토큰에서 만료시각(epoch 초)을 꺼낸다. 형식이 아니면 0."""
+    if not token or not isinstance(token, str):
+        return 0
+    expiry_text, dot, _signature = token.partition(".")
+    if not dot or not expiry_text.isdigit():
+        return 0
+    return int(expiry_text)
 
 
 def format_kst_date(epoch: Optional[float] = None) -> str:
@@ -2663,8 +2695,31 @@ def normalize_search_item(item: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-async def perform_search(bot: Any, query: Any, limit: int = SEARCH_RESULT_LIMIT) -> List[Dict[str, Any]]:
-    """유튜브 flat 검색 — 최대 `limit`곡을 돌려준다 (타임아웃 포함)."""
+def _search_supports_live_options(searcher: Any) -> bool:
+    """`search_tracks(query, limit, prefetch=..., live=...)` 키워드를 받는지 확인한다."""
+    try:
+        sig = inspect.signature(searcher)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return True
+    return "prefetch" in params and "live" in params
+
+
+async def perform_search(
+    bot: Any,
+    query: Any,
+    limit: int = SEARCH_RESULT_LIMIT,
+    *,
+    live: bool = False,
+) -> List[Dict[str, Any]]:
+    """유튜브 flat 검색 — 최대 `limit`곡을 돌려준다 (타임아웃 포함).
+
+    Bot UI 12.5: `live=True` (타이핑 중 디바운스 검색, `/api/search?live=1`) 면
+    prefetch_track_stream 을 전혀 띄우지 않는다 (yt-dlp 프로세스 0개).
+    수동 검색(Enter·검색 버튼)도 상위 1곡만 미리 풀어 Termux 부담을 줄인다.
+    """
     text = query.strip() if isinstance(query, str) else ""
     if not text:
         raise ActionError("검색어를 입력해 주세요.", 400)
@@ -2674,17 +2729,31 @@ async def perform_search(bot: Any, query: Any, limit: int = SEARCH_RESULT_LIMIT)
     searcher = getattr(bot, "search_tracks", None)
     try:
         if callable(searcher):
-            raw = await asyncio.wait_for(
-                searcher(text, limit), timeout=SEARCH_TIMEOUT_SECONDS
-            )
+            if live and _search_supports_live_options(searcher):
+                raw = await asyncio.wait_for(
+                    searcher(text, limit, prefetch=False, live=True),
+                    timeout=SEARCH_TIMEOUT_SECONDS,
+                )
+            else:
+                raw = await asyncio.wait_for(
+                    searcher(text, limit), timeout=SEARCH_TIMEOUT_SECONDS
+                )
         else:
             sync_search = getattr(bot_mod, "extract_search_results_sync", None)
             if not callable(sync_search):
                 raise ActionError("검색 기능을 사용할 수 없어요.", 500)
-            raw = await asyncio.wait_for(
-                asyncio.to_thread(sync_search, text, limit),
-                timeout=SEARCH_TIMEOUT_SECONDS,
-            )
+            if live:
+                raw = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        sync_search, text, limit, allow_ytdlp_fallback=False
+                    ),
+                    timeout=SEARCH_TIMEOUT_SECONDS,
+                )
+            else:
+                raw = await asyncio.wait_for(
+                    asyncio.to_thread(sync_search, text, limit),
+                    timeout=SEARCH_TIMEOUT_SECONDS,
+                )
     except asyncio.TimeoutError:
         raise ActionError("검색 시간이 초과됐어요. 잠시 후 다시 시도해 주세요.", 504)
     except ActionError:
@@ -2701,9 +2770,11 @@ async def perform_search(bot: Any, query: Any, limit: int = SEARCH_RESULT_LIMIT)
             results.append(normalized)
         if len(results) >= limit:
             break
-    # Bot UI 12.3: 검색이 끝나면 상위 1~2곡의 스트림을 백그라운드에서 미리 풀어 둔다.
-    # (응답은 절대 기다리지 않는다 — 실패해도 조용히 무시)
-    _schedule_search_prefetch(bot, results)
+    # Bot UI 12.5: 실시간 타이핑 검색(live=1)은 prefetch_track_stream 을 절대 띄우지 않는다.
+    # (매 키 입력마다 yt-dlp 프로세스가 뜨면 유튜브 봇 감지·안드로이드 signal 9 종료를 부른다)
+    # 수동 제출 검색도 상위 1곡(SEARCH_PREFETCH_COUNT = 1)만 미리 풀고 응답은 기다리지 않는다.
+    if not live:
+        _schedule_search_prefetch(bot, results)
     return results
 
 
@@ -2723,7 +2794,7 @@ def _discard_search_prefetch_task(task: asyncio.Task) -> None:
 def _schedule_search_prefetch(
     bot: Any, results: Sequence[Dict[str, Any]]
 ) -> None:
-    """검색 결과 상위 1~2곡의 오디오 스트림을 미리 푸는 코루틴을 백그라운드로 띄운다.
+    """검색 결과 상위 1곡(SEARCH_PREFETCH_COUNT)의 오디오 스트림을 미리 푸는 코루틴을 백그라운드로 띄운다.
 
     봇이 prefetch_track_stream 을 제공하지 않으면 아무 일도 하지 않는다.
     검색 응답을 막지 않도록 기다리지 않고, 실패·취소는 조용히 무시한다.
@@ -3034,6 +3105,7 @@ class DashboardServer:
         environ=None,
         notices_path: Optional[str] = None,
         changelog_path: Optional[str] = None,
+        sessions_path: Optional[str] = None,
     ) -> None:
         self.bot = bot
         self.host = host if host is not None else resolve_dashboard_host(environ)
@@ -3045,8 +3117,17 @@ class DashboardServer:
             os.path.dirname(os.path.abspath(self.secret_path))
         )
         self.changelog_path = changelog_path or resolve_changelog_path()
+        # Bot UI 12.5: 로그인 세션 영속 저장 파일 (같은 폴더 · .gitignore · 0600)
+        self.sessions_path = sessions_path or resolve_sessions_path(
+            os.path.dirname(os.path.abspath(self.secret_path))
+        )
         # Discord OAuth2 서버 세션 저장소 (쿠키에는 임의 토큰만, access token 은 저장·노출하지 않는다)
         self._discord_sessions: Dict[str, Dict[str, Any]] = {}
+        # Bot UI 12.5: 관리자 세션(토큰 해시 → 만료) · 로그아웃으로 취소된 해시
+        self._admin_sessions: Dict[str, Dict[str, Any]] = {}
+        self._revoked_admin_sessions: Dict[str, int] = {}
+        # 봇이 재시작돼도 로그인이 유지되도록 디스크에서 유효한 세션을 불러온다
+        self._load_persisted_sessions()
         self._password: Optional[str] = password
         self._password_created = False
         self._password_from_env = False
@@ -3198,6 +3279,8 @@ class DashboardServer:
         app.router.add_get("/api/auth/login", self.handle_discord_login)
         app.router.add_get("/api/auth/callback", self.handle_discord_callback)
         app.router.add_post("/api/logout", self.handle_api_logout)
+        # Bot UI 12.5: /api/auth/logout 별칭도 같은 로그아웃 처리를 한다
+        app.router.add_post("/api/auth/logout", self.handle_api_logout)
         return app
 
     async def start(self) -> bool:
@@ -3277,7 +3360,7 @@ class DashboardServer:
         )
 
     async def handle_login_page(self, request: web.Request) -> web.StreamResponse:
-        if is_authenticated(request):
+        if self.is_admin_authenticated(request):
             raise web.HTTPFound("/")
         return self._login_response()
 
@@ -3297,6 +3380,8 @@ class DashboardServer:
                 error="비밀번호가 맞지 않아요. 다시 입력해 주세요.", status=401
             )
         token = create_session_token(secret)
+        # Bot UI 12.5: 봇이 재시작돼도 관리자 로그인이 풀리지 않도록 세션을 디스크에 저장한다
+        self.register_admin_session(token)
         # 쿠키를 실을 수 있게 HTTPSeeOther 대신 303 Response 를 돌려준다
         response = web.Response(status=303, headers={"Location": "/"})
         response.set_cookie(
@@ -3312,6 +3397,7 @@ class DashboardServer:
 
     async def handle_logout(self, request: web.Request) -> web.StreamResponse:
         self._discard_discord_session(request)
+        self.discard_admin_session(request)
         response = web.Response(
             status=303, headers={"Location": DASHBOARD_LOGIN_PATH}
         )
@@ -3413,7 +3499,7 @@ class DashboardServer:
 
     async def handle_notice_create(self, request: web.Request) -> web.Response:
         """관리자 전용 — 소식(공지/업데이트)을 `.notices.json` 에 추가한다."""
-        if not is_authenticated(request):
+        if not self.is_admin_authenticated(request):
             return _error_response("관리자 로그인이 필요해요.", 401)
         data, error = await self._read_json_object(request)
         if error is not None:
@@ -3468,7 +3554,7 @@ class DashboardServer:
 
     async def handle_notice_delete(self, request: web.Request) -> web.Response:
         """관리자 전용 — 관리자가 쓴 소식(.notices.json)만 삭제한다."""
-        if not is_authenticated(request):
+        if not self.is_admin_authenticated(request):
             return _error_response("관리자 로그인이 필요해요.", 401)
         notice_id = str(request.match_info.get("notice_id") or "").strip()
         if not notice_id:
@@ -3492,9 +3578,133 @@ class DashboardServer:
             }
         )
 
-    # ----- Discord OAuth2 세션 -----
-    def _prune_discord_sessions(self) -> None:
+    # ----- Bot UI 12.5: 세션 영속 저장 (.dashboard_sessions.json · 0600 · 원자적 쓰기) -----
+    def _load_persisted_sessions(self) -> None:
+        """봇 재시작 뒤에도 로그인이 유지되도록 저장된 세션을 불러온다.
+
+        만료된 항목은 불러오면서 정리한다. 토큰 원문은 로그에 남기지 않는다.
+        """
+        path = self.sessions_path
         now = time.time()
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, TypeError):
+            logger.warning("대시보드 세션 파일을 읽지 못했어요 — 빈 세션으로 시작합니다")
+            return
+        if not isinstance(data, dict):
+            return
+        pruned = False
+        discord_raw = data.get("discord_sessions")
+        if isinstance(discord_raw, dict):
+            for token, session in discord_raw.items():
+                if (
+                    not isinstance(token, str)
+                    or not token
+                    or not isinstance(session, dict)
+                ):
+                    continue
+                try:
+                    expires = float(session.get("expires_at") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if expires <= now:
+                    pruned = True
+                    continue
+                user = session.get("user")
+                guild_ids = session.get("guild_ids")
+                try:
+                    created = float(session.get("created_at") or now)
+                except (TypeError, ValueError):
+                    created = now
+                self._discord_sessions[token] = {
+                    "user": dict(user) if isinstance(user, dict) else {},
+                    "guild_ids": None
+                    if guild_ids is None
+                    else [str(gid) for gid in guild_ids],
+                    "created_at": created,
+                    "expires_at": expires,
+                }
+        admin_raw = data.get("admin_sessions")
+        if isinstance(admin_raw, dict):
+            for token_hash, session in admin_raw.items():
+                if not isinstance(token_hash, str) or not isinstance(session, dict):
+                    continue
+                try:
+                    expires = float(session.get("expires_at") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if expires <= now:
+                    pruned = True
+                    continue
+                try:
+                    created = float(session.get("created_at") or now)
+                except (TypeError, ValueError):
+                    created = now
+                self._admin_sessions[token_hash] = {
+                    "created_at": created,
+                    "expires_at": expires,
+                }
+        revoked_raw = data.get("revoked_admin")
+        if isinstance(revoked_raw, dict):
+            for token_hash, expires in revoked_raw.items():
+                if not isinstance(token_hash, str):
+                    continue
+                try:
+                    expiry = float(expires or 0)
+                except (TypeError, ValueError):
+                    continue
+                if expiry <= now:
+                    pruned = True
+                    continue
+                self._revoked_admin_sessions[token_hash] = int(expiry)
+        if pruned:
+            self._save_persisted_sessions()
+
+    def _save_persisted_sessions(self) -> bool:
+        """세션을 `.dashboard_sessions.json` 에 원자적으로 저장한다 (0600 권한).
+
+        임시 파일에 쓴 뒤 `os.replace` 로 바꿔 끼운다. 실패해도 예외를 밖으로 내지 않고,
+        로그에는 토큰 값을 절대 남기지 않는다.
+        """
+        payload = {
+            "version": SESSIONS_STORE_VERSION,
+            "discord_sessions": dict(self._discord_sessions),
+            "admin_sessions": dict(self._admin_sessions),
+            "revoked_admin": dict(self._revoked_admin_sessions),
+        }
+        path = self.sessions_path
+        tmp_path = f"{path}.{os.getpid()}.tmp"
+        try:
+            directory = os.path.dirname(os.path.abspath(path)) or "."
+            os.makedirs(directory, exist_ok=True)
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, path)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+            return True
+        except OSError:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            logger.warning("대시보드 세션 파일을 저장하지 못했어요")
+            return False
+
+    def _prune_persisted_sessions(self) -> bool:
+        """만료된 Discord · 관리자 세션과 취소 기록을 정리한다 (바뀐 게 있으면 저장)."""
+        now = time.time()
+        changed = False
         expired = [
             token
             for token, session in self._discord_sessions.items()
@@ -3502,12 +3712,36 @@ class DashboardServer:
         ]
         for token in expired:
             self._discord_sessions.pop(token, None)
+            changed = True
+        expired_admin = [
+            token_hash
+            for token_hash, session in self._admin_sessions.items()
+            if float(session.get("expires_at") or 0) <= now
+        ]
+        for token_hash in expired_admin:
+            self._admin_sessions.pop(token_hash, None)
+            changed = True
+        expired_revoked = [
+            token_hash
+            for token_hash, expiry in self._revoked_admin_sessions.items()
+            if float(expiry or 0) <= now
+        ]
+        for token_hash in expired_revoked:
+            self._revoked_admin_sessions.pop(token_hash, None)
+            changed = True
+        if changed:
+            self._save_persisted_sessions()
+        return changed
+
+    # ----- Discord OAuth2 세션 -----
+    def _prune_discord_sessions(self) -> None:
+        self._prune_persisted_sessions()
 
     def create_discord_session(
         self, user: Dict[str, Any], guild_ids: Optional[List[str]] = None
     ) -> str:
         """서버 세션을 만들고 쿠키에 넣을 임의 토큰을 돌려준다 (access token 은 버린다)."""
-        self._prune_discord_sessions()
+        self._prune_persisted_sessions()
         token = secrets_module.token_urlsafe(32)
         now = time.time()
         self._discord_sessions[token] = {
@@ -3516,26 +3750,81 @@ class DashboardServer:
             "created_at": now,
             "expires_at": now + DISCORD_SESSION_TTL_SECONDS,
         }
-        if len(self._discord_sessions) > 500:
+        if len(self._discord_sessions) > MAX_PERSISTED_DISCORD_SESSIONS:
             oldest = sorted(
                 self._discord_sessions.items(),
                 key=lambda item: float(item[1].get("created_at") or 0),
             )
-            for old_token, _session in oldest[: len(self._discord_sessions) - 500]:
+            for old_token, _session in oldest[
+                : len(self._discord_sessions) - MAX_PERSISTED_DISCORD_SESSIONS
+            ]:
                 self._discord_sessions.pop(old_token, None)
+        # Bot UI 12.5: 봇이 재시작돼도 로그인이 유지되도록 즉시 디스크에 남긴다
+        self._save_persisted_sessions()
         return token
 
     def get_discord_session(self, request: web.Request) -> Optional[Dict[str, Any]]:
         token = request.cookies.get(DISCORD_SESSION_COOKIE_NAME)
         if not token:
             return None
-        self._prune_discord_sessions()
+        self._prune_persisted_sessions()
         return self._discord_sessions.get(token)
 
     def _discard_discord_session(self, request: web.Request) -> None:
         token = request.cookies.get(DISCORD_SESSION_COOKIE_NAME)
-        if token:
-            self._discord_sessions.pop(token, None)
+        if token and self._discord_sessions.pop(token, None) is not None:
+            self._save_persisted_sessions()
+
+    # ----- Bot UI 12.5: 관리자 세션 영속 저장 -----
+    def register_admin_session(
+        self, token: str, *, now: Optional[float] = None
+    ) -> None:
+        """로그인 때 발급한 관리자 세션 토큰을 해시로 저장소에 등록한다."""
+        token_hash = hash_session_token(token)
+        if not token_hash:
+            return
+        current = time.time() if now is None else float(now)
+        expiry = session_token_expiry(token) or int(current + SESSION_TTL_SECONDS)
+        self._revoked_admin_sessions.pop(token_hash, None)
+        self._admin_sessions[token_hash] = {
+            "created_at": int(current),
+            "expires_at": int(expiry),
+        }
+        self._save_persisted_sessions()
+
+    def is_admin_authenticated(self, request: web.Request) -> bool:
+        """서명이 맞는 관리자 쿠키인지 확인하고 영속 저장소와 대조한다."""
+        if not is_authenticated(request):
+            return False
+        token = request.cookies.get(SESSION_COOKIE_NAME) or ""
+        token_hash = hash_session_token(token)
+        if not token_hash:
+            return False
+        if token_hash in self._revoked_admin_sessions:
+            return False
+        if token_hash not in self._admin_sessions:
+            # Bot UI 12.5 이전에 발급돼 아직 쿠키가 남아 있는 세션은 첫 사용 때 편입한다
+            expiry = session_token_expiry(token)
+            if expiry > time.time():
+                self._admin_sessions[token_hash] = {
+                    "created_at": int(time.time()),
+                    "expires_at": expiry,
+                }
+                self._save_persisted_sessions()
+        return True
+
+    def discard_admin_session(self, request: web.Request) -> None:
+        """로그아웃 — 관리자 세션을 저장소에서 지우고 재사용을 막는다."""
+        token = request.cookies.get(SESSION_COOKIE_NAME) or ""
+        token_hash = hash_session_token(token)
+        if not token_hash:
+            return
+        removed = self._admin_sessions.pop(token_hash, None) is not None
+        expiry = session_token_expiry(token)
+        if expiry > time.time():
+            self._revoked_admin_sessions[token_hash] = expiry
+        if removed or token_hash in self._revoked_admin_sessions:
+            self._save_persisted_sessions()
 
     def discord_user_payload(self, request: web.Request) -> Optional[Dict[str, str]]:
         """`GET /api/status.user` — 로그인한 Discord 사용자 최소 정보 (토큰 없음)."""
@@ -3674,6 +3963,7 @@ class DashboardServer:
     async def handle_api_logout(self, request: web.Request) -> web.Response:
         """관리자 세션 + Discord 세션을 모두 지운다 (설정 모달의 로그아웃 버튼)."""
         self._discard_discord_session(request)
+        self.discard_admin_session(request)
         response = json_response({"ok": True, "message": "로그아웃했어요."})
         response.del_cookie(SESSION_COOKIE_NAME, path="/")
         response.del_cookie(DISCORD_SESSION_COOKIE_NAME, path="/")
@@ -3700,13 +3990,13 @@ class DashboardServer:
             )
             return web.Response(text=page, content_type="text/html", charset="utf-8")
         page = render_dashboard_html(
-            version_text, authenticated=is_authenticated(request), bot_name=bot_name
+            version_text, authenticated=self.is_admin_authenticated(request), bot_name=bot_name
         )
         return web.Response(text=page, content_type="text/html", charset="utf-8")
 
     # ----- API -----
     async def handle_status(self, request: web.Request) -> web.Response:
-        authenticated = is_authenticated(request)
+        authenticated = self.is_admin_authenticated(request)
         guild_id = coerce_guild_id(request.query.get("guild_id"))
         visible_guild_ids = self.visible_guild_ids_for(request)
         # Bot UI 12.1: Discord 로그인 사용자의 현재 음성 채널을 그 사람에게만 내려 준다
@@ -3733,9 +4023,9 @@ class DashboardServer:
             payload["last_update"] = self.get_last_update()
         return json_response(payload)
 
-    async def _serve_search(self, query: Any) -> web.Response:
+    async def _serve_search(self, query: Any, *, live: bool = False) -> web.Response:
         try:
-            results = await perform_search(self.bot, query)
+            results = await perform_search(self.bot, query, live=live)
         except ActionError as exc:
             return _error_response(exc.message, exc.status)
         text = query.strip() if isinstance(query, str) else ""
@@ -3745,12 +4035,20 @@ class DashboardServer:
                 "query": text,
                 "results": results,
                 "limit": SEARCH_RESULT_LIMIT,
+                "live": bool(live),
             }
         )
 
     async def handle_search_get(self, request: web.Request) -> web.Response:
         query = request.query.get("q") or request.query.get("query") or ""
-        return await self._serve_search(query)
+        # Bot UI 12.5: 타이핑 중 디바운스 실시간 검색은 live=1 — prefetch_track_stream 을 띄우지 않는다
+        live = str(request.query.get("live") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        return await self._serve_search(query, live=live)
 
     async def handle_search_post(self, request: web.Request) -> web.Response:
         if (request.content_type or "").lower() != "application/json":
@@ -3763,7 +4061,10 @@ class DashboardServer:
             return _error_response("요청을 읽지 못했어요.", 400)
         if not isinstance(data, dict):
             return _error_response("JSON 객체가 필요해요.", 400)
-        return await self._serve_search(data.get("query") or data.get("q") or "")
+        live = bool(data.get("live"))
+        return await self._serve_search(
+            data.get("query") or data.get("q") or "", live=live
+        )
 
     async def handle_action(self, request: web.Request) -> web.Response:
         if (request.content_type or "").lower() != "application/json":
@@ -3783,7 +4084,7 @@ class DashboardServer:
             return _error_response("알 수 없는 액션이에요.", 400)
 
         # 스킵·일시정지/재개·나가기·입장·담기·반복·볼륨·대기열은 공개, 재시작·업데이트는 관리자 로그인 전용
-        if action in EVENT_LOOP_ACTIONS and not is_authenticated(request):
+        if action in EVENT_LOOP_ACTIONS and not self.is_admin_authenticated(request):
             return _error_response("관리자 로그인이 필요해요.", 401)
 
         try:
@@ -3851,7 +4152,7 @@ class DashboardServer:
                 skip_snapshot = action == "volume" and bool(data.get("quiet"))
                 if not skip_snapshot:
                     try:
-                        status_authenticated = is_authenticated(request)
+                        status_authenticated = self.is_admin_authenticated(request)
                         status_user = self.discord_user_payload(request)
                         status_payload = await asyncio.to_thread(
                             build_status_payload,
@@ -3919,7 +4220,7 @@ class DashboardServer:
     def _ws_client_context(self, request: web.Request) -> Dict[str, Any]:
         user = self.discord_user_payload(request) or {}
         return {
-            "authenticated": is_authenticated(request),
+            "authenticated": self.is_admin_authenticated(request),
             "visible_guild_ids": self.visible_guild_ids_for(request),
             "discord_user_id": user.get("id") or None,
             # 이 클라이언트가 실시간으로 보고 있는 서버 (None = 아직 구독 전)
@@ -4270,6 +4571,8 @@ LOGIN_PAGE_HTML = """<!DOCTYPE html>
 <meta name="color-scheme" content="dark">
 <meta name="robots" content="noindex, nofollow">
 <title>Bot UI 대시보드 · 관리자 로그인</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <style>
 :root {
   color-scheme: dark;
@@ -4280,7 +4583,8 @@ LOGIN_PAGE_HTML = """<!DOCTYPE html>
 html, body { height: 100%; }
 body {
   margin: 0; display: flex; align-items: center; justify-content: center;
-  padding: 20px; font-family: system-ui, -apple-system, "Noto Sans KR", "Apple SD Gothic Neo", sans-serif;
+  padding: 20px; font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
   background: var(--bg); color: var(--text); line-height: 1.5;
 }
 .login-card {
@@ -4335,6 +4639,8 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
 <meta name="theme-color" content="#0b0b0c">
 <meta name="robots" content="noindex, nofollow">
 <title>__BOT_NAME__ 대시보드</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <script>
 (function () {
   "use strict";
@@ -4347,9 +4653,14 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
     }
     document.documentElement.setAttribute("data-theme", resolved);
     document.documentElement.setAttribute("data-theme-pref", pref);
+    // Bot UI 12.5: 애니메이션 느낌(차분한 · 컴포트 · 활발한)을 첫 화면 전에 적용한다
+    var motion = window.localStorage.getItem("botui_motion_preset") || "comfort";
+    if (motion !== "calm" && motion !== "lively") { motion = "comfort"; }
+    document.documentElement.setAttribute("data-motion", motion);
   } catch (err) {
     document.documentElement.setAttribute("data-theme", "dark");
     document.documentElement.setAttribute("data-theme-pref", "dark");
+    document.documentElement.setAttribute("data-motion", "comfort");
   }
 })();
 </script>
@@ -4357,22 +4668,29 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
 :root {
   color-scheme: dark;
   --bg: #0b0b0c; --side: #0f0f10; --card: #141416; --card-2: #1a1a1e; --card-3: #202025;
-  --text: #f5f5f7; --muted: #9b9ba3; --muted-2: #6f6f78;
+  --text: #f5f5f7; --muted: #b8becb; --muted-2: #8a919f;
   --border: rgba(255,255,255,0.08); --border-strong: rgba(255,255,255,0.16);
   --white: #ffffff; --ink: #09090b;
   --ok: #34d399; --warn: #fbbf24; --danger: #f87171; --danger-bg: rgba(248,113,113,0.12);
   --radius: 14px; --side-w: 220px; --player-h: 72px;
+  /* Bot UI 12.5: Apple Liquid Glass 표면 · 스프링 곡선 · 애니메이션 느낌(기본 컴포트) */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-scale: 1;
+  --glass-blur: blur(22px) saturate(165%);
+  --glass-highlight: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 0 0 1px rgba(255,255,255,0.06), 0 12px 32px rgba(0,0,0,0.28);
+  --glass-border: rgba(255,255,255,0.10);
   /* 표면·배경 (Bot UI 12.0 테마 변수 — 라이트 모드에서 아래 [data-theme="light"] 가 덮어쓴다) */
   --notice-red: #ff3b30;
-  --surface-card: rgba(24,24,27,0.72);
-  --surface-sidebar: rgba(13,13,14,0.82);
-  --surface-topbar: rgba(11,11,12,0.84);
-  --surface-topbar-solid: rgba(11,11,12,0.96);
-  --surface-player: rgba(15,15,16,0.92);
-  --surface-header: rgba(11,11,12,0.82);
-  --surface-tabbar: rgba(11,11,12,0.97);
-  --surface-mini: rgba(24,24,28,0.86);
-  --surface-sheet: #161618;
+  --surface-card: rgba(18,20,26,0.72);
+  --surface-sidebar: rgba(14,15,20,0.78);
+  --surface-topbar: rgba(11,12,16,0.78);
+  --surface-topbar-solid: rgba(11,12,16,0.96);
+  --surface-player: rgba(14,15,20,0.74);
+  --surface-header: rgba(11,12,16,0.78);
+  --surface-tabbar: rgba(11,12,16,0.9);
+  --surface-mini: rgba(18,20,26,0.78);
+  --surface-sheet: rgba(20,22,28,0.86);
+  --surface-modal: rgba(22,24,30,0.74);
   --surface-hover: rgba(255,255,255,0.05);
   --surface-hover-2: rgba(255,255,255,0.07);
   --surface-tint: rgba(255,255,255,0.09);
@@ -4389,26 +4707,40 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --shadow-mini: 0 8px 22px rgba(0,0,0,0.42);
   --shadow-sheet: 0 -18px 50px rgba(0,0,0,0.55);
   /* Bot UI 12.4: 검색창에 이어 붙는 결과 드롭다운 표면 */
-  --surface-dropdown: rgba(20,20,23,0.97);
+  --surface-dropdown: rgba(18,20,26,0.86);
   --shadow-dropdown: 0 18px 42px rgba(0,0,0,0.55);
+}
+/* Bot UI 12.5: 애니메이션 느낌 3단계 — 차분한 / 컴포트(기본) / 활발한 */
+[data-motion="calm"] {
+  --ease-spring: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --motion-scale: 1;
+}
+[data-motion="comfort"] {
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-scale: 1;
+}
+[data-motion="lively"] {
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --motion-scale: 1.05;
 }
 [data-theme="light"] {
   color-scheme: light;
   --bg: #f3f4f6; --side: #ffffff; --card: #ffffff; --card-2: #f4f5f7; --card-3: #eceef1;
-  --text: #111214; --muted: #5b6170; --muted-2: #878d99;
+  --text: #111214; --muted: #4b5160; --muted-2: #7a818e;
   --border: rgba(17,18,20,0.08); --border-strong: rgba(17,18,20,0.18);
   --white: #141518; --ink: #ffffff;
   --ok: #15803d; --warn: #b45309; --danger: #dc2626; --danger-bg: rgba(220,38,38,0.08);
   --notice-red: #ef4444;
-  --surface-card: #ffffff;
-  --surface-sidebar: rgba(255,255,255,0.96);
-  --surface-topbar: rgba(247,248,250,0.9);
+  --surface-card: rgba(255,255,255,0.78);
+  --surface-sidebar: rgba(255,255,255,0.82);
+  --surface-topbar: rgba(248,249,251,0.76);
   --surface-topbar-solid: rgba(247,248,250,0.98);
-  --surface-player: rgba(255,255,255,0.96);
-  --surface-header: rgba(247,248,250,0.92);
-  --surface-tabbar: rgba(255,255,255,0.98);
-  --surface-mini: rgba(255,255,255,0.96);
-  --surface-sheet: #ffffff;
+  --surface-player: rgba(255,255,255,0.78);
+  --surface-header: rgba(247,248,250,0.82);
+  --surface-tabbar: rgba(255,255,255,0.88);
+  --surface-mini: rgba(255,255,255,0.82);
+  --surface-sheet: rgba(255,255,255,0.9);
+  --surface-modal: rgba(255,255,255,0.82);
   --surface-hover: rgba(17,18,20,0.05);
   --surface-hover-2: rgba(17,18,20,0.07);
   --surface-tint: rgba(17,18,20,0.06);
@@ -4422,17 +4754,20 @@ DASHBOARD_PAGE_HTML = """<!DOCTYPE html>
   --backdrop: rgba(17,18,20,0.32);
   --shadow: 0 10px 28px rgba(17,18,20,0.14);
   --shadow-sm: 0 4px 12px rgba(17,18,20,0.16);
-  --surface-dropdown: #ffffff;
+  --surface-dropdown: rgba(255,255,255,0.88);
   --shadow-dropdown: 0 16px 36px rgba(17,18,20,0.16);
   --shadow-mini: 0 8px 22px rgba(17,18,20,0.12);
   --shadow-sheet: 0 -18px 50px rgba(17,18,20,0.18);
+  --glass-highlight: inset 0 1px 0 rgba(255,255,255,0.85), inset 0 0 0 1px rgba(17,18,20,0.04), 0 12px 32px rgba(17,18,20,0.12);
+  --glass-border: rgba(17,18,20,0.08);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { height: 100%; }
 body {
   margin: 0; min-height: 100%; background: var(--bg); color: var(--text); line-height: 1.45;
-  font-family: system-ui, -apple-system, "Noto Sans KR", "Apple SD Gothic Neo", sans-serif;
+  font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
   -webkit-text-size-adjust: 100%; overflow-x: hidden;
 }
 button, input, select { font-family: inherit; }
@@ -4443,11 +4778,11 @@ h2, h3, p { margin: 0; }
 .ambient-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: var(--bg); }
 .ambient-layer {
   position: absolute; inset: -10%; background-size: cover; background-position: center;
-  transform: scale(1.2); filter: blur(68px) saturate(1.65); opacity: 0;
-  transition: opacity 0.9s ease; will-change: opacity; pointer-events: none;
+  transform: scale(1.2); filter: blur(var(--ambient-blur, 42px)) saturate(1.7); opacity: 0;
+  transition: opacity 0.9s ease, filter 0.12s linear; will-change: opacity; pointer-events: none;
 }
-/* Bot UI 12.4: 앨범 아트 색을 더 진하고 선명하게 뒤 배경에 깔아 준다 */
-.ambient-layer.active { opacity: 0.55; }
+/* Bot UI 12.5: 블러는 연하게(기본 42px) · 배경은 진하게(다크 0.60 · 라이트 0.32) — 설정 슬라이더로 실시간 조절 */
+.ambient-layer.active { opacity: var(--ambient-opacity, 0.60); }
 .ambient-scrim {
   position: absolute; inset: 0; pointer-events: none;
   background: var(--scrim);
@@ -4458,7 +4793,10 @@ h2, h3, p { margin: 0; }
   position: fixed; inset: 0 auto var(--player-h, 72px) 0; z-index: 20; width: var(--side-w); flex: 0 0 var(--side-w);
   display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 16px;
   max-height: calc(100vh - var(--player-h, 72px)); overflow: hidden;
-  background: var(--surface-sidebar); backdrop-filter: blur(12px); border-right: 1px solid var(--border);
+  background: var(--surface-sidebar);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border-right: 1px solid var(--glass-border);
+  box-shadow: inset -1px 0 0 rgba(255,255,255,0.06), 12px 0 34px rgba(0,0,0,0.18);
 }
 .brand { display: flex; align-items: center; gap: 9px; padding: 2px 2px 4px; min-width: 0; flex: 0 0 auto; }
 .avatar {
@@ -4500,9 +4838,11 @@ h2, h3, p { margin: 0; }
 
 .main-col { flex: 1 1 auto; min-width: 0; margin-left: var(--side-w); padding-bottom: calc(var(--player-h) + 14px); display: flex; flex-direction: column; }
 .topbar {
-  position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 10px;
-  padding: 10px 18px; background: var(--surface-topbar); backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 25; display: flex; align-items: center; gap: 10px;
+  padding: 10px 18px; background: var(--surface-topbar);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border-bottom: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), 0 8px 24px rgba(0,0,0,0.18);
 }
 .search-form { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
 /* Bot UI 12.4: 검색창 + 결과 드롭다운을 하나로 이어 붙인 통합 검색 위젯 */
@@ -4510,10 +4850,13 @@ h2, h3, p { margin: 0; }
 .search-shell .search-form { flex: 1 1 auto; width: 100%; }
 .search-input {
   flex: 1 1 auto; min-width: 0; height: 38px; padding: 0 13px; border-radius: 10px;
-  border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 0.88rem;
+  border: 1px solid var(--glass-border); background: var(--card-2); color: var(--text); font-size: 0.88rem;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
+  -webkit-backdrop-filter: blur(14px) saturate(140%); backdrop-filter: blur(14px) saturate(140%);
+  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s var(--ease-spring);
 }
 .search-input::placeholder { color: var(--muted-2); }
-.search-input:focus { outline: none; border-color: var(--border-strong); background: var(--card-3); }
+.search-input:focus { outline: none; border-color: var(--border-strong); background: var(--card-3); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), 0 0 0 3px rgba(255,255,255,0.07); }
 /* 열린 상태: 검색창 하단 모서리를 평평하게 펴고 결과 패널을 바로 아래에 맞춰 붙인다 */
 .search-shell.is-open .search-form { gap: 0; }
 .search-shell.is-open .search-input {
@@ -4524,14 +4867,21 @@ h2, h3, p { margin: 0; }
   border-top-left-radius: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0;
 }
 .search-results-panel {
-  position: absolute; left: 0; right: 0; top: 100%; z-index: 45;
+  position: absolute; left: 0; right: 0; top: 100%; z-index: 60;
   display: flex; flex-direction: column; gap: 4px;
   margin: 0; padding: 10px 14px 12px;
-  background: var(--surface-dropdown); backdrop-filter: blur(18px);
+  background: var(--surface-dropdown);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border-strong); border-top: 0;
   border-top-left-radius: 0; border-top-right-radius: 0; border-radius: 0 0 14px 14px;
-  box-shadow: var(--shadow-dropdown);
-  min-width: 0;
+  box-shadow: var(--glass-highlight), var(--shadow-dropdown);
+  min-width: 0; transform-origin: top center;
+}
+/* Bot UI 12.5: 검색 결과 드롭다운이 이어 붙는 듯 살짝 내려오며 열린다 */
+.search-results-panel:not([hidden]) { animation: searchDropIn 260ms var(--ease-spring) both; }
+@keyframes searchDropIn {
+  from { opacity: 0; transform: translateY(-4px) scaleY(0.96); }
+  to { opacity: 1; transform: translateY(0) scaleY(1); }
 }
 .search-results-panel .card-head { margin-bottom: 2px; }
 .search-results-panel .track-list { max-height: min(48vh, 360px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; transition: opacity 0.15s ease; }
@@ -4549,6 +4899,7 @@ h2, h3, p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   .search-live-status::before { animation: none; }
   .search-results-panel .track-list { transition: none; }
+  .search-results-panel:not([hidden]) { animation: none; }
 }
 .btn-white {
   appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -4568,7 +4919,19 @@ h2, h3, p { margin: 0; }
 
 .content { width: 100%; max-width: 1180px; margin: 0 auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
 .panel { display: flex; flex-direction: column; gap: 12px; }
-.card { background: var(--surface-card); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
+/* Bot UI 12.5: 부드러운 스프링 패널 전환 (GPU 합성 transform · opacity) */
+.panel:not([hidden]) { animation: panelIn 260ms var(--ease-spring) both; }
+@keyframes panelIn {
+  from { opacity: 0; transform: translateY(calc(8px * var(--motion-scale, 1))); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.card {
+  background: var(--surface-card);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); border-radius: var(--radius); padding: 12px 14px; min-width: 0;
+  box-shadow: var(--glass-highlight);
+  transition: transform 0.24s var(--ease-spring), box-shadow 0.24s ease, border-color 0.24s ease;
+}
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
 .card-head h2 { font-size: 0.9rem; font-weight: 800; display: flex; align-items: center; gap: 8px; }
 .card-head-right { display: flex; align-items: center; gap: 6px; }
@@ -4580,6 +4943,12 @@ h2, h3, p { margin: 0; }
 
 .track-list { display: flex; flex-direction: column; gap: 2px; max-height: 360px; overflow-y: auto; }
 .track-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 9px; }
+/* Bot UI 12.5: 대기열·검색 결과 행이 부드럽게 페이드·슬라이드로 들어온다 */
+.track-row { animation: rowIn 240ms var(--ease-spring) both; }
+@keyframes rowIn {
+  from { opacity: 0; transform: translateY(calc(6px * var(--motion-scale, 1))); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .track-row:hover { background: var(--surface-hover); }
 .thumb {
   width: 40px; height: 40px; flex: 0 0 40px; border-radius: 7px; overflow: hidden;
@@ -4633,7 +5002,13 @@ h2, h3, p { margin: 0; }
 .now-requester { color: var(--muted-2); font-size: 0.76rem; margin-top: 4px; }
 
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
-.stat-card { background: var(--surface-card); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
+.stat-card {
+  background: var(--surface-card);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); border-radius: var(--radius); padding: 12px 14px; min-width: 0;
+  box-shadow: var(--glass-highlight);
+  transition: transform 0.24s var(--ease-spring), box-shadow 0.24s ease; border-color 0.24s ease;
+}
 .stat-card h3 { font-size: 0.76rem; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
 .big { font-size: 1.3rem; font-weight: 800; font-variant-numeric: tabular-nums; word-break: break-word; }
 .sub { margin-top: 2px; font-size: 0.74rem; color: var(--muted); word-break: break-word; }
@@ -4675,7 +5050,10 @@ h2, h3, p { margin: 0; }
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; height: var(--player-h); min-height: 72px;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 1.5fr) minmax(0, 1fr);
   align-items: center; gap: 14px; padding: 6px 16px 8px;
-  background: var(--surface-player); backdrop-filter: blur(14px); border-top: 1px solid var(--border);
+  background: var(--surface-player);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border-top: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 -8px 28px rgba(0,0,0,0.22);
 }
 .pb-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pb-thumb { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 7px; overflow: hidden; }
@@ -4733,8 +5111,10 @@ __ADMIN_STYLE__
 /* 공개 상태 탭 (Bot UI 12.2 — 72시간 가동률·상태 페이지) */
 .status-page {
   width: 100%; max-width: 960px; margin: 0 auto; padding: 20px 22px 22px;
-  background: var(--surface-card); backdrop-filter: blur(12px);
-  border: 1px solid var(--border); border-radius: 20px;
+  background: var(--surface-card);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); border-radius: 20px;
+  box-shadow: var(--glass-highlight);
   display: flex; flex-direction: column; gap: 16px; min-width: 0;
 }
 .st-head { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
@@ -4757,6 +5137,7 @@ __ADMIN_STYLE__
   min-width: 0; padding: 14px 16px; border-radius: 14px;
   background: var(--card-2); border: 1px solid var(--border);
   display: flex; flex-direction: column; gap: 6px;
+  transition: transform 0.24s var(--ease-spring), box-shadow 0.24s ease, border-color 0.24s ease;
 }
 .st-metric h3 { font-size: 0.8rem; font-weight: 700; color: var(--muted); margin: 0; }
 .st-value { font-size: 1.45rem; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; font-variant-numeric: tabular-nums; word-break: break-word; }
@@ -4820,6 +5201,27 @@ __ADMIN_STYLE__
 /* 모바일 전용 요소 — 기본(데스크톱)에서는 숨김 */
 .mobile-header, .mobile-tabbar, .mini-player, .now-sheet, .sheet-backdrop { display: none; }
 
+/* ── 데스크톱 (> 1024px): 검색창을 가운데로 · 최대 520px 슬림하게 ──
+   좌우 1fr 트랙으로 정확히 가운데 정렬하고, 가운데 트랙은 520px 을 넘지 않는다.
+   창이 좁은 노트북(1025~1300px)에서는 오른쪽 음성 채널 컨트롤과 겹치지 않도록
+   가운데 폭을 min(520px, 100vw - 사이드바 - 패딩/간격 - 음성 컨트롤 자리 540px) 로 줄인다. */
+@media (min-width: 1025px) {
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) min(520px, calc(100vw - var(--side-w) - 596px)) minmax(0, 1fr);
+    align-items: center; gap: 10px;
+  }
+  .search-shell {
+    grid-column: 2; grid-row: 1; justify-self: center;
+    width: 100%; max-width: 520px; min-width: 0; flex: none;
+  }
+  .voice-controls { grid-column: 3; grid-row: 1; justify-self: end; min-width: 0; }
+}
+@media (min-width: 1025px) and (max-width: 1360px) {
+  .voice-controls .select { min-width: 0; max-width: 150px; }
+  .voice-controls .btn-ghost { padding: 0 10px; }
+}
+
 /* ── 폴더블·태블릿 (641px ~ 1024px) ── */
 @media (max-width: 1024px) {
   :root { --side-w: 184px; }
@@ -4857,7 +5259,7 @@ __ADMIN_STYLE__
   /* 헤더: 콤팩트 */
   .mobile-header {
     display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px;
-    background: var(--surface-header); backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 22;
+    background: var(--surface-header); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); position: sticky; top: 0; z-index: 22;
   }
   .mobile-header .avatar { width: 32px; height: 32px; flex-basis: 32px; font-size: 15px; }
   .mh-title { font-size: 0.95rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
@@ -4888,7 +5290,7 @@ __ADMIN_STYLE__
   /* 콘텐츠: 중첩 박스 없이 플랫한 섹션 (미묘한 배경 차 + 여백) */
   .content { padding: 8px 10px 14px; gap: 10px; }
   .panel { gap: 10px; }
-  .card { padding: 10px; border-radius: 12px; border-color: transparent; background: var(--surface-card); backdrop-filter: blur(12px); }
+  .card { padding: 10px; border-radius: 12px; border-color: transparent; background: var(--surface-card); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); }
   .card-head { margin-bottom: 6px; gap: 8px; }
   .card-head h2 { font-size: 0.82rem; }
   .card-head .count { font-size: 0.72rem; }
@@ -4955,7 +5357,7 @@ __ADMIN_STYLE__
   .mobile-tabbar {
     display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
     height: calc(54px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);
-    background: var(--surface-tabbar); border-top: 1px solid var(--border); backdrop-filter: blur(14px);
+    background: var(--surface-tabbar); border-top: 1px solid var(--glass-border); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
     pointer-events: auto; touch-action: manipulation;
   }
   .mtab {
@@ -4977,8 +5379,8 @@ __ADMIN_STYLE__
   .mini-player {
     display: block; position: fixed; left: 8px; right: 8px; z-index: 49;
     bottom: calc(60px + env(safe-area-inset-bottom, 0px));
-    background: var(--surface-mini); backdrop-filter: blur(14px); border: 1px solid var(--border); border-radius: 12px;
-    box-shadow: var(--shadow-mini); overflow: hidden; cursor: pointer;
+    background: var(--surface-mini); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); border: 1px solid var(--glass-border); border-radius: 12px;
+    box-shadow: var(--glass-highlight), var(--shadow-mini); overflow: hidden; cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     transform-origin: center bottom;
     transform: translateY(0) scale(1); opacity: 1; pointer-events: auto;
@@ -5010,12 +5412,13 @@ __ADMIN_STYLE__
   .now-sheet {
     display: flex; flex-direction: column; gap: 8px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 61;
     max-height: 88vh; overflow-y: auto; padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
-    background: var(--surface-sheet); border-top: 1px solid var(--border-strong); border-radius: 20px 20px 0 0;
-    transform: translateY(105%); transition: transform 0.28s ease, visibility 0s linear 0.28s;
-    box-shadow: var(--shadow-sheet);
+    background: var(--surface-sheet); border-top: 1px solid var(--glass-border); border-radius: 20px 20px 0 0;
+    backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+    transform: translateY(105%); transition: transform 0.42s var(--ease-spring), visibility 0s linear 0.42s;
+    box-shadow: var(--glass-highlight), var(--shadow-sheet);
     pointer-events: none; visibility: hidden;
   }
-  .now-sheet.open { transform: translateY(0); pointer-events: auto; visibility: visible; transition: transform 0.28s ease, visibility 0s; }
+  .now-sheet.open { transform: translateY(0); pointer-events: auto; visibility: visible; transition: transform 0.42s var(--ease-spring), visibility 0s; }
   .sheet-handle { appearance: none; border: 0; background: transparent; padding: 4px 0 2px; cursor: pointer; display: flex; justify-content: center; }
   .sheet-handle span { display: block; width: 42px; height: 4px; border-radius: 999px; background: var(--sheet-handle); }
   .sheet-art {
@@ -5045,7 +5448,7 @@ __ADMIN_STYLE__
 .news-head { padding: 6px 4px 0; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .news-head h2 { font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em; }
 .news-head .news-count { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
-.news-list { display: flex; flex-direction: column; background: var(--surface-card); border: 1px solid var(--border); border-radius: 18px; overflow: hidden; backdrop-filter: blur(12px); }
+.news-list { display: flex; flex-direction: column; background: var(--surface-card); border: 1px solid var(--glass-border); border-radius: 18px; overflow: hidden; backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-highlight); }
 .news-row { appearance: none; border: 0; background: transparent; color: var(--text); text-align: left; width: 100%; padding: 17px 20px 15px; cursor: pointer; display: flex; flex-direction: column; gap: 5px; border-bottom: 1px solid var(--border); transition: background 0.15s ease; }
 .news-row:last-child { border-bottom: 0; }
 .news-row:hover { background: var(--surface-hover); }
@@ -5059,7 +5462,7 @@ __ADMIN_STYLE__
 .red-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--notice-red); flex: 0 0 7px; margin-left: 5px; vertical-align: middle; }
 .news-row .row-dot { margin-left: 0; }
 .news-empty { padding: 28px 20px; text-align: center; color: var(--muted); font-size: 0.86rem; }
-.news-detail { display: flex; flex-direction: column; gap: 12px; background: var(--surface-card); border: 1px solid var(--border); border-radius: 18px; padding: 18px 20px 22px; backdrop-filter: blur(12px); }
+.news-detail { display: flex; flex-direction: column; gap: 12px; background: var(--surface-card); border: 1px solid var(--glass-border); border-radius: 18px; padding: 18px 20px 22px; backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-highlight); }
 .news-back { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; cursor: pointer; padding: 4px 0; align-self: flex-start; }
 .news-back:hover { color: var(--text); }
 .news-detail-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -5080,10 +5483,10 @@ __ADMIN_STYLE__
 .side-settings-btn:hover { background: var(--surface-hover); }
 .mh-settings { appearance: none; display: inline-flex; border: 0; background: var(--card); color: var(--text); width: 38px; height: 38px; border-radius: 50%; font-size: 17px; cursor: pointer; flex: 0 0 38px; align-items: center; justify-content: center; padding: 0; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 
-/* ── Bot UI 12.0: ⚙️ 설정 모달 (테마 · 계정 · 로그아웃) ── */
-.settings-backdrop { position: fixed; inset: 0; z-index: 70; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
+/* ── Bot UI 12.0: ⚙️ 설정 모달 (테마 · 배경 효과 · 애니메이션 느낌 · 계정 · 로그아웃) ── */
+.settings-backdrop { position: fixed; inset: 0; z-index: 70; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity 0.22s ease; }
 .settings-backdrop.open { opacity: 1; pointer-events: auto; }
-.settings-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(0.98); width: min(92vw, 420px); max-height: 86vh; overflow-y: auto; background: var(--card); color: var(--text); border: 1px solid var(--border-strong); border-radius: 20px; padding: 18px 18px 16px; box-shadow: var(--shadow-sheet); opacity: 0; pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease; }
+.settings-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(0.94); width: min(92vw, 420px); max-height: 86vh; overflow-y: auto; background: var(--surface-modal); color: var(--text); border: 1px solid var(--glass-border); border-radius: 20px; padding: 18px 18px 16px; box-shadow: var(--glass-highlight), var(--shadow-sheet); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); opacity: 0; pointer-events: none; transition: opacity 0.22s ease, transform 0.4s var(--ease-spring); }
 .settings-modal.open { opacity: 1; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
 .settings-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .settings-head h2 { font-size: 1.05rem; font-weight: 800; }
@@ -5092,9 +5495,16 @@ __ADMIN_STYLE__
 .settings-section { padding: 12px 0 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
 .settings-section h3 { font-size: 0.76rem; font-weight: 800; color: var(--muted); letter-spacing: 0.02em; }
 .theme-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 4px; }
-.theme-opt { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; padding: 9px 6px; border-radius: 9px; cursor: pointer; white-space: nowrap; }
-.theme-opt:hover { color: var(--text); }
-.theme-opt.active { background: var(--white); color: var(--ink); }
+.theme-opt, .motion-opt { appearance: none; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.82rem; padding: 9px 6px; border-radius: 9px; cursor: pointer; white-space: nowrap; transition: transform 0.18s var(--ease-spring), background-color 0.2s ease, color 0.2s ease; }
+.theme-opt:hover, .motion-opt:hover { color: var(--text); }
+.theme-opt.active, .motion-opt.active { background: var(--white); color: var(--ink); }
+.theme-opt:active, .motion-opt:active { transform: scale(0.97); }
+/* Bot UI 12.5: 설정 모달의 배경 효과(블러 강도 · 배경 진하기) 슬라이더 */
+.ambient-control { display: flex; flex-direction: column; gap: 6px; }
+.ambient-control-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.8rem; font-weight: 700; color: var(--text); }
+.ambient-value { font-size: 0.76rem; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 700; }
+.ambient-range { width: 100%; accent-color: var(--white); cursor: pointer; }
+.ambient-reset { align-self: flex-start; height: 32px; padding: 0 12px; font-size: 0.76rem; border-radius: 9px; }
 .settings-account { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .settings-account-avatar { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 50%; overflow: hidden; background: var(--avatar-bg); border: 1px solid var(--border-strong); display: flex; align-items: center; justify-content: center; font-size: 16px; }
 .settings-account-avatar img { width: 100%; height: 100%; object-fit: cover; }
@@ -5107,7 +5517,7 @@ __ADMIN_STYLE__
 .settings-foot { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 0.72rem; color: var(--muted-2); text-align: center; }
 
 /* 라이트 테마 세부 보정 (모바일 규칙 뒤에 둬서 기존 선택자가 먼저 잡히게 한다) */
-[data-theme="light"] .ambient-layer.active { opacity: 0.30; }
+[data-theme="light"] .ambient-layer.active { opacity: var(--ambient-opacity, 0.32); }
 [data-theme="light"] .toast.error { color: #ffffff; }
 [data-theme="light"] .st-bar.st-online, [data-theme="light"] .st-swatch.online { background: #141518; }
 [data-theme="light"] .st-bar.st-unknown { background: #141518; }
@@ -5119,7 +5529,38 @@ __ADMIN_STYLE__
 [data-theme="light"] .st-dot.offline { box-shadow: 0 0 0 4px rgba(239,68,68,0.18); }
 [data-theme="light"] .admin-badge { border-color: rgba(21,128,61,0.35); background: rgba(21,128,61,0.08); }
 [data-theme="light"] .now-pill.loading { color: #92400e; border-color: rgba(180,83,9,0.35); }
-[data-theme="light"] .settings-modal { box-shadow: 0 18px 50px rgba(17,18,20,0.22); }
+[data-theme="light"] .settings-modal { box-shadow: var(--glass-highlight), 0 18px 50px rgba(17,18,20,0.22); }
+
+/* ── Bot UI 12.5: Apple Liquid Glass · 실크 스프링 애니메이션 ── */
+/* 글자가 유리 표면 위에서 또렷하게 읽히도록 제목류에만 살짝 그림자를 준다 */
+.card-head h2, .panel-head h2, .now-title, .news-head h2, .news-detail-title, .st-title, .settings-head h2, .gate-title, .brand-title {
+  text-shadow: 0 1px 3px rgba(0,0,0,0.28);
+}
+[data-theme="light"] .card-head h2, [data-theme="light"] .panel-head h2, [data-theme="light"] .now-title, [data-theme="light"] .news-head h2, [data-theme="light"] .news-detail-title, [data-theme="light"] .st-title, [data-theme="light"] .settings-head h2, [data-theme="light"] .gate-title, [data-theme="light"] .brand-title {
+  text-shadow: none;
+}
+/* 버튼·카드: 닿으면 살짝 들리고 누르면 짧게 눌리는 촉감 */
+.btn-white, .btn-ghost, .btn-add, .btn-text, .btn-x, .nav-btn, .side-settings-btn, .settings-close, .play-btn, .pb-icon, .mini-btn, .mtab, .st-refresh, .news-row, .news-back, .mh-settings {
+  transition: transform 0.2s var(--ease-spring), background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+@media (hover: hover) {
+  .btn-white:hover:not(:disabled), .btn-add:hover:not(:disabled), .btn-ghost:hover:not(:disabled), .st-refresh:hover, .news-row:hover { transform: translateY(calc(-1px * var(--motion-scale, 1))); }
+  .play-btn:hover:not(:disabled) { transform: scale(calc(1 + 0.07 * var(--motion-scale, 1))); }
+  .card:hover, .stat-card:hover, .st-metric:hover { transform: translateY(calc(-1px * var(--motion-scale, 1))); }
+}
+.btn-white:active:not(:disabled), .btn-add:active:not(:disabled), .btn-ghost:active:not(:disabled), .st-refresh:active, .settings-close:active, .side-settings-btn:active, .btn-text:active:not(:disabled), .btn-x:active:not(:disabled), .mh-settings:active {
+  transform: scale(0.97);
+}
+.play-btn:active:not(:disabled), .pb-icon:active:not(:disabled), .mini-btn:active:not(:disabled), .mtab:active { transform: scale(0.9); }
+.nav-btn:active { transform: scale(0.98); }
+.nav-btn.active { box-shadow: 0 2px 10px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.35); }
+.mtab.active::before { transition: opacity 0.24s var(--ease-spring), transform 0.24s var(--ease-spring); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+  .panel:not([hidden]), .search-results-panel:not([hidden]), .track-row { animation: none !important; }
+  .card:hover, .stat-card:hover, .st-metric:hover, .btn-white:hover:not(:disabled), .btn-add:hover:not(:disabled), .btn-ghost:hover:not(:disabled), .st-refresh:hover, .news-row:hover, .play-btn:hover:not(:disabled) { transform: none !important; }
+  .ambient-layer { transition: opacity 0.2s ease; }
+}
 
 </style>
 </head>
@@ -5436,6 +5877,26 @@ __ADMIN_STYLE__
     </div>
   </div>
   <div class="settings-section">
+    <h3>배경 효과</h3>
+    <div class="ambient-control">
+      <div class="ambient-control-head"><label for="ambient-blur-slider">블러 강도</label><span class="ambient-value" id="ambient-blur-value">42%</span></div>
+      <input type="range" class="ambient-range" id="ambient-blur-slider" min="0" max="100" step="1" value="42" aria-label="배경 블러 강도">
+    </div>
+    <div class="ambient-control">
+      <div class="ambient-control-head"><label for="ambient-opacity-slider">배경 진하기</label><span class="ambient-value" id="ambient-opacity-value">60%</span></div>
+      <input type="range" class="ambient-range" id="ambient-opacity-slider" min="0" max="100" step="1" value="60" aria-label="배경 진하기">
+    </div>
+    <button type="button" class="btn-ghost ambient-reset" id="ambient-reset-btn">기본값</button>
+  </div>
+  <div class="settings-section">
+    <h3>애니메이션 느낌</h3>
+    <div class="theme-seg" role="radiogroup" aria-label="애니메이션 느낌">
+      <button type="button" class="motion-opt" data-motion-option="calm" role="radio" aria-checked="false">차분한</button>
+      <button type="button" class="motion-opt" data-motion-option="comfort" role="radio" aria-checked="true">컴포트</button>
+      <button type="button" class="motion-opt" data-motion-option="lively" role="radio" aria-checked="false">활발한</button>
+    </div>
+  </div>
+  <div class="settings-section">
     <h3>계정</h3>
     <div class="settings-account">
       <div class="settings-account-avatar" id="settings-account-avatar"><span aria-hidden="true">👤</span></div>
@@ -5578,6 +6039,9 @@ __ADMIN_STYLE__
   function storeValue(key, value) {
     try { window.localStorage.setItem(key, value); } catch (err) {}
   }
+  function removeStored(key) {
+    try { window.localStorage.removeItem(key); } catch (err) {}
+  }
   function readSession(key) {
     try { return window.sessionStorage.getItem(key) || ""; } catch (err) { return ""; }
   }
@@ -5634,6 +6098,8 @@ __ADMIN_STYLE__
       btn.classList.toggle("active", on);
       btn.setAttribute("aria-checked", on ? "true" : "false");
     });
+    // Bot UI 12.5: 배경 진하기를 직접 맞춤하지 않았으면 테마 기본값(다크 60% · 라이트 32%)을 따른다
+    syncAmbientOpacityForTheme();
   }
   themeButtons.forEach(function (btn) {
     btn.addEventListener("click", function () {
@@ -5648,6 +6114,110 @@ __ADMIN_STYLE__
     if (themeMedia.addEventListener) { themeMedia.addEventListener("change", onThemeMediaChange); }
     else if (themeMedia.addListener) { themeMedia.addListener(onThemeMediaChange); }
   }
+
+  // ----- Bot UI 12.5: 애니메이션 느낌 3단계 (차분한 · 컴포트 · 활발한) -----
+  var MOTION_KEY = "botui_motion_preset";
+  var motionButtons = Array.prototype.slice.call(document.querySelectorAll(".motion-opt[data-motion-option]"));
+  function currentMotionValue() {
+    var raw = document.documentElement.getAttribute("data-motion") || "comfort";
+    return (raw === "calm" || raw === "lively") ? raw : "comfort";
+  }
+  function applyMotionPreset(preset, persist) {
+    var mode = (preset === "calm" || preset === "lively") ? preset : "comfort";
+    if (persist) { storeValue(MOTION_KEY, mode); }
+    document.documentElement.setAttribute("data-motion", mode);
+    motionButtons.forEach(function (btn) {
+      var on = btn.getAttribute("data-motion-option") === mode;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    });
+  }
+  motionButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      applyMotionPreset(btn.getAttribute("data-motion-option"), true);
+    });
+  });
+  applyMotionPreset(currentMotionValue(), false);
+
+  // ----- Bot UI 12.5: 배경 효과 (블러 강도 · 배경 진하기) 슬라이더 — 사용자별 localStorage -----
+  var AMBIENT_BLUR_KEY = "botui_ambient_blur";
+  var AMBIENT_OPACITY_KEY = "botui_ambient_opacity";
+  var AMBIENT_DEFAULT_BLUR = 42;          // % — CSS 에서는 42px 로 매핑된다
+  var AMBIENT_DEFAULT_OPACITY_DARK = 60;  // %
+  var AMBIENT_DEFAULT_OPACITY_LIGHT = 32; // %
+  var ambientBlurSlider = $("ambient-blur-slider");
+  var ambientOpacitySlider = $("ambient-opacity-slider");
+  var ambientBlurValue = $("ambient-blur-value");
+  var ambientOpacityValue = $("ambient-opacity-value");
+  var ambientResetBtn = $("ambient-reset-btn");
+  function clampAmbientPercent(raw, fallback) {
+    var n = Number(raw);
+    if (!isFinite(n)) { return fallback; }
+    return Math.max(0, Math.min(100, Math.round(n)));
+  }
+  function defaultAmbientOpacity() {
+    return document.documentElement.getAttribute("data-theme") === "light" ? AMBIENT_DEFAULT_OPACITY_LIGHT : AMBIENT_DEFAULT_OPACITY_DARK;
+  }
+  function updateAmbientLabels() {
+    if (ambientBlurSlider && ambientBlurValue) { ambientBlurValue.textContent = clampAmbientPercent(ambientBlurSlider.value, AMBIENT_DEFAULT_BLUR) + "%"; }
+    if (ambientOpacitySlider && ambientOpacityValue) { ambientOpacityValue.textContent = clampAmbientPercent(ambientOpacitySlider.value, defaultAmbientOpacity()) + "%"; }
+  }
+  function applyAmbientBlur(percent, persist) {
+    var value = clampAmbientPercent(percent, AMBIENT_DEFAULT_BLUR);
+    // 슬라이더는 % 로 보여 주고, 실제 블러 반지름은 같은 숫자의 px 로 매핑한다 (42% → 42px)
+    document.documentElement.style.setProperty("--ambient-blur", value + "px");
+    if (ambientBlurSlider) { ambientBlurSlider.value = String(value); }
+    updateAmbientLabels();
+    if (persist) { storeValue(AMBIENT_BLUR_KEY, String(value)); }
+  }
+  function applyAmbientOpacity(percent, persist) {
+    var value = clampAmbientPercent(percent, defaultAmbientOpacity());
+    document.documentElement.style.setProperty("--ambient-opacity", String(value / 100));
+    if (ambientOpacitySlider) { ambientOpacitySlider.value = String(value); }
+    updateAmbientLabels();
+    if (persist) { storeValue(AMBIENT_OPACITY_KEY, String(value)); }
+  }
+  function syncAmbientOpacityForTheme() {
+    if (readStored(AMBIENT_OPACITY_KEY) !== "") { return; }
+    document.documentElement.style.removeProperty("--ambient-opacity");
+    if (ambientOpacitySlider) { ambientOpacitySlider.value = String(defaultAmbientOpacity()); }
+    updateAmbientLabels();
+  }
+  function loadAmbientPrefs() {
+    var savedBlur = readStored(AMBIENT_BLUR_KEY);
+    if (savedBlur !== "") {
+      var blur = clampAmbientPercent(savedBlur, AMBIENT_DEFAULT_BLUR);
+      document.documentElement.style.setProperty("--ambient-blur", blur + "px");
+      if (ambientBlurSlider) { ambientBlurSlider.value = String(blur); }
+    }
+    var savedOpacity = readStored(AMBIENT_OPACITY_KEY);
+    if (savedOpacity !== "") {
+      var opacity = clampAmbientPercent(savedOpacity, defaultAmbientOpacity());
+      document.documentElement.style.setProperty("--ambient-opacity", String(opacity / 100));
+      if (ambientOpacitySlider) { ambientOpacitySlider.value = String(opacity); }
+    } else if (ambientOpacitySlider) {
+      ambientOpacitySlider.value = String(defaultAmbientOpacity());
+    }
+    updateAmbientLabels();
+  }
+  if (ambientBlurSlider) {
+    ambientBlurSlider.addEventListener("input", function () { applyAmbientBlur(ambientBlurSlider.value, true); });
+  }
+  if (ambientOpacitySlider) {
+    ambientOpacitySlider.addEventListener("input", function () { applyAmbientOpacity(ambientOpacitySlider.value, true); });
+  }
+  if (ambientResetBtn) {
+    ambientResetBtn.addEventListener("click", function () {
+      removeStored(AMBIENT_BLUR_KEY);
+      removeStored(AMBIENT_OPACITY_KEY);
+      document.documentElement.style.removeProperty("--ambient-blur");
+      document.documentElement.style.removeProperty("--ambient-opacity");
+      if (ambientBlurSlider) { ambientBlurSlider.value = String(AMBIENT_DEFAULT_BLUR); }
+      if (ambientOpacitySlider) { ambientOpacitySlider.value = String(defaultAmbientOpacity()); }
+      updateAmbientLabels();
+    });
+  }
+  loadAmbientPrefs();
   applyTheme(currentThemePref(), false);
 
   // ----- Bot UI 12.0: ⚙️ 설정 모달 (테마 · 계정 · 로그아웃) -----
@@ -5672,9 +6242,6 @@ __ADMIN_STYLE__
   var settingsCloseBtn = $("settings-close");
   if (settingsCloseBtn) { settingsCloseBtn.addEventListener("click", closeSettings); }
   if (settingsBackdrop) { settingsBackdrop.addEventListener("click", closeSettings); }
-  document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape") { closeSettings(); }
-  });
   var settingsLogoutBtn = $("settings-logout-btn");
   if (settingsLogoutBtn) {
     settingsLogoutBtn.addEventListener("click", async function () {
@@ -6038,9 +6605,10 @@ __ADMIN_STYLE__
       searchList.appendChild(empty);
       return;
     }
-    results.forEach(function (item) {
+    results.forEach(function (item, idx) {
       var row = document.createElement("div");
       row.className = "track-row";
+      row.style.animationDelay = Math.min(idx * 35, 210) + "ms";
       row.appendChild(thumbNode(item.thumbnail, ""));
       var meta = document.createElement("div");
       meta.className = "row-meta";
@@ -6179,7 +6747,8 @@ __ADMIN_STYLE__
       searchBtn.textContent = "검색 중…";
     }
     try {
-      var res = await fetch("/api/search?q=" + encodeURIComponent(q), {
+      var searchUrl = "/api/search?q=" + encodeURIComponent(q) + (live ? "&live=1" : "");
+      var res = await fetch(searchUrl, {
         credentials: "same-origin",
         headers: { "Accept": "application/json" },
         signal: controller ? controller.signal : undefined
@@ -6238,12 +6807,6 @@ __ADMIN_STYLE__
       closeSearchDropdown(true);
     });
   }
-  document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape" && isSearchOpen()) {
-      resetSearchState();
-      closeSearchDropdown(true);
-    }
-  });
   document.addEventListener("pointerdown", function (ev) {
     if (!isSearchOpen()) { return; }
     if (searchShell && ev.target && searchShell.contains(ev.target)) { return; }
@@ -6372,10 +6935,18 @@ __ADMIN_STYLE__
   }
 
   // ----- 재생 UI -----
+  var queueRenderKey = "";
   function renderQueue(queue, count) {
     var box = $("queue-list");
     if (!box) { return; }
     setText("queue-count", count ? count + "곡" : "");
+    // Bot UI 12.5: 대기열이 그대로면 다시 그리지 않아 스크롤·입장 애니메이션이 매 폴링마다
+    // 되풀이되지 않는다 (바뀔 때만 부드럽게 새 행이 페이드·슬라이드로 들어온다)
+    var key = queue.map(function (it) {
+      return [it.title || "", it.uploader || "", it.duration_text || "", it.requester || "", it.thumbnail || ""].join("\\u0001");
+    }).join("\\u0002") + "|" + String(count || 0);
+    if (key === queueRenderKey) { return; }
+    queueRenderKey = key;
     box.replaceChildren();
     if (!queue.length) {
       var empty = document.createElement("p");
@@ -6387,6 +6958,7 @@ __ADMIN_STYLE__
     queue.forEach(function (item, idx) {
       var row = document.createElement("div");
       row.className = "track-row";
+      row.style.animationDelay = Math.min(idx * 35, 210) + "ms";
       row.appendChild(thumbNode(item.thumbnail, "sm"));
       var meta = document.createElement("div");
       meta.className = "row-meta";
@@ -7457,9 +8029,6 @@ __ADMIN_STYLE__
   if (sheetBackdrop) { sheetBackdrop.addEventListener("click", closeSheet); }
   var sheetCloseBtn = $("sheet-close-btn");
   if (sheetCloseBtn) { sheetCloseBtn.addEventListener("click", closeSheet); }
-  document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape") { closeSheet(); }
-  });
 
   // ----- 공통 액션 전송 -----
   async function sendAction(payload, button) {
@@ -7654,6 +8223,21 @@ __ADMIN_STYLE__
   refreshStatus(true);
   startPolling();
 __ADMIN_SCRIPT__
+  // Bot UI 12.5: ESC — 가장 위에 열린 오버레이부터 차례로 닫는다
+  //   ① 설정 모달 → ② 열린 시트·상세·확인 상자 → ③ 통합 검색 결과 드롭다운
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape") { return; }
+    if (settingsModal && settingsModal.classList.contains("open")) { closeSettings(); return; }
+    if (nowSheet && nowSheet.classList.contains("open")) { closeSheet(); return; }
+    if (typeof closeConfirm === "function" && typeof pendingConfirm !== "undefined" && pendingConfirm) { closeConfirm(); return; }
+    var openNewsDetail = $("news-detail");
+    var newsPanel = document.querySelector('[data-panel="news"]');
+    if (openNewsDetail && !openNewsDetail.hidden && newsPanel && !newsPanel.hidden) { closeNewsDetail(); return; }
+    if (ev.key === "Escape" && isSearchOpen()) {
+      resetSearchState();
+      closeSearchDropdown(true);
+    }
+  });
 })();
 </script>
 </body>
@@ -8151,6 +8735,8 @@ LOGIN_GATE_HTML = """<!DOCTYPE html>
 <meta name="theme-color" content="#0b0b0c">
 <meta name="robots" content="noindex, nofollow">
 <title>__BOT_NAME__ · Discord 로그인</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <script>
 (function () {
   "use strict";
@@ -8202,7 +8788,8 @@ LOGIN_GATE_HTML = """<!DOCTYPE html>
 html, body { height: 100%; }
 body {
   margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--text);
-  font-family: system-ui, -apple-system, "Noto Sans KR", "Apple SD Gothic Neo", sans-serif;
+  font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
   line-height: 1.45; overflow-x: hidden; -webkit-text-size-adjust: 100%;
 }
 button { font-family: inherit; }
