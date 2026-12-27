@@ -13549,6 +13549,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
     monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
     bot = _make_greeting_bot(tmp_path)
+    # Bot UI 15.4: 이 테스트는 환영 메시지만 본다 — 현재 버전은 이미 업데이트 안내했다고 표시해 둔다
+    bot_module.save_announced_version(bot_module.load_bot_ui_version(), bot.status_file_path)
     channel = FakeChannel(1111)
     _patch_on_ready_deps(monkeypatch, bot, {1111: channel})
     monkeypatch.setenv("WELCOME_CHANNEL_ID", "1111")
@@ -13579,6 +13581,8 @@ def test_on_ready_startup_greeting_channel_priority(
     if welcome_env is not None:
         monkeypatch.setenv("WELCOME_CHANNEL_ID", welcome_env)
     bot = _make_greeting_bot(tmp_path)
+    # Bot UI 15.4: 이 테스트는 환영 메시지 채널 우선순위만 본다 — 업데이트 안내는 따로 검증한다
+    bot_module.save_announced_version(bot_module.load_bot_ui_version(), bot.status_file_path)
     if saved_startup is not None:
         bot_module.save_startup_channel_id(saved_startup, bot.status_file_path)
     if briefing_channel is not None:
@@ -19144,3 +19148,112 @@ def test_seek_current_uses_input_seek_before_i_reuses_direct_url_and_logs(
         await asyncio.sleep(0.05)
 
     asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 15.4 — 업데이트 뒤 디스코드 새 버전 안내 (Bot UI v{VERSION} 업데이트 안내)
+# ---------------------------------------------------------------------------
+def test_update_announcement_posts_once_to_notice_channel_with_clean_changelog(tmp_path, monkeypatch):
+    monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _make_greeting_bot(tmp_path)
+    channel = FakeChannel(2222)
+    _patch_on_ready_deps(monkeypatch, bot, {2222: channel})
+    monkeypatch.setenv("WELCOME_CHANNEL_ID", "2222")
+
+    version = bot_module.load_bot_ui_version()
+    assert version == "15.4"
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == ""
+
+    asyncio.run(bot.on_ready())
+
+    # 환영 메시지 1개 + 업데이트 안내 임베드 1개
+    embeds = [m.get("embed") for m in channel.sent if m.get("embed") is not None]
+    assert len(embeds) == 1
+    embed = embeds[0]
+    assert embed.title == "Bot UI v15.4 업데이트 안내"
+    assert embed.description and ("폴드" in embed.description or "업데이트" in embed.description)
+    assert embed.fields, "바뀐 내용 필드가 있어야 해요"
+    field = embed.fields[0]
+    assert field.name == "바뀐 내용"
+    assert field.value.startswith("• ")
+    # CHANGELOG.json 15.4 의 정리된 평문 불릿 — 별표·백틱·CSS·태그 없음
+    assert "아이콘" in field.value
+    assert "**" not in field.value and "`" not in field.value
+    assert "html[" not in field.value and "{" not in field.value
+    assert embed.color is not None
+    assert embed.footer.text == bot_module.web_dashboard.NOTICE_DISCORD_FOOTER_URL
+
+    # 같은 버전은 다시 안내하지 않는다 — 프로세스 안에서도, 새 프로세스로 다시 켜도
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == version
+    assert bot._update_announcement_sent is True
+    asyncio.run(bot.on_ready())
+    assert len([m for m in channel.sent if m.get("embed") is not None]) == 1
+
+    bot2 = _make_greeting_bot(tmp_path)
+    channel2 = FakeChannel(2222)
+    _patch_on_ready_deps(monkeypatch, bot2, {2222: channel2})
+    asyncio.run(bot2.on_ready())
+    assert [m for m in channel2.sent if m.get("embed") is not None] == []
+    assert [m for m in channel2.sent if m.get("content")] == [{"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟒*"}]
+
+    # 하트비트로 .bot_status.json 을 다시 써도 announced_version 이 지워지지 않는다
+    bot_module.write_status_record(bot.status_file_path, last_alive_at=123.0)
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == version
+    assert bot_module.save_announced_version("15.3", bot.status_file_path) is True
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "15.3"
+    assert bot_module.save_announced_version("", bot.status_file_path) is False
+
+
+def test_update_announcement_fires_again_when_version_changes_and_skips_without_channel(tmp_path, monkeypatch):
+    # 1) 알림 채널이 없으면 조용히 건너뛰고 announced_version 을 쓰지 않는다 (오류 없음)
+    monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _make_greeting_bot(tmp_path)
+    _patch_on_ready_deps(monkeypatch, bot, {})
+    asyncio.run(bot.on_ready())
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == ""
+    assert bot._update_announcement_sent is True
+
+    # 2) 이전 버전(15.3)을 안내한 상태에서 VERSION(15.4)이 다르면 다시 안내한다
+    bot_module.save_announced_version("15.3", bot.status_file_path)
+    bot2 = _make_greeting_bot(tmp_path)
+    channel = FakeChannel(3333)
+    _patch_on_ready_deps(monkeypatch, bot2, {3333: channel})
+    monkeypatch.setenv("WELCOME_CHANNEL_ID", "3333")
+    asyncio.run(bot2.on_ready())
+    embeds = [m["embed"] for m in channel.sent if m.get("embed") is not None]
+    assert len(embeds) == 1
+    assert embeds[0].title == "Bot UI v15.4 업데이트 안내"
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "15.4"
+
+
+def test_update_announcement_send_failure_is_caught_and_not_marked(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
+    monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
+    bot = _make_greeting_bot(tmp_path)
+    monkeypatch.setenv("WELCOME_CHANNEL_ID", "555")
+
+    class FailingChannel:
+        id = 555
+
+        async def send(self, *args, **kwargs):
+            if kwargs.get("embed") is not None:
+                raise discord.HTTPException(FakeHTTPResponse(500, "Server Error"), "boom")
+            return None
+
+    _patch_on_ready_deps(monkeypatch, bot, {555: FailingChannel()})
+    with caplog.at_level(logging.WARNING, logger="music-bot"):
+        asyncio.run(bot.on_ready())
+
+    assert bot._update_announcement_sent is True
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == ""
+    assert any("업데이트 안내 전송 실패" in record.getMessage() for record in caplog.records)
+
+    # 실패한 뒤 다시 켜면 같은 버전을 다시 시도한다 (기록되지 않았으므로)
+    bot2 = _make_greeting_bot(tmp_path)
+    channel = FakeChannel(555)
+    _patch_on_ready_deps(monkeypatch, bot2, {555: channel})
+    asyncio.run(bot2.on_ready())
+    assert len([m for m in channel.sent if m.get("embed") is not None]) == 1
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "15.4"

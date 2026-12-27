@@ -11,6 +11,7 @@ import copy
 import difflib
 import enum
 import html
+import inspect
 import json
 import logging
 import math
@@ -4824,6 +4825,36 @@ def extract_startup_channel_id(record: Dict[str, object]) -> Optional[int]:
     return coerce_channel_id(record.get("startup_channel_id"))
 
 
+def extract_announced_version(record: Dict[str, object]) -> str:
+    """`.bot_status.json` 에 저장된 '마지막으로 디스코드에 안내한 Bot UI 버전' 을 꺼낸다 (Bot UI 15.4)."""
+    if not isinstance(record, dict):
+        return ""
+    value = record.get("announced_version")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def save_announced_version(version: object, path: Optional[str] = None) -> bool:
+    """마지막으로 디스코드에 안내한 Bot UI 버전을 `.bot_status.json` 에 저장한다(다른 필드 보존)."""
+    text = str(version or "").strip()[:20]
+    if not text:
+        return False
+    target = path or STATUS_FILE_PATH
+    payload: Dict[str, object] = dict(read_status_record(target))
+    payload["announced_version"] = text
+    temp_path = f"{target}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(temp_path, target)
+        return True
+    except OSError:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return False
+
+
 def extract_low_battery_alerted(record: Dict[str, object]) -> bool:
     """`.bot_status.json` 기록에서 배터리 부족 알림을 이미 보냈는지 꺼낸다."""
     if not isinstance(record, dict):
@@ -4934,6 +4965,10 @@ def write_status_record(
     # 웹 대시보드 업데이트 메모는 생존·종료 기록을 다시 쓸 때도 유지한다
     if isinstance(existing, dict) and isinstance(existing.get("last_web_update"), dict):
         payload["last_web_update"] = existing["last_web_update"]
+    # Bot UI 15.4: 마지막으로 디스코드에 안내한 버전도 하트비트 기록이 지우지 않게 보존한다
+    announced_version = extract_announced_version(existing) if isinstance(existing, dict) else ""
+    if announced_version:
+        payload["announced_version"] = announced_version
     # Bot UI 14.4: 크로스페이드 설정(0 포함)도 생존 하트비트 기록이 지우지 않게 보존한다
     if isinstance(existing, dict) and CROSSFADE_STATUS_KEY in existing:
         payload[CROSSFADE_STATUS_KEY] = extract_crossfade_seconds(existing)
@@ -8579,6 +8614,8 @@ class MusicBot(commands.Bot):
         self.update_allowed_users_path: str = UPDATE_ALLOWED_USERS_FILE_PATH
         # 시작 환영 메시지는 프로세스당 한 번만 보낸다 (게이트웨이 재연결 스팸 방지)
         self._startup_greeting_sent: bool = False
+        # Bot UI 15.4: 새 버전 업데이트 안내도 프로세스당 한 번만 (게이트웨이 재연결 스팸 방지)
+        self._update_announcement_sent: bool = False
         # JS 런타임(deno/node) 부재 경고는 프로세스당 한 번만 남긴다
         self._js_runtime_warning_logged: bool = False
         # 채널별 한글 끝말잇기 게임 상태·잠금·5초 모집 카운트다운 태스크
@@ -8685,6 +8722,74 @@ class MusicBot(commands.Bot):
         except Exception:
             logger.exception("상태 메시지 변경 실패")
         await self.send_startup_greeting()
+        try:
+            await self.send_update_announcement()
+        except Exception:
+            logger.debug("업데이트 안내 처리 중 오류(무시)", exc_info=True)
+
+    async def send_update_announcement(self) -> bool:
+        """`VERSION` 이 마지막으로 안내한 버전(`.bot_status.json` 의 `announced_version`)과 다르면
+        `Bot UI v15.4 업데이트 안내` 임베드를 소식 알림 채널에 한 번 보낸다 (Bot UI 15.4).
+
+        - `?업데이트` · 웹 `업데이트` → 재시작 → `on_ready` 에서 이 함수가 불린다.
+        - 같은 버전은 두 번 올리지 않는다 (`announced_version` 에 기록).
+        - 알림 채널이 없으면 조용히 건너뛰고, 실패해도 예외를 밖으로 던지지 않는다.
+        """
+        if getattr(self, "_update_announcement_sent", False):
+            return False
+        self._update_announcement_sent = True
+        try:
+            version = str(load_bot_ui_version() or "").strip()
+            if not version:
+                return False
+            status_path = getattr(self, "status_file_path", None) or STATUS_FILE_PATH
+            if extract_announced_version(read_status_record(status_path)) == version:
+                return False
+            entry = None
+            try:
+                for item in web_dashboard.load_changelog_entries():
+                    if str(item.get("version") or "").strip() == version:
+                        entry = item
+                        break
+            except Exception:
+                entry = None
+            try:
+                embed = web_dashboard.build_update_announcement_embed(version, entry)
+            except Exception:
+                logger.debug("업데이트 안내 임베드를 만들지 못했어요", exc_info=True)
+                return False
+            try:
+                channels = await web_dashboard.collect_notice_discord_channels(self)
+            except Exception:
+                channels = []
+            if not channels:
+                logger.debug("업데이트 안내를 보낼 디스코드 채널이 없어 건너뜁니다.")
+                return False
+            sent = 0
+            for channel in channels:
+                send = getattr(channel, "send", None)
+                if not callable(send):
+                    continue
+                try:
+                    result = send(embed=embed)
+                    if inspect.isawaitable(result):
+                        await asyncio.wait_for(
+                            result, timeout=web_dashboard.NOTICE_DISCORD_TIMEOUT_SECONDS
+                        )
+                    sent += 1
+                except Exception as exc:
+                    logger.warning(
+                        "업데이트 안내 전송 실패(%s): %s",
+                        getattr(channel, "id", "?"),
+                        safe_plain_text(str(exc), 80),
+                    )
+            if sent <= 0:
+                return False
+            save_announced_version(version, status_path)
+            return True
+        except Exception:
+            logger.debug("업데이트 안내 처리 중 오류(무시)", exc_info=True)
+            return False
 
     # ----- 상태 -----
     def get_state(self, guild_id: int) -> GuildState:

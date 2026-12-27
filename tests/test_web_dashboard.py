@@ -3223,186 +3223,148 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        # Bot UI 15.4: 최신 15.4 항목이 맨 위에 온다 — 폴드 레일 상시 유지 클립 드로어 · 활성 글래스 캡슐 복원 · 새 업데이트 v버전 표시
+        # Bot UI 15.4: 최신 15.4 항목이 맨 위에 온다 — 읽기 쉬운 평문 한국어 (별표·백틱·코드 조각 없음)
         assert entries[0]["version"] == "15.4"
         assert entries[0]["id"] == "v15.4"
         assert entries[0]["title"].startswith("[Bot UI 15.4]")
-        assert "폴드" in entries[0]["title"] and "글래스" in entries[0]["title"]
-        assert any("clip-path" in change for change in entries[0]["changes"])
-        assert any("translate3d(-108%" in change for change in entries[0]["changes"])
-        assert any("nav-glass-pill" in change for change in entries[0]["changes"])
-        assert any("-webkit-tap-highlight-color" in change for change in entries[0]["changes"])
-        assert any("remote_version" in change for change in entries[0]["changes"])
-        assert any("cubic-bezier(0.22, 1, 0.36, 1)" in change for change in entries[0]["changes"])
+        assert "폴드" in entries[0]["title"] and "유리 캡슐" in entries[0]["title"]
+        assert any("아이콘" in c and "사라지지" in c for c in entries[0]["changes"])
+        assert any("유리 캡슐" in c for c in entries[0]["changes"])
+        assert any("새 업데이트" in c and "버전" in c for c in entries[0]["changes"])
+        assert any("디스코드" in c and "안내" in c for c in entries[0]["changes"])
+        assert any("소식" in c for c in entries[0]["changes"])
         assert entries[0]["date"] == "2026-12-27"
         assert entries[0]["tag"] == "업데이트" and entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 8
-        # Bot UI 15.3: 최신 15.3 항목이 맨 위에 온다 — 폴드 120fps GPU 드로어 · 리퀴드 글래스 복원 · 드로어 연 채 스크롤 픽스
+        # 최근 12개 항목(15.4 ~ 13.5)은 평문 한국어만 — ** · ` · html[ · CSS 중괄호 · 함수 호출() 이 한 글자도 없다
+        for recent in entries[:12]:
+            blob = recent["title"] + "\n" + recent["summary"] + "\n" + "\n".join(recent["changes"])
+            for forbidden in ("**", "`", "html[", "data-", "{", "}", "();", "px;", "@media"):
+                assert forbidden not in blob, (recent["version"], forbidden)
+            assert recent["summary"].strip() and 20 <= len(recent["summary"]) <= 400, recent["version"]
+        # Bot UI 15.3: 폴드 사이드바 열고 닫기 · 유리 질감 복원 · 열어 둔 채 스크롤
         assert entries[1]["version"] == "15.3"
         assert entries[1]["id"] == "v15.3"
         assert entries[1]["title"].startswith("[Bot UI 15.3]")
-        assert "폴드" in entries[1]["title"] and "리퀴드 글래스" in entries[1]["title"]
-        assert any("data-fold-rail" in change for change in entries[1]["changes"])
-        assert any("translate3d" in change for change in entries[1]["changes"])
-        assert any("cubic-bezier(0.22, 1, 0.36, 1)" in change for change in entries[1]["changes"])
-        assert any("margin-left: 64px" in change for change in entries[1]["changes"])
-        assert any("--glass-alpha" in change for change in entries[1]["changes"])
-        assert any("-webkit-backdrop-filter" in change for change in entries[1]["changes"])
-        assert any("saturate(1.45)" in change for change in entries[1]["changes"])
-        assert any("overflow-y: auto" in change for change in entries[1]["changes"])
-        assert any("overscroll-behavior: contain" in change for change in entries[1]["changes"])
-        assert any("touch-action: pan-y" in change for change in entries[1]["changes"])
+        assert "폴드" in entries[1]["title"] and "유리" in entries[1]["title"]
+        assert any("부드럽게" in c for c in entries[1]["changes"])
+        assert any("유리" in c for c in entries[1]["changes"])
+        assert any("스크롤" in c for c in entries[1]["changes"])
         assert entries[1]["date"] == "2026-12-27"
         assert entries[1]["tag"] == "업데이트" and entries[1]["custom"] is False
         assert len(entries[1]["changes"]) >= 8
-        # Bot UI 15.2: 다음 차례 — 폴드 접이식 64px 레일 · 스와이프 드로어 · 무채색 아이콘 · 블러 픽스 · 설정 글씨 확대
+        # Bot UI 15.2: 폴드 접이식 사이드바 · 무채색 아이콘 · 유리 블러 · 설정 글씨
         assert entries[2]["version"] == "15.2"
         assert entries[2]["id"] == "v15.2"
         assert entries[2]["title"].startswith("[Bot UI 15.2]")
-        assert "폴드" in entries[2]["title"] and "블러" in entries[2]["title"]
-        assert any("data-fold-rail" in change for change in entries[2]["changes"])
-        assert any("64px" in change for change in entries[2]["changes"])
-        assert any("min(300px, 38vw)" in change for change in entries[2]["changes"])
-        assert any("botui_fold_rail" in change for change in entries[2]["changes"])
-        assert any("FOLD_RAIL_SWIPE_MIN_DX" in change or "52px" in change for change in entries[2]["changes"])
-        assert any("-webkit-backdrop-filter" in change for change in entries[2]["changes"])
-        assert any("--glass-blur-px" in change for change in entries[2]["changes"])
-        assert any("#settings-modal" in change for change in entries[2]["changes"])
+        assert "폴드" in entries[2]["title"] and "아이콘" in entries[2]["title"]
+        assert any("아이콘" in c for c in entries[2]["changes"])
+        assert any("펼쳐" in c for c in entries[2]["changes"])
+        assert any("무채색" in c for c in entries[2]["changes"])
+        assert any("유리" in c for c in entries[2]["changes"])
+        assert any("설정" in c for c in entries[2]["changes"])
         assert entries[2]["date"] == "2026-12-27"
         assert entries[2]["tag"] == "업데이트" and entries[2]["custom"] is False
         assert len(entries[2]["changes"]) >= 8
-        # Bot UI 15.1: 다음 차례 — One UI 폴드 38:62 · 전체화면 가사 전용 프리블러 · 가사 클릭 탐색 · 크로스페이드 딜레이 픽스
+        # Bot UI 15.1: 폴드 전용 화면 배치 · 전체화면 가사 배경 · 가사 누르면 탐색 · 크로스페이드 타이밍
         assert entries[3]["version"] == "15.1"
         assert entries[3]["id"] == "v15.1"
         assert entries[3]["title"].startswith("[Bot UI 15.1]")
         assert "폴드" in entries[3]["title"] and "크로스페이드" in entries[3]["title"]
-        assert any("max(240px, 38%)" in change for change in entries[3]["changes"])
-        assert any("clearActiveLyricLines" in change for change in entries[3]["changes"])
-        assert any("ambient-lyrics" in change for change in entries[3]["changes"])
-        assert any("crossfade_prefetch_lead_seconds" in change for change in entries[3]["changes"])
-        assert any("input_seek=on" in change for change in entries[3]["changes"])
+        assert any("폴드" in c for c in entries[3]["changes"])
+        assert any("전체화면 가사" in c for c in entries[3]["changes"])
+        assert any("가사 줄을 누르면" in c for c in entries[3]["changes"])
+        assert any("크로스페이드" in c for c in entries[3]["changes"])
+        assert any("검색 알약" in c for c in entries[3]["changes"])
         assert entries[3]["date"] == "2026-12-27"
         assert entries[3]["tag"] == "업데이트" and entries[3]["custom"] is False
         assert len(entries[3]["changes"]) >= 8
-        # Bot UI 15.0: 최신 15.0 항목이 맨 위에 온다 — 한국 신곡 멀티소스 가사 · 대기열 아래 가사 카드 · 전체화면 · 가사 스타일
+        # Bot UI 15.0: 한국 신곡 가사 · 대기열 아래 가사 카드 · 전체화면 · 가사 스타일
         assert entries[4]["version"] == "15.0"
         assert entries[4]["id"] == "v15.0"
         assert entries[4]["title"].startswith("[Bot UI 15.0]")
         assert "가사" in entries[4]["title"] and "전체화면" in entries[4]["title"]
-        assert any("NetEase" in change for change in entries[4]["changes"])
-        assert any("QQ" in change for change in entries[4]["changes"])
-        assert any("clean_youtube_title" in change for change in entries[4]["changes"])
-        assert any("fetch_lyrics" in change for change in entries[4]["changes"])
-        assert any("#lyrics-panel" in change for change in entries[4]["changes"])
-        assert any("#queue-card" in change for change in entries[4]["changes"])
-        assert any("#lyrics-fullscreen-btn" in change for change in entries[4]["changes"])
-        assert any("data-lyrics-fs" in change for change in entries[4]["changes"])
-        assert any("#nav-lyrics-btn" in change for change in entries[4]["changes"])
-        assert any("가사 스타일" in change for change in entries[4]["changes"])
-        assert any("--lyric-active-color" in change for change in entries[4]["changes"])
+        assert any("한국 신곡" in c for c in entries[4]["changes"])
+        assert any("대기열 바로 아래" in c for c in entries[4]["changes"])
+        assert any("전체화면 가사" in c for c in entries[4]["changes"])
+        assert any("가사 스타일" in c or "가사 글씨" in c for c in entries[4]["changes"])
+        assert any("가사 줄을 누르면" in c for c in entries[4]["changes"])
         assert entries[4]["date"] == "2026-12-27"
         assert entries[4]["tag"] == "업데이트" and entries[4]["custom"] is False
         assert len(entries[4]["changes"]) >= 8
-        # 14.5 항목은 이제 두 번째에 남아 있다 — 실시간 싱크 가사 (LRCLIB) · GPU 다이어트
+        # 14.5 — 실시간 싱크 가사 · 그래픽 부담 줄이기
         assert entries[5]["version"] == "14.5"
         assert entries[5]["id"] == "v14.5"
         assert entries[5]["title"].startswith("[Bot UI 14.5]")
-        assert "가사" in entries[5]["title"] and "GPU" in entries[5]["title"]
-        assert any("LRCLIB" in change for change in entries[5]["changes"])
-        assert any("parse_lrc" in change for change in entries[5]["changes"])
-        assert any("clean_youtube_title" in change for change in entries[5]["changes"])
-        assert any("GET /api/lyrics" in change for change in entries[5]["changes"])
-        assert any("LyricsCache" in change for change in entries[5]["changes"])
-        assert any("#lyrics-toggle-btn" in change for change in entries[5]["changes"])
-        assert any("--glass-sheen" in change for change in entries[5]["changes"])
-        assert any('background-image: none !important' in change for change in entries[5]["changes"])
-        assert any('contain: none !important' in change for change in entries[5]["changes"])
+        assert "가사" in entries[5]["title"] and "그래픽" in entries[5]["title"]
+        assert any("싱크 가사" in c or "가사 줄" in c for c in entries[5]["changes"])
+        assert any("그래픽" in c for c in entries[5]["changes"])
         assert entries[5]["date"] == "2026-12-27"
         assert entries[5]["tag"] == "업데이트" and entries[5]["custom"] is False
         assert len(entries[5]["changes"]) >= 8
-        # 14.4 항목은 이제 두 번째에 남아 있다 — 삼성 뮤직풍 실시간 PCM 크로스페이드 (기본 3초 · 0~10초 · 대시보드 슬라이더)
+        # 14.4 — 크로스페이드 (기본 3초 · 0~10초 · 대시보드에서 조절)
         assert entries[6]["version"] == "14.4"
         assert entries[6]["id"] == "v14.4"
         assert entries[6]["title"].startswith("[Bot UI 14.4]")
         assert "크로스페이드" in entries[6]["title"]
-        assert any("CrossfadeAudioSource" in change for change in entries[6]["changes"])
-        assert any("mix_crossfade_frames" in change for change in entries[6]["changes"])
-        assert any("array('h')" in change for change in entries[6]["changes"])
-        assert any("CROSSFADE_DEFAULT_SECONDS = 3" in change for change in entries[6]["changes"])
-        assert any(".bot_status.json" in change for change in entries[6]["changes"])
-        assert any("POST /api/action" in change and "crossfade" in change for change in entries[6]["changes"])
-        assert any("#crossfade-slider" in change for change in entries[6]["changes"])
-        assert any("?크로스페이드" in change for change in entries[6]["changes"])
+        assert any("크로스페이드" in c for c in entries[6]["changes"])
+        assert any("?크로스페이드" in c for c in entries[6]["changes"])
+        assert any("3초" in c for c in entries[6]["changes"])
         assert entries[6]["date"] == "2026-12-27"
         assert entries[6]["tag"] == "업데이트" and entries[6]["custom"] is False
         assert len(entries[6]["changes"]) >= 8
-        # 14.3 항목은 이제 두 번째에 남아 있다 — 갤럭시 Z 폴드 펼침 전용 UI (184px 사이드바 · 한 줄 상단 바 · 2×2 통계 · 탭 스크롤 초기화)
+        # 14.3 — 갤럭시 Z 폴드 전용 화면 · 반복 재생 바로 시작
         assert entries[7]["version"] == "14.3"
         assert entries[7]["id"] == "v14.3"
         assert entries[7]["title"].startswith("[Bot UI 14.3]")
         assert "폴드" in entries[7]["title"]
-        assert any("@media (min-width: 641px) and (max-width: 1024px)" in change for change in entries[7]["changes"])
-        assert any("--side-w: 184px" in change for change in entries[7]["changes"])
-        assert any("repeat(2, minmax(0, 1fr))" in change for change in entries[7]["changes"])
-        assert any("calc(var(--player-h, 72px) + 48px)" in change for change in entries[7]["changes"])
-        assert any("window.scrollTo({ top: 0" in change for change in entries[7]["changes"])
-        assert any("minmax(250px, 1.45fr)" in change for change in entries[7]["changes"])
-        assert any("--surface-topbar-solid" in change for change in entries[7]["changes"])
+        assert any("폴드" in c for c in entries[7]["changes"])
+        assert any("반복 재생" in c for c in entries[7]["changes"])
         assert entries[7]["date"] == "2026-12-27"
         assert entries[7]["tag"] == "업데이트" and entries[7]["custom"] is False
         assert len(entries[7]["changes"]) >= 8
-        # 14.2 항목은 이제 두 번째에 남아 있다 — 사이드바 탭별 한 줄 설명 · 초투명 유리 가독성 · Intel Arc GPU 100% 완전 제거
+        # 14.2 — 사이드바 메뉴 설명 · 잘 보이는 글씨 · 그래픽 사용량 줄이기
         assert entries[8]["version"] == "14.2"
         assert entries[8]["id"] == "v14.2"
         assert entries[8]["title"].startswith("[Bot UI 14.2]")
-        assert "사이드바" in entries[8]["title"] and "GPU" in entries[8]["title"]
-        assert any("nav-desc" in change for change in entries[8]["changes"])
-        assert any("side-guide" in change for change in entries[8]["changes"])
-        assert any("text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55)" in change for change in entries[8]["changes"])
-        assert any("backdrop-filter: none" in change for change in entries[8]["changes"])
-        assert any("translateZ(0)" in change for change in entries[8]["changes"])
-        assert any("scaleX" in change for change in entries[8]["changes"])
-        assert any("data-perf=\"lite\"" in change for change in entries[8]["changes"])
+        assert "사이드바" in entries[8]["title"] and "그래픽" in entries[8]["title"]
+        assert any("한 줄 설명" in c for c in entries[8]["changes"])
+        assert any("접이식 안내" in c for c in entries[8]["changes"])
+        assert any("그래픽" in c for c in entries[8]["changes"])
         assert entries[8]["date"] == "2026-12-27"
         assert entries[8]["tag"] == "업데이트" and entries[8]["custom"] is False
         assert len(entries[8]["changes"]) >= 8
-        # 14.1 항목은 이제 세 번째에 남아 있다 — Intel Arc 99% GPU 스파이크 완전 제거 · 저사양 모드 부팅 멈춤 핫픽스 · 유리 블러 16px 상한
+        # 14.1 — 그래픽 사용량 급증 해결 · 저사양 모드 멈춤 핫픽스
         assert entries[9]["version"] == "14.1"
         assert entries[9]["id"] == "v14.1"
         assert entries[9]["title"].startswith("[Bot UI 14.1]")
-        assert "Intel Arc" in entries[9]["title"] and "99%" in entries[9]["title"]
-        assert any("is-fallback" in change and "filter: blur" in change for change in entries[9]["changes"])
-        assert any("10~24%" in change and "640×360" in change for change in entries[9]["changes"])
-        assert any("will-change" in change for change in entries[9]["changes"])
-        assert any("GLASS_BLUR_MAX = 16" in change for change in entries[9]["changes"])
-        assert any("ambientBlurOrder" in change for change in entries[9]["changes"])
-        assert any("GLASS_SURFACES" in change for change in entries[9]["changes"])
+        assert "그래픽" in entries[9]["title"] and "핫픽스" in entries[9]["title"]
+        assert any("그래픽 사용량" in c for c in entries[9]["changes"])
+        assert any("저사양 모드" in c for c in entries[9]["changes"])
+        assert any("유리 블러" in c for c in entries[9]["changes"])
         assert entries[9]["date"] == "2026-12-27"
         assert entries[9]["tag"] == "업데이트" and entries[9]["custom"] is False
         assert len(entries[9]["changes"]) >= 8
-        # 14.0 항목은 이제 네 번째에 남아 있다 — gzip · 30일 세션 · 유리 투명도 · 허용 사용자 웹 관리
+        # 14.0 — 빠른 로딩 · 30일 로그인 · 유리 투명도 · 허용 사용자 관리
         assert entries[10]["version"] == "14.0"
         assert entries[10]["id"] == "v14.0"
         assert entries[10]["title"].startswith("[Bot UI 14.0]")
-        assert "gzip" in entries[10]["title"] and "유리 투명도" in entries[10]["title"]
-        assert any("_maybe_gzip_response" in change for change in entries[10]["changes"])
-        assert any("Content-Encoding: gzip" in change for change in entries[10]["changes"])
-        assert any("DISCORD_SESSION_TTL_SECONDS" in change for change in entries[10]["changes"])
-        assert any("botui_glass_opacity" in change for change in entries[10]["changes"])
-        assert any("/api/allowed-users" in change for change in entries[10]["changes"])
+        assert "로딩" in entries[10]["title"] and "유리 투명도" in entries[10]["title"]
+        assert any("빠르게 열려요" in c for c in entries[10]["changes"])
+        assert any("30일" in c for c in entries[10]["changes"])
+        assert any("유리 투명도" in c for c in entries[10]["changes"])
+        assert any("허용 사용자" in c for c in entries[10]["changes"])
         assert entries[10]["date"] == "2026-12-26"
         assert entries[10]["tag"] == "업데이트" and entries[10]["custom"] is False
         assert len(entries[10]["changes"]) >= 8
-        # 13.5 항목은 그대로 남아 있다 — 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이
+        # 13.5 — 휴대폰 검색 버튼 · 전체 화면 검색 · 저사양 모드 개선
         assert entries[11]["version"] == "13.5"
         assert entries[11]["id"] == "v13.5"
         assert entries[11]["title"].startswith("[Bot UI 13.5]")
-        assert "모바일 검색" in entries[11]["title"] and "오버레이" in entries[11]["title"]
-        assert any("mobile-search-fab" in change for change in entries[11]["changes"])
-        assert any("mobile-search-overlay" in change for change in entries[11]["changes"])
-        assert any("MAX_RECENT_SEARCHES = 8" in change for change in entries[11]["changes"])
-        assert any("visualViewport" in change for change in entries[11]["changes"])
-        assert any("live=1" in change for change in entries[11]["changes"])
+        assert "검색" in entries[11]["title"] and "저사양" in entries[11]["title"]
+        assert any("검색 버튼" in c for c in entries[11]["changes"])
+        assert any("최근에 검색한" in c for c in entries[11]["changes"])
+        assert any("저사양 모드" in c for c in entries[11]["changes"])
         assert entries[11]["date"] == "2026-12-26"
         assert entries[11]["tag"] == "업데이트" and entries[11]["custom"] is False
         assert len(entries[11]["changes"]) >= 8
@@ -10555,3 +10517,149 @@ def test_dashboard_15_4_fold_clip_rail_glass_pill_tap_and_update_version_badge()
     assert ctx3.eval("document.documentElement.getAttribute('data-fold-rail-transition')") == "closing"
     ctx3.eval("while (window.__rafQueue.length) { var __cb3 = window.__rafQueue.shift(); __cb3(); }")
     assert ctx3.eval("__el('nav-glass-pill').style.width") == "44px"
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 15.4 — 소식 탭 마크다운 정리 · 안전한 인라인 렌더 · 업데이트 안내 임베드
+# ---------------------------------------------------------------------------
+def test_sanitize_changelog_text_strips_markdown_and_changelog_recent_entries_are_clean():
+    import json as _json
+    from pathlib import Path
+
+    # 1) 마크다운 장식은 걷어 내고 글자만 남긴다 — 별표·백틱이 '알 수 없는 글자'로 남지 않는다
+    assert web_dashboard.sanitize_changelog_text("**굵게** 와 `코드` 조각") == "굵게 와 코드 조각"
+    assert web_dashboard.sanitize_changelog_text("### 제목\n- 항목 하나\n- 항목 둘") == "제목\n항목 하나\n항목 둘"
+    assert web_dashboard.sanitize_changelog_text("[설명](https://example.com/a) 링크") == "설명 링크"
+    assert web_dashboard.sanitize_changelog_text("~~취소선~~ 글자") == "취소선 글자"
+    assert web_dashboard.sanitize_changelog_text("짝 안 맞은 ** 별표 와 ` 백틱") == "짝 안 맞은 별표 와 백틱"
+    assert web_dashboard.sanitize_changelog_text("<script>alert(1)</script>") == "<script>alert(1)</script>"
+    assert web_dashboard.sanitize_changelog_text(None) == ""
+    assert web_dashboard.sanitize_changelog_text("여러    칸   공백") == "여러 칸 공백"
+
+    # 2) CHANGELOG.json 최근 항목(15.4 ~ 13.5)은 평문 한국어만 — ** · ` · CSS 조각 · 함수 이름 없음
+    root = Path(web_dashboard.__file__).resolve().parent
+    data = _json.loads((root / "CHANGELOG.json").read_text(encoding="utf-8"))
+    recent = [e for e in data["entries"] if e.get("version") in {
+        "15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5"
+    }]
+    assert len(recent) == 12
+    for entry in recent:
+        blob = entry["title"] + "\n" + entry.get("summary", "") + "\n" + "\n".join(entry.get("changes") or [])
+        for forbidden in ("**", "`", "html[", "data-fold-rail", "fetch_lyrics", "@media", "px;", "{", "}", "();"):
+            assert forbidden not in blob, (entry["version"], forbidden)
+        assert entry.get("summary") and entry.get("changes")
+        assert len(entry["changes"]) >= 6
+
+    # 3) /api/changelog 응답에도 장식 기호가 한 글자도 없다
+    for item in web_dashboard.load_changelog_entries():
+        blob = item["title"] + item["summary"] + "".join(item["changes"]) + item["body"]
+        assert "**" not in blob and "`" not in blob, item["version"]
+
+    # 4) 서버 정리기는 마크다운이 섞인 CHANGELOG.json 도 평문으로 내려준다
+    import tempfile, os
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "CHANGELOG.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            _json.dump({"entries": [{
+                "id": "v9.9", "version": "9.9", "tag": "업데이트", "title": "[Bot UI 9.9] **굵은** 제목",
+                "date": "2026-12-27", "summary": "`코드` 가 섞인 요약",
+                "changes": ["**굵게** 바뀐 점", "`fetch_lyrics()` 호출"],
+            }]}, fh, ensure_ascii=False)
+        entries = web_dashboard.load_changelog_entries(path)
+    assert entries[0]["title"] == "[Bot UI 9.9] 굵은 제목"
+    assert entries[0]["summary"] == "코드 가 섞인 요약"
+    assert entries[0]["changes"] == ["굵게 바뀐 점", "fetch_lyrics() 호출"]
+
+
+def test_dashboard_15_4_news_detail_renders_inline_markdown_safely_without_innerhtml():
+    page = web_dashboard.render_dashboard_html("Bot UI 15.4", authenticated=True, bot_name="리마인")
+
+    # 1) 정적 검사 — innerHTML 을 쓰지 않고 DOM 노드로만 만든다
+    helper = page.split("function appendInlineNewsText(parent, text) {", 1)[1].split("\n  }\n", 1)[0]
+    assert "createTextNode" in helper and "createElement" in helper
+    assert "innerHTML" not in helper
+    assert 'node = document.createElement("code");' in helper and 'node.className = "news-code";' in helper
+    assert 'node = document.createElement("strong");' in helper and 'node.className = "news-strong";' in helper
+    assert "appendInlineNewsText(title, entry.title);" in page
+    assert "appendInlineNewsText(li, line);" in page
+    assert "appendInlineNewsText(bodyEl, entry.body);" in page
+    assert "appendInlineNewsText(detailTitle, entry.title);" in page
+    assert ".news-code {" in page and ".news-strong {" in page
+    assert "innerHTML = entry.body" not in page and "innerHTML = String(line)" not in page
+
+    # 2) QuickJS — **굵게** → <strong>, `코드` → <code class="news-code">, 스크립트는 글자로만 보인다
+    mock = {
+        "/api/status": _smoke_status_payload("Bot UI 15.4"),
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "15.4", "last_seen": None},
+    }
+    ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=900)
+    assert errors == [], errors
+    # DOM 스텁은 hidden="" 속성을 false 로 읽으므로 실제 브라우저처럼 상세 화면을 먼저 닫아 둔다
+    ctx.eval("__el('news-detail').hidden = true;")
+    ctx.eval(
+        "window.__botuiApplyNews([{"
+        "id:'notice-1', version:'', tag:'공지', title:'**중요** 공지', date:'2026-12-27',"
+        "date_text:'12. 27.', date_full:'2026년 12월 27일', summary:'', custom:true, created_at:1,"
+        "body:'`aiohttp` <img src=x onerror=alert(1)> 안내',"
+        "changes:['**굵게** 바뀐 점', '코드 `fetch_lyrics` 사용', '짝 안 맞은 ** 별표']"
+        "}]);"
+    )
+    # 목록 제목도 안전하게 렌더된다 (textContent 에 별표가 없다)
+    row_title = ctx.eval("document.querySelector('.news-row-title').children.map(function (c) { return c.tagName === 'STRONG' ? 'STRONG:' + c.textContent : c.textContent; }).join('|')")
+    assert row_title == "STRONG:중요| 공지"
+    ctx.eval("document.querySelector('.news-row').click();")
+    assert ctx.eval("__el('news-detail').hidden") is False
+    items = ctx.eval(
+        "Array.prototype.map.call(__el('news-detail-list').children, function (li) {"
+        "  return Array.prototype.map.call(li.children, function (c) {"
+        "    return c.nodeType === 3 ? c.textContent : (c.tagName + ':' + c.textContent);"
+        "  }).join('|');"
+        "}).join(' ;; ')"
+    )
+    assert items == "STRONG:굵게| 바뀐 점 ;; 코드 |CODE:fetch_lyrics| 사용 ;; 짝 안 맞은 별표"
+    body = ctx.eval(
+        "Array.prototype.map.call(__el('news-detail-body').children, function (c) {"
+        "  return c.nodeType === 3 ? c.textContent : (c.tagName + ':' + c.textContent);"
+        "}).join('|')"
+    )
+    assert "CODE:aiohttp" in body
+    assert "<img" in body  # 스크립트는 태그가 아니라 글자로만 들어간다
+    title = ctx.eval(
+        "Array.prototype.map.call(__el('news-detail-title').children, function (c) {"
+        "  return c.nodeType === 3 ? c.textContent : (c.tagName + ':' + c.textContent);"
+        "}).join('|')"
+    )
+    assert title == "STRONG:중요| 공지"
+
+
+def test_build_update_announcement_embed_version_title_summary_and_clean_bullets():
+    bot_mod = web_dashboard._bot_module()
+
+    # 1) CHANGELOG 15.4 항목 → 제목 · 요약 · 정리된 불릿
+    entries = web_dashboard.load_changelog_entries()
+    entry = next(e for e in entries if e["version"] == "15.4")
+    embed = web_dashboard.build_update_announcement_embed("15.4", entry)
+    assert embed.title == "Bot UI v15.4 업데이트 안내"
+    assert embed.description == entry["summary"]
+    assert embed.fields and embed.fields[0].name == "바뀐 내용"
+    lines = embed.fields[0].value.split("\n")
+    assert len(lines) == min(web_dashboard.UPDATE_ANNOUNCE_MAX_BULLETS, len(entry["changes"]))
+    assert all(line.startswith("• ") for line in lines)
+    assert "**" not in embed.fields[0].value and "`" not in embed.fields[0].value
+    assert embed.footer.text == web_dashboard.NOTICE_DISCORD_FOOTER_URL
+    assert embed.color is not None
+
+    # 2) 항목이 없어도 제목과 기본 설명으로 안전하게 만든다
+    fallback = web_dashboard.build_update_announcement_embed("15.5", None)
+    assert fallback.title == "Bot UI v15.5 업데이트 안내"
+    assert "업데이트" in fallback.description
+    assert not fallback.fields
+
+    # 3) 불릿이 너무 많으면 상한까지만, 값은 1024자 안에 들어간다
+    big = {"summary": "요약", "changes": [f"{i}번째 바뀐 점" for i in range(40)]}
+    embed_big = web_dashboard.build_update_announcement_embed("16.0", big)
+    assert len(embed_big.fields[0].value.split("\n")) <= web_dashboard.UPDATE_ANNOUNCE_MAX_BULLETS
+    assert len(embed_big.fields[0].value) <= web_dashboard.UPDATE_ANNOUNCE_FIELD_VALUE_LIMIT
+    long_bullets = {"summary": "요약", "changes": ["가" * 300 for _ in range(10)]}
+    embed_long = web_dashboard.build_update_announcement_embed("16.1", long_bullets)
+    assert len(embed_long.fields[0].value) <= web_dashboard.UPDATE_ANNOUNCE_FIELD_VALUE_LIMIT

@@ -450,6 +450,36 @@ def _date_sort_timestamp(date_text: Any) -> float:
         return 0.0
 
 
+# Bot UI 15.4: 소식 글 정리 — `**굵게**` · `` `코드` `` · ### 제목 · - 목록 · [링크](url) 같은
+# 마크다운 장식을 걷어 내고 평문으로 만든다. 소식 화면에 별표·백틱이 '알 수 없는 글자'로 보이지 않게 한다.
+_MD_LINK_RE = re.compile(r"\[([^\]\n]+)\]\((?:https?://[^)\s]+)\)")
+_MD_BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+_MD_CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
+_MD_HEADING_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s+")
+_MD_BULLET_RE = re.compile(r"(?m)^\s*[-*]\s+")
+_MD_STRIKE_RE = re.compile(r"~~([^~\n]+)~~")
+
+
+def sanitize_changelog_text(text: Any) -> str:
+    """마크다운 장식을 걷어 낸 평문 소식 글을 돌려준다 (Bot UI 15.4 · HTML 을 쓰지 않는다).
+
+    `**굵게**` · `` `코드` `` 는 글자만 남기고, 짝이 안 맞아 남은 `**` · 백틱도 지운다.
+    줄바꿈은 살리고 가로 공백만 정리한다.
+    """
+    if not isinstance(text, str):
+        return ""
+    out = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = _MD_LINK_RE.sub(lambda m: m.group(1), out)
+    out = _MD_BOLD_RE.sub(lambda m: m.group(1), out)
+    out = _MD_STRIKE_RE.sub(lambda m: m.group(1), out)
+    out = _MD_CODE_SPAN_RE.sub(lambda m: m.group(1), out)
+    out = _MD_HEADING_RE.sub("", out)
+    out = _MD_BULLET_RE.sub("", out)
+    out = out.replace("**", "").replace("`", "")
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return out.strip()
+
+
 def load_changelog_entries(path: Optional[str] = None) -> List[Dict[str, Any]]:
     """`CHANGELOG.json` 을 읽어 소식 항목(최신 버전 순)으로 정리한다."""
     target = path or resolve_changelog_path()
@@ -470,16 +500,17 @@ def load_changelog_entries(path: Optional[str] = None) -> List[Dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         version = _short_text(item.get("version") or "", 20)
-        title = _short_text(item.get("title") or "", 140)
+        title = _short_text(sanitize_changelog_text(item.get("title") or ""), 140)
         if not title and not version:
             continue
         date_text = _short_text(item.get("date") or "", 10)
         raw_changes = item.get("changes") or []
-        changes = (
-            [str(change) for change in raw_changes if str(change).strip()]
-            if isinstance(raw_changes, list)
-            else []
-        )
+        changes: List[str] = []
+        if isinstance(raw_changes, list):
+            for change in raw_changes:
+                cleaned = sanitize_changelog_text(str(change))
+                if cleaned:
+                    changes.append(cleaned)
         entries.append(
             {
                 "id": _short_text(item.get("id") or ("v" + version), 60),
@@ -489,9 +520,9 @@ def load_changelog_entries(path: Optional[str] = None) -> List[Dict[str, Any]]:
                 "date": date_text,
                 "date_text": format_short_date(date_text),
                 "date_full": format_full_date(date_text),
-                "summary": _short_text(item.get("summary") or "", 240),
+                "summary": _short_text(sanitize_changelog_text(item.get("summary") or ""), 240),
                 "changes": changes,
-                "body": str(item.get("body") or ""),
+                "body": sanitize_changelog_text(item.get("body") or ""),
                 "custom": False,
                 "created_at": _date_sort_timestamp(date_text),
             }
@@ -651,6 +682,54 @@ def build_notice_discord_embed(notice: Dict[str, Any]) -> Any:
         color=NOTICE_DISCORD_COLORS.get(tag, NOTICE_DISCORD_COLORS["공지"]),
         timestamp=datetime.datetime.now(datetime.timezone.utc),
     )
+    embed.set_footer(text=NOTICE_DISCORD_FOOTER_URL)
+    return embed
+
+
+# Bot UI 15.4: 새 버전으로 업데이트된 뒤 디스코드에 올리는 안내 임베드 (제목 · 요약 · 정리된 불릿)
+UPDATE_ANNOUNCE_DESC_LIMIT = 2000
+UPDATE_ANNOUNCE_FIELD_VALUE_LIMIT = 1024
+UPDATE_ANNOUNCE_MAX_BULLETS = 10
+
+
+def build_update_announcement_embed(version: str, entry: Optional[Dict[str, Any]] = None) -> Any:
+    """`Bot UI v15.4 업데이트 안내` Discord 임베드 (Bot UI 15.4).
+
+    `entry` 는 CHANGELOG.json 의 해당 버전 항목(정리된 평문 불릿) — 없으면 제목과 기본 문구만 쓰는 임베드를 만든다.
+    """
+    bot_mod = _bot_module()
+    discord_mod = getattr(bot_mod, "discord", None)
+    embed_cls = getattr(discord_mod, "Embed", None)
+    if embed_cls is None:
+        raise RuntimeError("Discord 임베드를 만들 수 없어요.")
+    ver = str(version or "").strip()
+    title = truncate_discord_text(f"Bot UI v{ver} 업데이트 안내".strip(), NOTICE_DISCORD_TITLE_LIMIT)
+    summary = ""
+    bullets: List[str] = []
+    if isinstance(entry, dict):
+        summary = str(entry.get("summary") or "").strip()
+        for change in entry.get("changes") or []:
+            text = str(change).strip()
+            if text:
+                bullets.append(text)
+    description = summary or f"Bot UI v{ver} 로 업데이트됐어요. 바뀐 내용을 정리했어요."
+    embed = embed_cls(
+        title=title,
+        description=truncate_discord_text(description, UPDATE_ANNOUNCE_DESC_LIMIT),
+        color=NOTICE_DISCORD_COLORS["업데이트"],
+        timestamp=datetime.datetime.now(datetime.timezone.utc),
+    )
+    if bullets:
+        lines: List[str] = []
+        used = 0
+        for text in bullets[:UPDATE_ANNOUNCE_MAX_BULLETS]:
+            line = f"• {_short_text(text, 160)}"
+            if used + len(line) + 1 > UPDATE_ANNOUNCE_FIELD_VALUE_LIMIT:
+                break
+            lines.append(line)
+            used += len(line) + 1
+        if lines:
+            embed.add_field(name="바뀐 내용", value="\n".join(lines), inline=False)
     embed.set_footer(text=NOTICE_DISCORD_FOOTER_URL)
     return embed
 
@@ -8281,6 +8360,17 @@ __ADMIN_STYLE__
 .news-detail-body { font-size: 0.9rem; line-height: 1.65; color: var(--text); white-space: pre-wrap; word-break: break-word; }
 .news-detail-list { margin: 2px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; line-height: 1.55; }
 .news-detail-list li { word-break: break-word; }
+/* Bot UI 15.4: 소식 글 안의 `코드` 조각은 작은 배지로, **굵게**는 굵은 글씨로 — innerHTML 없이 만든 안전한 노드에만 입힌다 */
+.news-code {
+  display: inline-block; padding: 1px 6px; margin: 0 1px; border-radius: 7px;
+  background: var(--surface-tint); border: 1px solid var(--border); color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.86em; line-height: 1.45;
+  word-break: break-word;
+}
+.news-strong { font-weight: 800; color: var(--text); }
+[data-theme="light"] .news-strong { color: #0f172a; }
+[data-theme="light"] .news-code { background: rgba(15,23,42,0.05); border-color: rgba(15,23,42,0.10); color: #0f172a; }
+html[data-perf="lite"] .news-code { box-shadow: none; background-image: none; background-color: var(--surface-topbar-solid); }
 /* Bot UI 13.4: 모바일 소식 행 — 왼쪽 점 거터 없이 배지 옆 6px 인라인 점 + 컴팩트 여백으로 전체 폭을 쓴다 */
 @media (max-width: 640px) {
   .news-row { padding: 10px 12px; gap: 6px; }
@@ -10469,6 +10559,36 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     var unread = unreadNewsEntries().length;
     setText("news-count", unread > 0 ? unread + "개 새 소식" : (newsEntries.length ? "모두 읽음" : ""));
   }
+  // Bot UI 15.4: 소식 글의 남은 마크다운(**)굵게** · `코드`)을 모양만 입혀 보여 준다.
+  // innerHTML 을 쓰지 않고 텍스트 노드 + createElement 로만 만들어서 스크립트가 섞여도 글자로만 보인다 (XSS 0).
+  function appendInlineNewsText(parent, text) {
+    if (!parent) { return; }
+    var raw = String(text === null || text === undefined ? "" : text);
+    var pattern = /(\\*\\*[^*\\n]+\\*\\*|`[^`\\n]+`)/g;
+    function pushPlain(part) {
+      var clean = String(part || "").replace(/\\*\\*/g, "").replace(/`/g, "").replace(/[ \t]{2,}/g, " ");
+      if (clean) { parent.appendChild(document.createTextNode(clean)); }
+    }
+    var last = 0;
+    var match;
+    while ((match = pattern.exec(raw)) !== null) {
+      if (match.index > last) { pushPlain(raw.slice(last, match.index)); }
+      var token = match[0];
+      var node;
+      if (token.charAt(0) === "`") {
+        node = document.createElement("code");
+        node.className = "news-code";
+        node.textContent = token.slice(1, -1);
+      } else {
+        node = document.createElement("strong");
+        node.className = "news-strong";
+        node.textContent = token.slice(2, -2);
+      }
+      parent.appendChild(node);
+      last = match.index + token.length;
+    }
+    if (last < raw.length) { pushPlain(raw.slice(last)); }
+  }
   function renderNewsList() {
     var list = $("news-list");
     var detail = $("news-detail");
@@ -10505,7 +10625,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       }
       var title = document.createElement("span");
       title.className = "news-row-title";
-      title.textContent = entry.title || "";
+      if (entry.title) { appendInlineNewsText(title, entry.title); }
       top.appendChild(title);
       row.appendChild(top);
       var date = document.createElement("span");
@@ -10536,12 +10656,17 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       versionEl.hidden = !hasVersion;
       versionEl.textContent = hasVersion ? "Bot UI " + entry.version : "";
     }
-    setText("news-detail-title", entry.title || "");
+    var detailTitle = $("news-detail-title");
+    if (detailTitle) {
+      detailTitle.replaceChildren();
+      if (entry.title) { appendInlineNewsText(detailTitle, entry.title); }
+    }
     setText("news-detail-date", entry.date_full || entry.date || "");
     var bodyEl = $("news-detail-body");
     if (bodyEl) {
       bodyEl.hidden = !entry.body;
-      bodyEl.textContent = entry.body || "";
+      bodyEl.replaceChildren();
+      if (entry.body) { appendInlineNewsText(bodyEl, entry.body); }
     }
     var ul = $("news-detail-list");
     if (ul) {
@@ -10549,7 +10674,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       var changes = entry.changes || [];
       changes.forEach(function (line) {
         var li = document.createElement("li");
-        li.textContent = String(line);
+        appendInlineNewsText(li, line);
         ul.appendChild(li);
       });
       ul.hidden = changes.length === 0;
