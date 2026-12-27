@@ -110,6 +110,10 @@ LYRICS_TIMEOUT_SECONDS = 4.0
 LYRICS_CACHE_MAX_ENTRIES = 60
 LYRICS_CACHE_TTL_SECONDS = 6 * 60 * 60           # 찾은 가사는 6시간 캐시
 LYRICS_NEGATIVE_CACHE_TTL_SECONDS = 30 * 60      # 못 찾은 곡도 30분 캐시 (가사 서버 도배 방지)
+# Bot UI 16.5: 한국어 곡명 영문 제목 자동 폴백 — 제목 번역은 24시간 메모리 캐시 · 영문 후보는 길이 ±6초 이내만 인정
+LYRICS_TITLE_TRANSLATE_TTL_SECONDS = 24 * 60 * 60
+LYRICS_TITLE_TRANSLATE_MAX_ENTRIES = 120
+LYRICS_ENGLISH_FALLBACK_MAX_DURATION_TIER = 1
 LYRICS_USER_AGENT = "Bot UI 15.0 (Discord music bot dashboard)"
 LYRICS_MAX_QUERY_LENGTH = 120
 LYRICS_DURATION_TOLERANCE_SECONDS = 2.5
@@ -5209,6 +5213,7 @@ async def _lookup_lyrics_source_candidates(
     duration: Optional[float],
     deadline: float,
     guard_artistless: bool = False,
+    max_duration_tier: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Bot UI 16.4: 한 가사 소스(LRCLIB · NetEase · QQ) 안에서 제목 후보를 순서대로 훑는다.
 
@@ -5232,6 +5237,11 @@ async def _lookup_lyrics_source_candidates(
             continue
         if not (isinstance(result, dict) and result.get("found")):
             continue
+        if max_duration_tier is not None:
+            # Bot UI 16.5: 영문 제목 자동 폴백은 재생 길이 ±6초 이내(순위 0~1)만 인정한다 — 길이를 확인할 수 없으면 거절
+            result_tier = lyrics_duration_diff_tier(result.get("duration"), duration)
+            if result_tier is None or result_tier > max_duration_tier:
+                continue
         if guard_artistless and not cand_artist:
             # Bot UI 16.4: 아티스트 없는 마지막 수단 후보는 길이가 ±6초 이내로 맞는 싱크만 믿는다 —
             # 다른 가수의 같은 제목 곡(예: 아이유 '좋은날' 자리에 이승환 '좋은날')을 주지 않는 가드
@@ -5247,7 +5257,10 @@ async def _lookup_lyrics_source_candidates(
 
 
 async def _lookup_lyrics_candidates(
-    candidates: Sequence[Tuple[str, str]], duration: Optional[float]
+    candidates: Sequence[Tuple[str, str]],
+    duration: Optional[float],
+    *,
+    max_duration_tier: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Bot UI 15.5/16.4: 후보 (곡명, 아티스트) 목록을 LRCLIB · NetEase · QQ 세 소스에서 **동시에** 찾는다.
 
@@ -5270,7 +5283,12 @@ async def _lookup_lyrics_candidates(
         try:
             return await asyncio.wait_for(
                 _lookup_lyrics_source_candidates(
-                    lookup, usable, duration, deadline, guard_artistless=guard_artistless
+                    lookup,
+                    usable,
+                    duration,
+                    deadline,
+                    guard_artistless=guard_artistless,
+                    max_duration_tier=max_duration_tier,
                 ),
                 timeout=remaining,
             )
@@ -5484,6 +5502,25 @@ async def fetch_lyrics(
     except Exception:
         logger.debug("가사 조회 중 오류(무시)", exc_info=True)
         result = _empty_lyrics_result()
+    # Bot UI 16.5: 한국어 곡명으로 세 소스 모두 0건이면 곡명을 영어로 번역해 영문 제목으로 한 번 더 찾는다.
+    #   · 곡명에 한글이 있고 괄호에 영문 별칭이 이미 없는 경우만
+    #   · 번역 제목과의 엄격한 제목 겹침 + 재생 길이 ±6초 이내(순위 0~1)만 인정 — 다른 곡(Cherish 등)은 그대로 거절
+    if not result.get("found") and _lyrics_song_title_needs_english_fallback(title, artist):
+        try:
+            english_title = await translate_lyrics_title_to_english(track_name)
+            if english_title:
+                english_candidates = build_english_lyrics_query_candidates(english_title, artist_name)
+                english_result = await _lookup_lyrics_candidates(
+                    english_candidates,
+                    dur,
+                    max_duration_tier=LYRICS_ENGLISH_FALLBACK_MAX_DURATION_TIER,
+                )
+                if english_result.get("found"):
+                    result = english_result
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("영문 제목 가사 폴백 중 오류(무시)", exc_info=True)
     ttl = LYRICS_CACHE_TTL_SECONDS if result.get("found") else LYRICS_NEGATIVE_CACHE_TTL_SECONDS
     _LYRICS_CACHE.put(key, result, ttl)
     return _copy_lyrics_payload(result)
@@ -5672,14 +5709,202 @@ class LyricsTranslationCache:
 
 _LYRICS_TRANSLATE_CACHE = LyricsTranslationCache()
 
+# Bot UI 16.5: 한국어 곡명 → 영문 제목 번역 캐시 (24시간 TTL · 곡명별 최대 120개)
+_LYRICS_TITLE_TRANSLATION_CACHE = LyricsTranslationCache(
+    max_entries=LYRICS_TITLE_TRANSLATE_MAX_ENTRIES
+)
+
+
+def clear_lyrics_title_translation_cache() -> None:
+    """테스트·재시작용 — 곡명 영문 번역 메모리 캐시를 비운다."""
+    _LYRICS_TITLE_TRANSLATION_CACHE.clear()
+
+
+def lyrics_title_translation_cache_size() -> int:
+    return len(_LYRICS_TITLE_TRANSLATION_CACHE)
+
 
 def clear_lyrics_translation_cache() -> None:
     """테스트·재시작용 — 번역 메모리 캐시를 비운다."""
     _LYRICS_TRANSLATE_CACHE.clear()
+    _LYRICS_TITLE_TRANSLATION_CACHE.clear()
 
 
 def lyrics_translation_cache_size() -> int:
     return len(_LYRICS_TRANSLATE_CACHE)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 16.5: 한국어 곡명 영문 제목 자동 폴백
+#   한국어 제목으로 LRCLIB · NetEase · QQ 세 소스가 모두 0건일 때만 곡명을 영어로 번역해 다시 찾는다.
+#   예: 아일릿(ILLIT) - 체포하겠어 → "I'll arrest you" → 키워드 "arrest you" → LRCLIB "You’re Under Arrest" (182.0s)
+#   · 곡명에 한글이 있고 괄호에 영문 별칭이 이미 있으면 번역하지 않는다
+#   · 영문 후보는 번역 제목과의 엄격한 제목 겹침 + 재생 길이 ±6초 이내만 인정 (다른 곡 거절)
+#   · 번역은 무료 Google Translate gtx (sl=ko · tl=en) · 24시간 메모리 캐시
+# ---------------------------------------------------------------------------
+_LYRICS_EN_TITLE_FILLER_RE = re.compile(
+    r"^(?:i['’]?ll|i\s+will|i['’]?m\s+going\s+to|i\s+am\s+going\s+to|i['’]?m\s+gonna|"
+    r"i['’]?m|i\s+am|i['’]?ve|i\s+have|i['’]?d|i\s+would|"
+    r"going\s+to|gonna|will|i)\b[\s,:;.!?\-]*",
+    re.IGNORECASE,
+)
+_LYRICS_EN_TITLE_EDGE_PUNCT_RE = re.compile(r"^[\s\"'“”‘’.,!?~\-]+|[\s\"'“”‘’.,!?~\-]+$")
+
+
+def _lyrics_english_title_keywords(text: Any) -> str:
+    """`I'll arrest you` → `arrest you` — 영문 폴백 검색용 키워드 제목 (I'll · I · will · going to 제거)."""
+    value = _LYRICS_SPACE_RE.sub(" ", str(text or "").replace("’", "'")).strip()
+    value = _LYRICS_EN_TITLE_EDGE_PUNCT_RE.sub("", value).strip()
+    while value:
+        stripped = _LYRICS_EN_TITLE_FILLER_RE.sub("", value, count=1).strip()
+        stripped = _LYRICS_EN_TITLE_EDGE_PUNCT_RE.sub("", stripped).strip()
+        if stripped == value:
+            break
+        value = stripped
+    if not value or not re.search(r"[A-Za-z]{2,}", value):
+        return ""
+    return value
+
+
+def _lyrics_title_has_english_parenthetical_alias(title: Any) -> bool:
+    """곡명 괄호 안에 이미 영문 별칭(예: `체포하겠어 (You're Under Arrest)`)이 있는지."""
+    cleaned = clean_youtube_title(title)
+    if not cleaned:
+        return False
+    split = _lyrics_split_artist_song(cleaned)
+    song_part = split[1] if split else cleaned
+    for inner in _lyrics_parenthetical_texts(song_part):
+        if re.search(r"[A-Za-z]{2,}", inner):
+            return True
+    return False
+
+
+def _lyrics_song_title_needs_english_fallback(title: Any, artist: Any = "") -> bool:
+    """Bot UI 16.5: 1차 검색이 0건일 때 영문 제목 자동 폴백을 할지 — 곡명에 한글이 있고 괄호 영문 별칭이 없어야 한다."""
+    track_name, _ = parse_lyrics_query(title, artist)
+    if not track_name or not _LYRICS_HANGUL_RE.search(track_name):
+        return False
+    if _lyrics_title_has_english_parenthetical_alias(title):
+        return False
+    return True
+
+
+_LYRICS_EN_VERB_ING_RE = re.compile(r"^([A-Za-z]{4,})ing\b", re.IGNORECASE)
+
+
+def _lyrics_english_title_verb_stem(text: Any) -> str:
+    """`arresting you` → `arrest you` — 첫 단어가 -ing 진행형이면 기본형으로 바꾼 영문 키워드 변형."""
+    value = _LYRICS_SPACE_RE.sub(" ", str(text or "")).strip()
+    if not value:
+        return ""
+    match = _LYRICS_EN_VERB_ING_RE.match(value)
+    if not match:
+        return ""
+    stemmed = _LYRICS_SPACE_RE.sub(" ", match.group(1) + value[match.end():]).strip()
+    if not stemmed or stemmed.lower() == value.lower() or not re.search(r"[A-Za-z]{2,}", stemmed):
+        return ""
+    return stemmed
+
+
+def _lyrics_english_artist_variants(artist_name: Any) -> List[str]:
+    """영문 폴백용 아티스트 표기 후보 — 원문 표기 → 괄호 속 영문 별칭 (`아일릿(ILLIT)` → `아일릿(ILLIT)`, `ILLIT`)."""
+    raw = _LYRICS_SPACE_RE.sub(" ", str(artist_name or "")).strip()
+    variants: List[str] = []
+
+    def _add(value: str) -> None:
+        value = _LYRICS_SPACE_RE.sub(" ", value).strip()
+        if value and value.lower() not in {item.lower() for item in variants}:
+            variants.append(value)
+
+    if raw:
+        _add(raw)
+        for inner in re.findall(r"[\[\(\{【]([^\[\]\(\)\{\}【】]*)[\]\)\}】]", raw):
+            alias = _LYRICS_SPACE_RE.sub(" ", inner).strip()
+            if alias and re.search(r"[A-Za-z]", alias) and not _LYRICS_HANGUL_RE.search(alias):
+                _add(alias)
+    return variants
+
+
+def build_english_lyrics_query_candidates(
+    en_title: Any, artist_name: Any = ""
+) -> List[Tuple[str, str]]:
+    """Bot UI 16.5: 번역된 영문 곡명으로 다시 찾을 `(곡명, 아티스트)` 후보 — 번역 제목 → 핵심 키워드 순.
+
+    `아일릿(ILLIT)` 처럼 괄호 속 영문 아티스트 별칭도 함께 시도한다 (예: LRCLIB `ILLIT arrest you` →
+    `you re under arrest` · ILLit · 181.0s · 싱크). 최대 LYRICS_CANDIDATES_MAX(4)개.
+    """
+    candidates: List[Tuple[str, str]] = []
+    seen: Set[Tuple[str, str]] = set()
+
+    def _add(raw_title: Any, raw_artist: Any) -> None:
+        track = _LYRICS_SPACE_RE.sub(" ", str(raw_title or "")).strip().strip(" -–—:|·/")
+        name = _LYRICS_SPACE_RE.sub(" ", str(raw_artist or "")).strip().strip(" -–—:|·/")
+        if not track:
+            return
+        track = track[:LYRICS_MAX_QUERY_LENGTH]
+        name = name[:LYRICS_MAX_QUERY_LENGTH]
+        key = (track.lower(), name.lower())
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append((track, name))
+
+    english_title = _LYRICS_SPACE_RE.sub(" ", str(en_title or "")).strip()
+    if not english_title:
+        return []
+    title_variants: List[str] = [english_title]
+    keywords = _lyrics_english_title_keywords(english_title)
+    if keywords and keywords.lower() != english_title.lower():
+        # Bot UI 16.5: `I'm arresting you` → 키워드 `arresting you` → 기본형 `arrest you` (LRCLIB `ILLIT arrest you` 매칭)
+        stemmed = _lyrics_english_title_verb_stem(keywords)
+        if stemmed and stemmed.lower() != keywords.lower():
+            title_variants.append(stemmed)
+        title_variants.append(keywords)
+    artist_variants = _lyrics_english_artist_variants(artist_name) or [""]
+    for title_value in title_variants:
+        for artist_value in artist_variants:
+            _add(title_value, artist_value)
+    return candidates[:LYRICS_CANDIDATES_MAX]
+
+
+async def translate_lyrics_title_to_english(title: Any) -> str:
+    """Bot UI 16.5: 한국어 곡명을 Google Translate gtx(sl=ko · tl=en)로 영문 제목으로 번역한다.
+
+    결과는 24시간 메모리 캐시(_LYRICS_TITLE_TRANSLATION_CACHE)에 담아 같은 곡을 반복 조회하지 않는다.
+    실패 · 빈 결과 · 원문 에코는 빈 문자열을 돌려준다 (예외를 던지지 않는다).
+    """
+    source = _LYRICS_SPACE_RE.sub(" ", str(title or "").replace("’", "'")).strip()
+    if not source or not _LYRICS_HANGUL_RE.search(source):
+        return ""
+    cache_key = "title:ko->en|" + source.lower()
+    cached = _LYRICS_TITLE_TRANSLATION_CACHE.get(cache_key)
+    if cached is not None:
+        lines = cached.get("lines") or []
+        return str(lines[0] if lines else "").strip()
+    try:
+        data = await _lyrics_translate_http_get_json(
+            LYRICS_TRANSLATE_API_URL,
+            {"client": "gtx", "sl": "ko", "tl": "en", "dt": "t", "q": source},
+        )
+        parts = _parse_google_translate_response(data)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("곡명 영문 번역 실패(무시)", exc_info=True)
+        return ""
+    translated = _LYRICS_SPACE_RE.sub(
+        " ", " ".join(part.strip() for part in parts if part and part.strip())
+    ).strip()[:LYRICS_MAX_QUERY_LENGTH].strip()
+    if not translated or not re.search(r"[A-Za-z]{2,}", translated):
+        return ""
+    # 번역 결과가 원문을 그대로 되풀이한 에코면 버린다
+    if _lyrics_title_norm(translated) == _lyrics_title_norm(source):
+        return ""
+    _LYRICS_TITLE_TRANSLATION_CACHE.put(
+        cache_key, {"lines": [translated]}, LYRICS_TITLE_TRANSLATE_TTL_SECONDS
+    )
+    return translated
+
 
 
 def resolve_lyrics_translate_config(environ=None) -> Dict[str, str]:
@@ -10409,10 +10634,15 @@ html[data-lyrics-tr="0"] .lyric-tr { display: none !important; }
 .lyrics-backdrop { display: none; }
 .lyrics-card { display: flex; flex-direction: column; gap: 4px; min-height: 260px; }
 .lyrics-card[hidden] { display: none !important; }
-.lyrics-head { margin-bottom: 2px; }
+/* Bot UI 16.5: 헤더는 카드 맨 위 한 줄 고정 · 빈 가사/불러오는 중 문구는 그 아래 남은 영역을 채워 가운데 정렬 */
+.lyrics-head { flex: 0 0 auto; width: 100%; margin-bottom: 2px; }
 .lyrics-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--surface-tint); border: 1px solid var(--border); font-size: 0.62rem; font-weight: 800; color: var(--muted); letter-spacing: 0; }
 .lyrics-badge[hidden] { display: none !important; }
-.lyrics-status, .lyrics-empty { padding: 10px 4px 8px; text-align: center; font-size: 0.82rem; color: var(--muted); }
+.lyrics-status, .lyrics-empty {
+  flex: 1 1 auto; display: flex; align-items: center; justify-content: center;
+  width: 100%; min-height: 0; margin: 0; padding: 18px 8px;
+  text-align: center; font-size: 0.82rem; color: var(--muted);
+}
 .lyrics-status[hidden], .lyrics-empty[hidden], .lyrics-list[hidden], .lyrics-plain[hidden] { display: none !important; }
 /* Bot UI 15.1: 인라인 리스트는 위·아래 여백을 최소로 — 0:00~인트로 구간에도 첫 가사가 빈 검정 없이 바로 보인다.
    (화면을 채우는 가운데 정렬 스페이서는 전체화면 .is-fullscreen 에서만 쓴다 — Bot UI 16.3 부터 뷰포트 높이 기준 clamp(64px, 28vh, 220px)) */
