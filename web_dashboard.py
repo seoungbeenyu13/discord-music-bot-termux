@@ -93,6 +93,7 @@ UPDATE_DELAY_SECONDS = 0.2
 UPDATE_CHECK_INTERVAL_SECONDS = 300
 UPDATE_CHECK_TIMEOUT_SECONDS = 4.0
 UPDATE_CHECK_REMOTE_REF = "refs/heads/main"
+REMOTE_VERSION_RE = re.compile(r"^\d+(?:\.\d+){1,3}$")
 DASHBOARD_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Bot UI 13.4: 서버 배터리 잔량 경고 기준 — 이 값 이하(≤ 15%)이고 충전 중이 아닐 때만 경고한다
 BATTERY_WARNING_THRESHOLD_PERCENT = 15
@@ -3571,6 +3572,75 @@ async def _run_git_quick(repo_dir: str, args: Sequence[str], timeout: float) -> 
         return ""
 
 
+def _normalize_remote_version(raw: Any) -> str:
+    """`git show ...:VERSION` / GitHub raw 응답에서 `15.4` 같은 버전 문자열만 꺼낸다 (아니면 빈 문자열)."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    first = text.splitlines()[0].strip()
+    if first[:1] in ("v", "V"):
+        first = first[1:].strip()
+    return first if REMOTE_VERSION_RE.match(first) else ""
+
+
+def _github_repo_slug(remote_url: Any) -> str:
+    """`https://github.com/owner/repo.git` · `git@github.com:owner/repo.git` 에서 `owner/repo` 만 꺼낸다."""
+    url = str(remote_url or "").strip()
+    if not url:
+        return ""
+    match = re.match(r"^(?:https?://|ssh://git@|git@)github\.com[/:]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    if not match:
+        return ""
+    return f"{match.group(1)}/{match.group(2)}"
+
+
+async def _read_remote_version(cwd: str, remote_sha: str, timeout: float) -> str:
+    """새 `origin/main` 커밋이 가진 `VERSION` 값을 읽는다 (Bot UI 15.4 — 배지에 해시 대신 `v15.4` 표시).
+
+    ① 이미 받아 둔 커밋 객체에서 `git show <sha>:VERSION` 으로 읽고, ② 그 객체가 로컬에 없으면
+    GitHub raw URL(정확한 커밋 SHA 로 고정)에서 VERSION 을 받아 온다. 둘 다 실패하면 빈 문자열 —
+    화면은 짧은 커밋 해시로 폴백한다. 예외를 밖으로 던지지 않는다.
+    """
+    if not remote_sha:
+        return ""
+    try:
+        shown = await _run_git_quick(cwd, ["show", f"{remote_sha}:VERSION"], timeout)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        shown = ""
+    version = _normalize_remote_version(shown)
+    if version:
+        return version
+    try:
+        remote_url = await _run_git_quick(cwd, ["remote", "get-url", "origin"], timeout)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        remote_url = ""
+    slug = _github_repo_slug(remote_url)
+    if not slug:
+        return ""
+    text = await _fetch_github_raw_version(slug, remote_sha, timeout)
+    return _normalize_remote_version(text)
+
+
+async def _fetch_github_raw_version(slug: str, sha: str, timeout: float) -> str:
+    """GitHub raw URL 에서 정확한 커밋 SHA 의 `VERSION` 파일을 읽는다 (실패·오프라인은 빈 문자열)."""
+    url = f"https://raw.githubusercontent.com/{slug}/{sha}/VERSION"
+    try:
+        client_timeout = aiohttp.ClientTimeout(total=timeout)
+        async with aiohttp.ClientSession(timeout=client_timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return ""
+                return await resp.text()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return ""
+
+
 async def check_update_available(
     repo_dir: Optional[str] = None, *, timeout: float = UPDATE_CHECK_TIMEOUT_SECONDS
 ) -> Dict[str, Any]:
@@ -3578,6 +3648,8 @@ async def check_update_available(
 
     `git rev-parse HEAD` 와 `git ls-remote origin refs/heads/main` 을 각각 짧은 타임아웃으로
     비교하고, ls-remote 가 실패하면(오프라인 등) 로컬 원격 추적 브랜치(`origin/main`)로 대체한다.
+    Bot UI 15.4: 새 커밋이 있으면 그 커밋의 `VERSION`(remote_version)과 전체 해시(remote_commit)도
+    함께 돌려줘 관리자 배지가 `새 업데이트 있음 · v15.4` 처럼 보이게 한다.
     git·네트워크가 없으면 조용히 `update_available: False`. 예외를 밖으로 던지지 않는다.
     """
     cwd = repo_dir or DASHBOARD_BASE_DIR
@@ -3585,6 +3657,8 @@ async def check_update_available(
         "update_available": False,
         "latest_commit_short": "",
         "local_commit_short": "",
+        "remote_commit": "",
+        "remote_version": "",
     }
     try:
         local_sha = await _run_git_quick(cwd, ["rev-parse", "HEAD"], timeout)
@@ -3602,6 +3676,8 @@ async def check_update_available(
         if remote_sha and remote_sha != local_sha:
             result["update_available"] = True
             result["latest_commit_short"] = remote_sha[:7]
+            result["remote_commit"] = remote_sha
+            result["remote_version"] = await _read_remote_version(cwd, remote_sha, timeout)
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -4780,6 +4856,8 @@ class DashboardServer:
             "update_available": False,
             "latest_commit_short": "",
             "local_commit_short": "",
+            "remote_commit": "",
+            "remote_version": "",
         }
         self._update_check_task: Optional[asyncio.Task] = None
         # Bot UI 14.1: 하드웨어 캐시 — 서버마다 깨끗하게 시작하고, 배경 갱신 루프를 돌린다
@@ -4856,6 +4934,8 @@ class DashboardServer:
             "update_available": bool(info.get("update_available")),
             "latest_commit_short": str(info.get("latest_commit_short") or ""),
             "local_commit_short": str(info.get("local_commit_short") or ""),
+            "remote_commit": str(info.get("remote_commit") or ""),
+            "remote_version": str(info.get("remote_version") or ""),
         }
 
     def schedule_update_check(self, *, now: Optional[float] = None, force: bool = False) -> bool:
@@ -4901,6 +4981,8 @@ class DashboardServer:
             update_available=bool(result.get("update_available")),
             latest_commit_short=str(result.get("latest_commit_short") or ""),
             local_commit_short=str(result.get("local_commit_short") or ""),
+            remote_commit=str(result.get("remote_commit") or ""),
+            remote_version=str(result.get("remote_version") or ""),
         )
 
     def _attach_admin_update_info(self, payload: Dict[str, Any]) -> None:
@@ -4912,6 +4994,8 @@ class DashboardServer:
         info = self.get_update_info()
         payload["update_available"] = info["update_available"]
         payload["latest_commit_short"] = info["latest_commit_short"]
+        payload["remote_commit"] = info["remote_commit"]
+        payload["remote_version"] = info["remote_version"]
 
 
     def _set_last_update(
@@ -7386,6 +7470,8 @@ __ADMIN_STYLE__
 
 /* Bot UI 15.2: 폴드 접이식 레일 전용 컨트롤(☰ 토글 · 🔍 검색 아이콘 · 딤 배경) — PC(≥1025px) · 휴대폰(≤640px)에서는 숨긴다 */
 .fold-rail-toggle, .fold-rail-search, .fold-rail-backdrop { display: none; }
+/* Bot UI 15.4: 폴드 레일·드로어 안의 버튼(특히 .nav button)에서 안드로이드 기본 파란 사각 터치 플래시를 안 그린다 */
+.nav button, .nav-btn, #fold-rail-toggle, #fold-rail-search, .fold-rail-backdrop { -webkit-tap-highlight-color: transparent; }
 
 /* ── Bot UI 15.1: 갤럭시 Z 폴드 펼침 · 삼성 One UI 설정풍 38:62 레이아웃 (641px ~ 1024px) ──
    PC(≥1025px) 와 휴대폰(≤640px) 레이아웃은 그대로 두고, 정사각형에 가까운 폴드 펼침 화면
@@ -7405,15 +7491,21 @@ __ADMIN_STYLE__
   }
   [data-theme="light"] { --glass-alpha-base: 0.62; }
 
-  /* 1) 왼쪽 판 — One UI 설정 앱처럼 여유 있는 내비게이션 레일 (테두리 최소 · 아래 검색 알약 자리 확보) */
-  .sidebar { padding: 14px 12px 72px; gap: 12px; }
-  .sidebar .brand { order: 0; gap: 7px; padding: 2px 4px 2px; }
+  /* 1) 왼쪽 판 — Bot UI 15.4: 레일(64px)과 펼침 드로어(min(300px, 38vw))는 '하나의 같은 레이아웃'이다.
+     왼쪽 64px 기둥에 ☰ · 5개 원형 아이콘 · 🔍 가 항상 제자리에 있고, 펼침 라벨(브랜드 · 프로필 · 서버 · 안내)은
+     그 오른쪽에 놓인다. 접힘은 clip-path 로 오른쪽을 잘라 낼 뿐이라 레이아웃 재배치(reflow) 0,
+     아이콘은 여닫는 모든 프레임에서 화면에 그대로 남는다. */
+  .sidebar { padding: 10px 10px 72px 9px; gap: 6px; }
+  .sidebar .brand {
+    position: absolute; top: 11px; left: 64px; right: 10px; height: 44px; padding: 0; gap: 7px;
+    order: 99; align-items: center;
+  }
   .sidebar .brand .avatar { width: 30px; height: 30px; flex-basis: 30px; font-size: 14px; }
   .sidebar .brand-title { font-size: 0.9rem; }
   .sidebar .brand-sub { font-size: 0.66rem; }
   .sidebar .ver-badge { font-size: 0.58rem; padding: 1px 6px; }
   .sidebar .side-foot {
-    order: 1; margin-top: 0; padding: 10px; border: 0; border-radius: 20px;
+    order: 2; margin-top: 8px; padding: 10px; border: 0; border-radius: 20px;
     background: var(--surface-tint); display: flex; flex-direction: column; gap: 8px; text-shadow: none;
   }
   .sidebar .side-account { padding: 2px 4px 8px; gap: 10px; border-bottom: 1px solid var(--border); }
@@ -7434,8 +7526,8 @@ __ADMIN_STYLE__
   }
   [data-theme="light"] .sidebar .side-settings-btn svg { color: #1c1e24; background: rgba(0,0,0,0.06); }
   .sidebar .sync { font-size: 0.62rem; padding: 0 4px; }
-  .sidebar .side-label { order: 2; font-size: 0.64rem; padding: 2px 6px 0; text-shadow: none; }
-  .sidebar .guild-wrap { order: 3; padding: 0; }
+  .sidebar .side-label { order: 3; font-size: 0.64rem; padding: 2px 6px 0; text-shadow: none; }
+  .sidebar .guild-wrap { order: 4; padding: 0; }
   .sidebar .guild-wrap .select {
     padding: 9px 13px; border-radius: 14px; font-size: 0.82rem;
     background: var(--surface-tint); border-color: transparent;
@@ -7448,32 +7540,51 @@ __ADMIN_STYLE__
   [data-theme="light"] .sidebar .side-guide-btn { border-color: transparent; }
   .sidebar .side-guide-pop { margin-top: 4px; padding: 8px 10px; max-height: 120px; font-size: 0.68rem; border-radius: 14px; }
 
-  /* 2) One UI 알약 내비게이션 — 둥근 알약 행 + Bot UI 15.2 무채색 미니멀 아이콘(뉴트럴 원형 30px · 라인 1.8px) + 활성 알약 */
-  .sidebar .nav { order: 4; gap: 4px; margin-top: 0; }
-  .sidebar .nav-glass-pill { display: none; }
+  /* 2) One UI 알약 내비게이션 — 64px 기둥 안의 무채색 원형 아이콘(40px · 라인 1.8px) + 펼침 라벨.
+     활성 하이라이트는 평평한 회색 배경이 아니라 #nav-glass-pill 리퀴드 글래스 캡슐이 맡는다
+     (Bot UI 15.4 · 펼침 = border-radius 999px 알약 · 접힘 = 활성 아이콘을 감싸는 44×44 원형 캡슐). */
+  .sidebar .nav { order: 1; gap: 8px; margin-top: 6px; flex: 0 0 auto; overflow: visible; }
+  .sidebar .nav-glass-pill {
+    display: block; left: 0; top: 0; right: auto; border-radius: 999px;
+    background: linear-gradient(135deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.10) 46%, rgba(255,255,255,0.05) 100%);
+    border: 1px solid rgba(255,255,255,0.28);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.55), inset 0 -1px 0 rgba(255,255,255,0.10), inset 0 0 0 1px rgba(255,255,255,0.10), 0 8px 22px rgba(0,0,0,0.30);
+    -webkit-backdrop-filter: blur(10px) saturate(1.5);
+    backdrop-filter: blur(10px) saturate(1.5);
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), width 260ms cubic-bezier(0.22, 1, 0.36, 1), height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+    will-change: transform, width, height;
+  }
+  [data-theme="light"] .sidebar .nav-glass-pill {
+    background: linear-gradient(135deg, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0.55) 46%, rgba(255,255,255,0.40) 100%);
+    border-color: rgba(15,23,42,0.14);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -1px 0 rgba(15,23,42,0.06), inset 0 0 0 1px rgba(15,23,42,0.04), 0 6px 18px rgba(15,23,42,0.14);
+  }
   .sidebar .nav-btn {
-    gap: 11px; min-height: 44px; padding: 9px 12px; border: 0; border-radius: 999px;
+    height: 48px; min-height: 48px; gap: 16px; padding: 0 0 0 2px; border: 0; border-radius: 999px;
     font-size: 13.5px; font-weight: 700; color: var(--text);
-    text-shadow: none; box-shadow: none;
-    transition: background-color 0.18s ease, transform 0.18s ease;
+    text-shadow: none; box-shadow: none; background: transparent;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.18s ease;
   }
   [data-theme="light"] .sidebar .nav-btn { color: #0f172a; }
   .sidebar .nav-btn svg {
-    box-sizing: border-box; width: 30px; height: 30px; flex: 0 0 30px; padding: 7px;
+    box-sizing: border-box; width: 40px; height: 40px; flex: 0 0 40px; padding: 10px;
     border-radius: 50%; color: #f2f4f8; background: rgba(255,255,255,0.08); stroke-width: 1.8;
   }
   [data-theme="light"] .sidebar .nav-btn svg { color: #1c1e24; background: rgba(0,0,0,0.06); }
-  .sidebar .nav-btn.active svg { color: #ffffff; background: rgba(255,255,255,0.18); }
-  [data-theme="light"] .sidebar .nav-btn.active svg { color: #0f1115; background: rgba(0,0,0,0.11); }
+  .sidebar .nav-btn.active svg { color: #ffffff; background: transparent; }
+  [data-theme="light"] .sidebar .nav-btn.active svg { color: #0f1115; background: transparent; }
   .sidebar .nav-btn .nav-text { gap: 0; }
   .sidebar .nav-btn .nav-label { font-size: 13.5px; }
   .sidebar .nav-desc { display: none; }
-  .sidebar .nav-btn:hover { background: rgba(255,255,255,0.06); }
-  [data-theme="light"] .sidebar .nav-btn:hover { background: rgba(15,23,42,0.04); }
-  .sidebar .nav-btn.active {
-    background: rgba(255,255,255,0.12); color: var(--text); text-shadow: none; box-shadow: none;
+  .sidebar .nav-btn .nav-dot {
+    position: absolute; left: 33px; top: 4px; right: auto; width: 9px; height: 9px; flex: 0 0 9px; margin: 0;
+    box-shadow: 0 0 0 2px var(--surface-sidebar);
   }
-  [data-theme="light"] .sidebar .nav-btn.active { background: #e6ebf3; color: #0f172a; }
+  .sidebar .nav-btn:hover { background: rgba(255,255,255,0.05); }
+  [data-theme="light"] .sidebar .nav-btn:hover { background: rgba(15,23,42,0.04); }
+  .sidebar .nav-btn.active { background: transparent; color: var(--text); text-shadow: none; box-shadow: none; }
+  [data-theme="light"] .sidebar .nav-btn.active { background: transparent; color: #0f172a; }
 
   /* 3) 오른쪽 판 상단 — 한 줄 음성 컨트롤만 남기고 검색은 왼쪽 판 아래 알약으로 이동 */
   /* Bot UI 15.3: 드로어가 열리고 닫혀도 .main-col 은 항상 64px 고정 — 오른쪽 판 재배치(reflow) 0 */
@@ -7494,6 +7605,7 @@ __ADMIN_STYLE__
   .topbar .search-shell {
     position: fixed; left: 14px; bottom: calc(var(--player-h, 72px) + 14px);
     width: calc(var(--side-w) - 28px); z-index: 28;
+    transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   /* Bot UI 15.3: 폴드 Liquid Glass 검색 알약 — 반투명 프로스트 표면 + saturate(1.45) 블러 + 스펙큘러 림 */
   .topbar .search-shell .search-form {
@@ -7503,6 +7615,7 @@ __ADMIN_STYLE__
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 0 8px 22px rgba(0,0,0,0.26);
     -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
     backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    overflow: hidden; white-space: nowrap; min-width: 0;
   }
   [data-theme="light"] .topbar .search-shell .search-form {
     background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
@@ -7615,35 +7728,81 @@ __ADMIN_STYLE__
   .pb-vol { font-size: 0.66rem; min-width: 28px; }
   .battery-warning { font-size: 0.6rem; padding: 1px 7px; }
 
-  /* ── Bot UI 15.2: 삼성 Members 폴드풍 접이식 내비게이션 레일 + 스와이프 드로어 ──
-     html[data-fold-rail="collapsed"] = 64px 세로 아이콘 레일(기본값 — 화면을 넓게 쓴다)
-     html[data-fold-rail="open"]      = min(300px, 38vw) 둥근 플로팅 드로어
+  /* ── Bot UI 15.4: 폴드 접이식 내비게이션 레일 ↔ 리퀴드 글래스 드로어 (641~1024px 전용) ──
+     html[data-fold-rail="collapsed"] = 왼쪽 64px 기둥만 보이는 세로 아이콘 레일 (기본값)
+     html[data-fold-rail="open"]      = 같은 레이아웃이 min(300px, 38vw) 둥근 플로팅 드로어로 펼쳐진다.
+     여닫기는 clip-path(오른쪽 끝) + 라벨 opacity 만 260ms 로 바뀐다 — translate3d 로 통째로 밀어내지 않아
+     레일 아이콘(☰ · 뮤직 · 가사 · 소식 · 상태 · 관리 · 🔍)이 어느 프레임에도 사라지지 않고,
+     같은 레이아웃 위에서 잘라 내기만 하므로 레이아웃 재배치(reflow)도 0.
      PC(≥1025px) · 휴대폰(≤640px)에는 이 규칙이 전혀 적용되지 않는다. */
   html[data-fold-rail="collapsed"] { --side-w: 64px; }
   html[data-fold-rail="open"] { --side-w: min(300px, 38vw); }
 
-  /* Bot UI 15.3: 오른쪽 판은 항상 margin-left: 64px 고정 — width·margin-left·padding 전환을 완전히 제거했다.
-     드로어는 오른쪽 판 위를 GPU 합성 transform: translate3d(...) + opacity 로만 미끄러진다 (reflow 0). */
+  /* 오른쪽 판은 항상 margin-left: 64px 고정 — 드로어를 여닫아도 재배치(reflow) 0 */
   html[data-fold-rail] .main-col {
     margin-left: 64px;
     transition: none;
   }
-  /* 폴드 레일·드로어 공통 Liquid Glass 표면 + 세로 스크롤 허용 */
+  /* 폴드 레일·드로어 공통 Liquid Glass 표면 — 열림과 접힘이 '같은 상자' 하나를 공유한다 */
   html[data-fold-rail] .sidebar {
+    top: 10px; left: 0; bottom: calc(var(--player-h, 72px) + 10px);
+    width: min(300px, 38vw); max-height: calc(100vh - var(--player-h, 72px) - 20px);
+    padding: 10px 10px 72px 9px; gap: 6px; z-index: 24; align-items: stretch;
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 22px;
     background: rgba(24, 26, 32, var(--glass-alpha, 0.58));
-    border: 1px solid rgba(255,255,255,0.14);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 6px 0 22px rgba(0,0,0,0.22);
+    box-shadow: 0 20px 48px rgba(0,0,0,0.46), inset 0 1px 0 rgba(255,255,255,0.22);
     -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
     backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
     overflow-y: auto; overflow-x: hidden;
     -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y;
     scrollbar-width: none;
+    clip-path: inset(0 0 0 0 round 22px);
+    -webkit-clip-path: inset(0 0 0 0 round 22px);
+    transform: translate3d(10px, 0, 0);
+    will-change: clip-path, transform;
+    transition: clip-path 260ms cubic-bezier(0.22, 1, 0.36, 1), -webkit-clip-path 260ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 260ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   [data-theme="light"][data-fold-rail] .sidebar {
     background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
     border-color: rgba(255,255,255,0.72);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 6px 0 22px rgba(15,23,42,0.08);
+    box-shadow: 0 18px 44px rgba(15,23,42,0.18), inset 0 1px 0 rgba(255,255,255,0.9);
   }
+  /* 열림 = 화면 왼쪽에서 10px 띄운 둥근 드로어 · 접힘 = 왼쪽 끝에 붙은 64px 레일 (오른쪽 끝만 잘라 낸다) */
+  html[data-fold-rail="open"] .sidebar {
+    clip-path: inset(0 0 0 0 round 22px);
+    -webkit-clip-path: inset(0 0 0 0 round 22px);
+    transform: translate3d(10px, 0, 0);
+    border-radius: 22px;
+  }
+  html[data-fold-rail="collapsed"] .sidebar {
+    clip-path: inset(0 calc(100% - 64px) 0 0 round 0px 18px 18px 0);
+    -webkit-clip-path: inset(0 calc(100% - 64px) 0 0 round 0px 18px 18px 0);
+    transform: translate3d(0, 0, 0);
+    border-radius: 0;
+    overflow-y: hidden;
+  }
+  /* 펼침 전용 라벨 층(브랜드 · 프로필 · 설정 · 서버 · 안내) — 접히면 opacity 0 으로 함께 사라진다.
+     메뉴 글씨(.nav-text)는 64px 기둥 바깥(x≈68px~)에 있어 clip-path 가장자리가 쓸고 지나가며 사라지고,
+     그 안의 빨간 알림 점(.nav-dot)은 아이콘 모서리(x 33~42px)에 남아 접힌 레일에서도 계속 보인다. */
+  html[data-fold-rail] .sidebar .brand,
+  html[data-fold-rail] .sidebar .side-foot,
+  html[data-fold-rail] .sidebar .side-label,
+  html[data-fold-rail] .sidebar .guild-wrap,
+  html[data-fold-rail] .sidebar .side-guide {
+    opacity: 1;
+    transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  html[data-fold-rail="collapsed"] .sidebar .brand,
+  html[data-fold-rail="collapsed"] .sidebar .side-foot,
+  html[data-fold-rail="collapsed"] .sidebar .side-label,
+  html[data-fold-rail="collapsed"] .sidebar .guild-wrap,
+  html[data-fold-rail="collapsed"] .sidebar .side-guide {
+    opacity: 0; pointer-events: none;
+  }
+  /* 접힌 레일에서는 아이콘 위 호버·탭 배경을 칠하지 않는다 — 하이라이트는 #nav-glass-pill 캡슐이 맡는다 */
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn:hover,
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn.active { background: transparent; }
+
   /* 폴드 뉴스·상태·관리 통계 카드도 같은 Liquid Glass 표면으로 맞춘다 */
   html[data-fold-rail] .content .news-list,
   html[data-fold-rail] .content .news-detail,
@@ -7664,18 +7823,19 @@ __ADMIN_STYLE__
     box-shadow: 0 6px 20px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.9);
   }
 
-  /* ☰ 토글 버튼 — 접힘에서는 레일 맨 위 가운데, 펼침에서는 드로어 왼쪽 위 */
+  /* ☰ 토글 버튼 — 레일 왼쪽 64px 기둥 맨 위, 열림·접힘 모두 같은 자리 (탭 파란 사각 플래시 제거) */
   .fold-rail-toggle {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 44px; height: 44px; flex: 0 0 44px; padding: 0; margin: 0 auto;
+    width: 44px; height: 44px; flex: 0 0 44px; padding: 0; margin: 0; align-self: flex-start;
     appearance: none; border: 0; border-radius: 50%; background: transparent; color: var(--text);
     font-size: 19px; line-height: 1; cursor: pointer; text-shadow: none;
     order: -1; transition: background-color 0.18s ease, transform 0.18s ease;
+    -webkit-tap-highlight-color: transparent;
   }
   .fold-rail-toggle:hover { background: var(--surface-hover); }
   .fold-rail-toggle:active { transform: scale(0.94); }
   html[data-theme="light"] .fold-rail-toggle { color: #0f172a; }
-  html[data-fold-rail="open"] .fold-rail-toggle { margin: 0 0 0 2px; align-self: flex-start; }
+  html[data-fold-rail="collapsed"] .fold-rail-toggle:hover { background: transparent; }
 
   /* Bot UI 15.3: 펼침 드로어 뒤 딤 배경 — opacity 로만 페이드(240ms). 탭하면 닫히고,
      세로 스크롤은 JS 터치 포워딩으로 오른쪽 판에 그대로 전달된다 (touch-action: none 은 브라우저 팬과의 경쟁을 막는다) */
@@ -7684,54 +7844,13 @@ __ADMIN_STYLE__
     background: rgba(0, 0, 0, 0.34); opacity: 0; pointer-events: none;
     transition: opacity 240ms ease;
     touch-action: none; overscroll-behavior: contain;
+    -webkit-tap-highlight-color: transparent;
   }
   html[data-theme="light"] .fold-rail-backdrop { background: rgba(15, 23, 42, 0.26); }
   html[data-fold-rail="open"] .fold-rail-backdrop { opacity: 1; pointer-events: auto; }
 
-  /* ── 접힘: 64px 세로 아이콘 레일 (☰ + 5 색 원형 아이콘 + 맨 아래 🔍) ── */
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) {
-    width: 64px; padding: 10px 8px 66px; gap: 6px; align-items: center;
-    border: 0; border-right: 1px solid rgba(255,255,255,0.14); border-radius: 0 18px 18px 0;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 6px 0 22px rgba(0,0,0,0.22);
-  }
-  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) {
-    border-right-color: rgba(255,255,255,0.72);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 6px 0 22px rgba(15,23,42,0.08);
-  }
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .brand,
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .side-foot,
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .side-label,
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .guild-wrap,
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .side-guide { display: none; }
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav {
-    order: 1; align-items: center; gap: 8px; width: 100%; margin-top: 6px; overflow: visible;
-  }
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn {
-    width: 48px; height: 48px; min-height: 48px; padding: 0; gap: 0; justify-content: center; border-radius: 50%;
-  }
-  /* 라벨 글자는 0px 로 접어 시각적으로만 숨기고(스크린리더 유지) — 빨간 알림 점은 버튼 모서리에 그대로 남긴다 */
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn .nav-text {
-    display: block; position: static; flex: 0 0 0; width: 0; min-width: 0; gap: 0; font-size: 0; line-height: 0; overflow: visible;
-  }
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn .nav-label { font-size: 0; line-height: 0; }
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn .nav-dot {
-    position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; flex: 0 0 9px; margin: 0;
-    box-shadow: 0 0 0 2px var(--surface-sidebar);
-  }
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn svg {
-    width: 40px; height: 40px; flex: 0 0 40px; padding: 10px;
-    border-radius: 50%; color: #f2f4f8; background: rgba(255,255,255,0.08); stroke-width: 1.8;
-  }
-  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn svg {
-    color: #1c1e24; background: rgba(0,0,0,0.06);
-  }
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn.active svg { color: #ffffff; background: rgba(255,255,255,0.18); }
-  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn.active svg { color: #0f1115; background: rgba(0,0,0,0.11); }
-  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn.active { background: var(--surface-tint); }
-  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn.active { background: #e6ebf3; }
-
-  /* 접힌 레일에서는 검색 알약 대신 44px 🔍 아이콘 하나 — 누르면 드로어가 열리며 검색창으로 포커스 */
-  html[data-fold-rail="collapsed"] .topbar .search-shell { left: 10px; width: 44px; }
+  /* 레일 맨 아래 🔍 — 접힘에서는 검색 알약 자리에 44px 원형 아이콘 하나, 누르면 드로어가 열리며 검색창 포커스.
+     (열림 ↔ 접힘의 폭 변화는 .topbar .search-shell 의 width 를 따라 260ms 동안 함께 줄어든다) */
   html[data-fold-rail="collapsed"] .topbar .search-shell .search-form { display: none; }
   .fold-rail-search {
     display: none; align-items: center; justify-content: center;
@@ -7741,6 +7860,7 @@ __ADMIN_STYLE__
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 0 6px 16px rgba(0,0,0,0.28);
     -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
     backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    -webkit-tap-highlight-color: transparent;
   }
   .fold-rail-search svg { width: 20px; height: 20px; stroke-width: 1.8; }
   html[data-theme="light"] .fold-rail-search { color: #1c1e24; }
@@ -7750,56 +7870,25 @@ __ADMIN_STYLE__
     border-color: rgba(255,255,255,0.72);
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 4px 12px rgba(15,23,42,0.12);
   }
+  /* 닫히는 260ms 동안에는 검색 알약이 레일 폭까지 함께 줄어든 뒤 🔍 원형 버튼으로 바뀐다 (아이콘이 튀지 않게) */
+  html[data-fold-rail="collapsed"][data-fold-rail-transition="closing"] .topbar .search-shell .search-form { display: flex; }
+  html[data-fold-rail="collapsed"][data-fold-rail-transition="closing"] .fold-rail-search { display: none; }
 
-  /* ── Bot UI 15.3: 펼침 = 오른쪽 판 위를 GPU transform + opacity 로만 미끄러지는 Liquid Glass 플로팅 드로어 ──
-     열림: foldDrawerIn 키프레임(translate3d -108% → 0, opacity 0 → 1, 280ms One UI 곡선)
-     닫힘: .fold-rail-closing 클래스로 translate3d(-108%) · opacity 0 으로 슬라이드한 뒤 280ms 후 64px 레일로 전환 */
-  html[data-fold-rail="open"] .sidebar,
-  html[data-fold-rail] .sidebar.fold-rail-closing {
-    top: 10px; left: 10px; bottom: calc(var(--player-h, 72px) + 10px);
-    width: min(300px, 38vw); max-height: calc(100vh - var(--player-h, 72px) - 20px);
-    padding: 12px 12px 72px; gap: 10px; z-index: 24; align-items: stretch;
-    border: 1px solid rgba(255,255,255,0.14); border-radius: 22px;
-    background: rgba(24, 26, 32, var(--glass-alpha, 0.58));
-    -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
-    backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
-    box-shadow: 0 20px 48px rgba(0,0,0,0.46), inset 0 1px 0 rgba(255,255,255,0.22);
-    overflow-y: auto; overflow-x: hidden;
-    -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y;
-  }
-  [data-theme="light"][data-fold-rail="open"] .sidebar,
-  [data-theme="light"][data-fold-rail] .sidebar.fold-rail-closing {
-    background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
-    border-color: rgba(255,255,255,0.72);
-    box-shadow: 0 18px 44px rgba(15,23,42,0.18), inset 0 1px 0 rgba(255,255,255,0.9);
-  }
-  html[data-fold-rail="open"] .sidebar {
-    transform: translate3d(0, 0, 0);
-    opacity: 1;
-    will-change: transform;
-    animation: foldDrawerIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  }
-  /* 펼침 드로어는 aside.sidebar 하나가 통째로 세로 스크롤된다 (안쪽 .nav 이중 스크롤 방지) */
-  html[data-fold-rail="open"] .sidebar .nav { flex: 0 0 auto; overflow-y: visible; }
-  html[data-fold-rail] .sidebar.fold-rail-closing {
-    transform: translate3d(-108%, 0, 0);
-    opacity: 0;
-    pointer-events: none;
-    will-change: transform;
-    animation: none;
-    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  @keyframes foldDrawerIn {
-    from { transform: translate3d(-108%, 0, 0); opacity: 0; }
-    to { transform: translate3d(0, 0, 0); opacity: 1; }
-  }
   html[data-fold-rail="open"] .topbar .search-shell .search-results-panel { left: calc(var(--side-w) + 26px); }
 
-  /* 저사양(html[data-perf="lite"]): 폴드 15.3 은 즉시 스냅 · 그림자·블러·그라데이션 0 · 불투명 단색 */
+  /* 저사양(html[data-perf="lite"]): 폴드 15.4 은 즉시 스냅 · 그림자·블러·그라데이션 0 · 불투명 단색 */
   html[data-perf="lite"][data-fold-rail] .sidebar,
-  html[data-perf="lite"][data-fold-rail] .sidebar.fold-rail-closing,
-  html[data-perf="lite"][data-fold-rail] .main-col { transition: none !important; animation: none !important; }
+  html[data-perf="lite"][data-fold-rail] .sidebar .brand,
+  html[data-perf="lite"][data-fold-rail] .sidebar .nav-text,
+  html[data-perf="lite"][data-fold-rail] .sidebar .side-foot,
+  html[data-perf="lite"][data-fold-rail] .sidebar .side-label,
+  html[data-perf="lite"][data-fold-rail] .sidebar .guild-wrap,
+  html[data-perf="lite"][data-fold-rail] .sidebar .side-guide,
+  html[data-perf="lite"][data-fold-rail] .sidebar .nav-glass-pill,
+  html[data-perf="lite"][data-fold-rail] .main-col,
+  html[data-perf="lite"][data-fold-rail] .topbar .search-shell { transition: none !important; animation: none !important; }
   html[data-perf="lite"][data-fold-rail] .sidebar,
+  html[data-perf="lite"][data-fold-rail] .sidebar .nav-glass-pill,
   html[data-perf="lite"][data-fold-rail] .content .card,
   html[data-perf="lite"][data-fold-rail] .content .stat-card,
   html[data-perf="lite"][data-fold-rail] .content .news-list,
@@ -7812,6 +7901,7 @@ __ADMIN_STYLE__
     box-shadow: none !important; background-image: none !important;
   }
   html[data-perf="lite"][data-fold-rail] .sidebar,
+  html[data-perf="lite"][data-fold-rail] .sidebar .nav-glass-pill,
   html[data-perf="lite"][data-fold-rail] .content .card,
   html[data-perf="lite"][data-fold-rail] .content .stat-card,
   html[data-perf="lite"][data-fold-rail] .content .news-list,
@@ -7824,6 +7914,7 @@ __ADMIN_STYLE__
   }
   html[data-perf="lite"][data-fold-rail] .fold-rail-backdrop { transition: none !important; }
   html[data-perf="lite"][data-fold-rail] .fold-rail-toggle:active { transform: none; }
+}
 }
 
 /* ── Bot UI 15.1: 데스크톱·폴드(>640px) — 바깥 앱 셸을 화면에 고정하고 오른쪽 콘텐츠 판만 스크롤한다.
@@ -9481,9 +9572,21 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     var activeBtn = navEl.querySelector(".nav-btn.active");
     if (!activeBtn) { navGlassPill.classList.remove("is-ready"); return; }
     var h = activeBtn.offsetHeight;
-    if (!h || !navEl.offsetWidth) { navGlassPill.classList.remove("is-ready"); return; }
-    navGlassPill.style.height = h + "px";
-    navGlassPill.style.transform = "translate3d(0, " + activeBtn.offsetTop + "px, 0)";
+    var w = navEl.clientWidth || navEl.offsetWidth;
+    if (!h || !w) { navGlassPill.classList.remove("is-ready"); return; }
+    // Bot UI 15.4: 폴드 접힘 레일에서는 활성 아이콘을 감싸는 44×44 원형 리퀴드 글래스 캡슐,
+    // 펼침 드로어(그리고 PC 사이드바)에서는 탭 행 전체를 덮는 알약(border-radius 999px)
+    var root = document.documentElement;
+    var foldCollapsed = !!root && root.getAttribute("data-fold-rail") === "collapsed";
+    var pillW = w;
+    var pillH = h;
+    var pillY = activeBtn.offsetTop;
+    if (foldCollapsed) {
+      pillW = 44; pillH = 44; pillY = activeBtn.offsetTop + Math.round((h - 44) / 2);
+    }
+    navGlassPill.style.width = pillW + "px";
+    navGlassPill.style.height = pillH + "px";
+    navGlassPill.style.transform = "translate3d(0, " + pillY + "px, 0)";
     navGlassPill.classList.add("is-ready");
   }
   function scheduleNavGlassPill() {
@@ -10526,7 +10629,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   var foldRailBackdrop = $("fold-rail-backdrop");
   var foldRailSearchBtn = $("fold-rail-search");
   var foldRailSidebar = document.querySelector(".sidebar");
-  var foldRailCloseTimer = null;
+  var foldRailAnimTimer = null;
   var foldBackdropTouch = null;
   // 슬라이더·입력·가로 조작 컨트롤 위에서 시작한 손짓은 스와이프로 잡지 않는다 (왼쪽 스와이프 공통 무시 목록)
   var FOLD_RAIL_SWIPE_IGNORE = "input, textarea, select, [contenteditable='true'], [role='slider'], .pb-progress, .progress-wrap, .ambient-range";
@@ -10547,9 +10650,11 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   function saveFoldRailPref(mode) {
     try { window.localStorage.setItem(FOLD_RAIL_KEY, mode); } catch (err) {}
   }
-  function clearFoldRailClosing() {
-    if (foldRailCloseTimer) { clearTimeout(foldRailCloseTimer); foldRailCloseTimer = null; }
-    if (foldRailSidebar && foldRailSidebar.classList) { foldRailSidebar.classList.remove("fold-rail-closing"); }
+  // Bot UI 15.4: 닫힘 260ms 동안만 검색 알약이 레일 폭까지 함께 줄어들도록 표시를 잠깐 남긴다
+  function clearFoldRailAnim() {
+    if (foldRailAnimTimer) { clearTimeout(foldRailAnimTimer); foldRailAnimTimer = null; }
+    var root = document.documentElement;
+    if (root && root.removeAttribute) { root.removeAttribute("data-fold-rail-transition"); }
   }
   // Bot UI 15.3: 딤 배경 아래에서 세로 스크롤을 이어받을 컨테이너를 찾는다 —
   // .content 전체 스크롤(소식·상태·관리) 또는 가사·대기열처럼 안쪽에서 스크롤되는 목록
@@ -10581,26 +10686,28 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     foldRailState = next;
     var root = document.documentElement;
     var foldViewport = isFoldRailViewport();
-    if (next === "open" || !foldViewport) {
-      clearFoldRailClosing();
-    } else if (prev === "open" && foldViewport) {
-      // Bot UI 15.3: 닫힘 — 떠 있던 드로어를 GPU transform·opacity 로 왼쪽 밖으로 미끄러뜨린 뒤 64px 레일로 바꾼다
-      // (저사양 모드 html[data-perf="lite"] 는 즉시 스냅)
-      clearFoldRailClosing();
-      if (root.getAttribute("data-perf") !== "lite" && foldRailSidebar && foldRailSidebar.classList) {
-        foldRailSidebar.classList.add("fold-rail-closing");
-        foldRailCloseTimer = setTimeout(function () {
-          foldRailCloseTimer = null;
-          if (foldRailState === "collapsed" && foldRailSidebar && foldRailSidebar.classList) {
-            foldRailSidebar.classList.remove("fold-rail-closing");
-          }
-        }, 280);
-      }
-    }
+    var lite = root.getAttribute("data-perf") === "lite";
+    clearFoldRailAnim();
     if (foldViewport) {
       root.setAttribute("data-fold-rail", next);
     } else {
       root.removeAttribute("data-fold-rail");
+    }
+    // Bot UI 15.4: 레일은 제자리에 그대로 둔 채 같은 레이아웃의 오른쪽 끝(clip-path)과 라벨(opacity)만 260ms 로 접힌다.
+    // translate3d 로 통째로 밀어내지 않아 ☰ · 5개 아이콘 · 🔍 가 여닫는 모든 프레임에서 그대로 보인다.
+    if (foldViewport && !lite && prev !== next && next === "collapsed") {
+      root.setAttribute("data-fold-rail-transition", "closing");
+      foldRailAnimTimer = setTimeout(function () {
+        foldRailAnimTimer = null;
+        if (root.getAttribute("data-fold-rail-transition") === "closing") {
+          root.removeAttribute("data-fold-rail-transition");
+          if (foldRailState === "collapsed" && foldRailSidebar) {
+            try { foldRailSidebar.scrollTop = 0; } catch (err) {}
+          }
+        }
+      }, 280);
+    } else if (foldViewport && next === "collapsed" && foldRailSidebar) {
+      try { foldRailSidebar.scrollTop = 0; } catch (err) {}
     }
     var open = next === "open";
     if (foldRailToggle) {
@@ -10609,6 +10716,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     }
     if (foldRailBackdrop) { foldRailBackdrop.setAttribute("aria-hidden", open ? "false" : "true"); }
     if (persist) { saveFoldRailPref(next); }
+    // Bot UI 15.4: 레일(44×44 원형) ↔ 드로어(999px 알약)에 맞춰 리퀴드 글래스 캡슐 위치·크기를 다시 잡는다
+    scheduleNavGlassPill();
   }
   function toggleFoldRail() {
     if (!isFoldRailViewport()) { return; }
@@ -14513,7 +14622,7 @@ ADMIN_SCRIPT_JS = """
     // Bot UI 13.2: 관리 카드 값이 그대로면 DOM(허용 사용자 칩·바·업데이트 목록)을 다시 그리지 않는다
     var adminPartsKey = [
       JSON.stringify(data.last_update || null),
-      data.update_available ? "1" : "0", data.latest_commit_short || "",
+      data.update_available ? "1" : "0", data.latest_commit_short || "", data.remote_version || "",
       data.last_shutdown_text || "",
       bat.available ? "1" : "0", bat.low ? "1" : "0", String(bat.capacity), bat.status_label || "", String(bat.temp_c), bat.text || "",
       ram.available ? "1" : "0", String(ram.percent), ram.text || "",
@@ -14526,7 +14635,13 @@ ADMIN_SCRIPT_JS = """
     var updateHint = $("update-hint");
     if (updateHint) {
       var hasUpdate = data.update_available === true;
-      var hintText = "새 업데이트 있음" + ((hasUpdate && data.latest_commit_short) ? (" · " + data.latest_commit_short) : "");
+      // Bot UI 15.4: 해시(799ea4b) 대신 새 버전(● 새 업데이트 있음 · v15.4)을 보여 준다 — 버전을 못 읽을 때만 짧은 해시로 폴백
+      var updateTag = "";
+      if (hasUpdate) {
+        if (data.remote_version) { updateTag = "v" + data.remote_version; }
+        else if (data.latest_commit_short) { updateTag = data.latest_commit_short; }
+      }
+      var hintText = "새 업데이트 있음" + (updateTag ? (" · " + updateTag) : "");
       if (updateHint.textContent !== hintText) { updateHint.textContent = hintText; }
       if (updateHint.hidden !== !hasUpdate) { updateHint.hidden = !hasUpdate; }
     }

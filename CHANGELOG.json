@@ -2,6 +2,26 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v15.4",
+      "version": "15.4",
+      "tag": "업데이트",
+      "title": "[Bot UI 15.4] 🎛️ 폴드 레일 상시 유지 클립 드로어 · 🫧 활성 글래스 캡슐 복원 · 🏷️ 새 업데이트 v버전 표시",
+      "date": "2026-12-27",
+      "summary": "갤럭시 Z 폴드 펼침 화면의 실기기 문제 세 가지를 고쳤어요. 먼저 드로어를 닫을 때 64px 아이콘 레일까지 통째로 왼쪽 밖으로 밀려나 280ms 동안 시커먼 빈칸이 생기고 레일이 툭 튀어나오던 '팍 사라짐' 현상을 고쳤어요 — 이제 레일과 드로어는 같은 레이아웃 하나를 공유하고, 닫힘은 오른쪽 끝만 clip-path 로 64px 까지 잘라 내며 펼침 라벨(브랜드·메뉴 글씨·프로필·설정·서버·안내)이 opacity 로 함께 사라져요. ☰ · 뮤직 · 가사 · 소식 · 상태 · 관리 · 🔍 아이콘은 열고 닫는 모든 프레임에서 제자리에 그대로 남아요 (260ms · cubic-bezier(0.22, 1, 0.36, 1) · GPU 합성 · 레이아웃 재배치 0). 둘째로 폴드에서 사라졌던 활성 탭의 리퀴드 글래스 캡슐(#nav-glass-pill)을 PC처럼 되살렸어요 — 드로어에서는 999px 알약, 접힌 레일에서는 활성 아이콘을 감싸는 44×44 원형 캡슐로 미끄러지듯 옮겨 다니고, 평평한 회색 활성 배경은 없앴어요. 셋째로 관리 페이지의 '● 새 업데이트 있음' 배지가 커밋 해시(799ea4b) 대신 새 버전(v15.4)을 보여 주고, 폴드 버튼의 파란 사각 터치 플래시도 없앴어요.",
+      "changes": [
+        "폴드 드로어 '팍 사라짐' 픽스 — `@media (min-width: 641px) and (max-width: 1024px)` 안에서 레일과 드로어가 **하나의 같은 레이아웃**을 공유한다. 왼쪽 64px 기둥에 ☰ · 5개 원형 아이콘(40px) · 🔍 가 항상 제자리에 있고, 펼침 라벨(브랜드 · 메뉴 글씨 · 프로필 · 설정 · 서버 · 안내)은 그 오른쪽에 놓인다. 접힘은 `clip-path: inset(0 calc(100% - 64px) 0 0 round 0px 18px 18px 0)` · 펼침은 `clip-path: inset(0 0 0 0 round 22px)` 로 오른쪽 끝만 260ms `cubic-bezier(0.22, 1, 0.36, 1)` 동안 잘라 내고, 라벨 층은 `opacity` 1↔0 으로 함께 페이드한다. `translate3d(-108%, 0, 0)` 로 `aside.sidebar` 를 통째로 밀어내던 15.3 의 `.fold-rail-closing` 슬라이드와 `@keyframes foldDrawerIn` 은 제거 — 이제 어느 프레임에도 빈칸이 생기지 않고 아이콘이 사라지지 않는다 (`transform: translate3d(10px, 0, 0)` ↔ `translate3d(0, 0, 0)` 로 드로어만 10px 띄운다 · reflow 0).",
+        "열림/닫힘 중 레일 아이콘 상시 유지 — `html[data-fold-rail] .sidebar` 가 같은 상자 하나이므로 ☰ · 뮤직 · 가사 · 소식 · 상태 · 관리 · 🔍 가 열기·닫기 모든 프레임에서 그대로 보인다. 닫히는 260ms 동안에는 검색 알약(`.topbar .search-shell`)의 `width` 도 레일 폭까지 함께 줄어든 뒤 🔍 원형 버튼으로 바뀐다 (`data-fold-rail-transition=\"closing\"`). 접힘 상태에서는 `overflow-y: hidden` 으로 레일이 스크롤되지 않게 잠근다.",
+        "펼침 드로어 레이아웃 정리 — 64px 기둥(☰ → 메뉴 5개 → 그 아래 프로필·설정·동기화 카드 → 접속 서버 → 안내) 순서. 브랜드(아바타 + 리마인 + 버전 배지 + Web Controller)는 ☰ 오른쪽 위에 절대 배치, 메뉴 아이콘은 무채색 원형 40px(`rgba(255,255,255,0.08)` · `stroke-width: 1.8`), 활성 아이콘은 배경 없이 글래스 캡슐만 뒤에 깔린다. 빨간 알림 점(소식 · 관리 페이지)은 아이콘 모서리(44px 원 안)에 남는다.",
+        "폴드 Liquid Glass 활성 캡슐(#nav-glass-pill) 복원 — 15.2 에서 `.sidebar .nav-glass-pill { display: none; }` 로 숨겼던 슬라이딩 글래스 알약을 폴드에도 켰다. 스펙큘러 테두리(`1px solid rgba(255,255,255,0.28)`) + 위쪽 안쪽 하이라이트(`inset 0 1px 0 rgba(255,255,255,0.55)`) + 은은한 글래스 그라데이션 + `backdrop-filter: blur(10px) saturate(1.5)`. `positionNavGlassPill()` 이 펼침 드로어에서는 탭 행 전체를 덮는 999px 알약, 접힌 레일에서는 활성 아이콘을 감싸는 44×44 원형 캡슐(width·height·transform 260ms)로 옮겨 다닌다. 평평한 회색 활성 배경(`background: rgba(255,255,255,0.12)` · `#e6ebf3`)은 제거. `html[data-perf=\"lite\"]` 에서는 그라데이션·블러·그림자 없이 불투명 단색 캡슐로 즉시 스냅.",
+        "폴드 파란 사각 터치 플래시 제거 — `.nav button, .nav-btn, #fold-rail-toggle, #fold-rail-search, .fold-rail-backdrop { -webkit-tap-highlight-color: transparent; }` 를 전역에 추가하고, 폴드 `.sidebar .nav-btn` · `.fold-rail-toggle` · `.fold-rail-search` · `.fold-rail-backdrop` 규칙에도 적어 안드로이드 기본 파란 사각 하이라이트가 그려지지 않는다.",
+        "새 업데이트 배지에 버전 표시 — `check_update_available()` 이 새 `origin/main` 커밋의 `VERSION` 을 읽어(`git show <sha>:VERSION` → 로컬에 없으면 GitHub raw URL, 정확한 커밋 SHA 고정) 응답에 `remote_version`(예: `15.4`) · `remote_commit` 을 함께 돌려주고, `/api/status` 관리자 응답에도 `remote_version` · `remote_commit` 을 붙인다(공개 응답에는 없음). 관리 페이지 '● 새 업데이트 있음' 알약은 이제 `● 새 업데이트 있음 · v15.4` 로 표시하고, 버전을 못 읽을 때만 짧은 커밋 해시로 폴백한다. `latest_commit_short` 는 그대로 유지.",
+        "검색 알약·백드롭 — 펼침 드로어 뒤 딤 배경(`transition: opacity 240ms ease`)과 딤 위 세로 스크롤 포워딩(오른쪽 판 · 가사 · 대기열), 스와이프 열기/닫기, Esc 닫기, `localStorage` `botui_fold_rail` 기억은 그대로. `html[data-perf=\"lite\"]` 는 즉시 스냅 · 블러·그림자·그라데이션 0.",
+        "PC(≥1025px) · 휴대폰(≤640px) 불변 — 새 규칙은 모두 `@media (min-width: 641px) and (max-width: 1024px)` 블록 안에만 들어간다. PC 사이드바의 `#nav-glass-pill` 도 같은 함수로 위치만 다시 잡는다(기존 알약 모양 유지).",
+        "테스트 — `tests/test_web_dashboard.py` 에 15.4 폴드 회귀 테스트 추가: 접힘 `clip-path: inset(0 calc(100% - 64px) ...)` · 펼침 `clip-path: inset(0 0 0 0 round 22px)` · `translate3d(-108%` 부재 · `#nav-glass-pill` 글래스 캡슐(원형 44×44 ↔ 999px 알약) · `-webkit-tap-highlight-color: transparent` · `● 새 업데이트 있음 · v{remote_version}` 와 해시 폴백 · `_read_remote_version()` 이 git → GitHub raw 순서로 읽고 실패 시 빈 문자열.",
+        "버전 15.4 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟓.𝟒) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신"
+      ]
+    },
+    {
       "id": "v15.3",
       "version": "15.3",
       "tag": "업데이트",

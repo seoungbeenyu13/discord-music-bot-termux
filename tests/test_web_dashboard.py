@@ -536,7 +536,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v15.3" in page
+        assert "v15.4" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -623,7 +623,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 15.3"
+        assert payload["version"] == "Bot UI 15.4"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -776,7 +776,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 15.3"
+        assert payload["version"] == "Bot UI 15.4"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -840,7 +840,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v15.3" in page
+        assert "Bot UI" in page and "v15.4" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1035,7 +1035,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
     assert payload["low_battery_warning"] is False
     assert "low_battery_pct" not in payload
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 15.3"
+    assert payload["version"] == "Bot UI 15.4"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2225,7 +2225,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 15.3",
+        "Bot UI 15.4",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2244,7 +2244,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 15.3",
+        "Bot UI 15.4",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2465,7 +2465,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 15.3"
+        assert body["status"]["version"] == "Bot UI 15.4"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -3162,7 +3162,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "15.3"
+    assert stages[-1]["version"] == "15.4"
     assert bot.restart_calls == 1
 
 
@@ -3213,7 +3213,7 @@ def test_persist_web_update_note_keeps_startup_channel_and_saves_note(tmp_path):
 # ---------------------------------------------------------------------------
 # Bot UI 12.1 — 소식(CHANGELOG · 관리자 공지) · 테마/설정 · Discord OAuth2
 # ---------------------------------------------------------------------------
-def test_changelog_api_returns_ordered_entries_starting_with_15_3(tmp_path):
+def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
     bot = DummyBot(tmp_path)
     server = make_server(bot, tmp_path)
 
@@ -3223,288 +3223,302 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_3(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        # Bot UI 15.3: 최신 15.3 항목이 맨 위에 온다 — 폴드 120fps GPU 드로어 · 리퀴드 글래스 복원 · 드로어 연 채 스크롤 픽스
-        assert entries[0]["version"] == "15.3"
-        assert entries[0]["id"] == "v15.3"
-        assert entries[0]["title"].startswith("[Bot UI 15.3]")
-        assert "폴드" in entries[0]["title"] and "리퀴드 글래스" in entries[0]["title"]
-        assert any("data-fold-rail" in change for change in entries[0]["changes"])
-        assert any("translate3d" in change for change in entries[0]["changes"])
+        # Bot UI 15.4: 최신 15.4 항목이 맨 위에 온다 — 폴드 레일 상시 유지 클립 드로어 · 활성 글래스 캡슐 복원 · 새 업데이트 v버전 표시
+        assert entries[0]["version"] == "15.4"
+        assert entries[0]["id"] == "v15.4"
+        assert entries[0]["title"].startswith("[Bot UI 15.4]")
+        assert "폴드" in entries[0]["title"] and "글래스" in entries[0]["title"]
+        assert any("clip-path" in change for change in entries[0]["changes"])
+        assert any("translate3d(-108%" in change for change in entries[0]["changes"])
+        assert any("nav-glass-pill" in change for change in entries[0]["changes"])
+        assert any("-webkit-tap-highlight-color" in change for change in entries[0]["changes"])
+        assert any("remote_version" in change for change in entries[0]["changes"])
         assert any("cubic-bezier(0.22, 1, 0.36, 1)" in change for change in entries[0]["changes"])
-        assert any("margin-left: 64px" in change for change in entries[0]["changes"])
-        assert any("--glass-alpha" in change for change in entries[0]["changes"])
-        assert any("-webkit-backdrop-filter" in change for change in entries[0]["changes"])
-        assert any("saturate(1.45)" in change for change in entries[0]["changes"])
-        assert any("overflow-y: auto" in change for change in entries[0]["changes"])
-        assert any("overscroll-behavior: contain" in change for change in entries[0]["changes"])
-        assert any("touch-action: pan-y" in change for change in entries[0]["changes"])
         assert entries[0]["date"] == "2026-12-27"
         assert entries[0]["tag"] == "업데이트" and entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 8
-        # Bot UI 15.2: 다음 차례 — 폴드 접이식 64px 레일 · 스와이프 드로어 · 무채색 아이콘 · 블러 픽스 · 설정 글씨 확대
-        assert entries[1]["version"] == "15.2"
-        assert entries[1]["id"] == "v15.2"
-        assert entries[1]["title"].startswith("[Bot UI 15.2]")
-        assert "폴드" in entries[1]["title"] and "블러" in entries[1]["title"]
+        # Bot UI 15.3: 최신 15.3 항목이 맨 위에 온다 — 폴드 120fps GPU 드로어 · 리퀴드 글래스 복원 · 드로어 연 채 스크롤 픽스
+        assert entries[1]["version"] == "15.3"
+        assert entries[1]["id"] == "v15.3"
+        assert entries[1]["title"].startswith("[Bot UI 15.3]")
+        assert "폴드" in entries[1]["title"] and "리퀴드 글래스" in entries[1]["title"]
         assert any("data-fold-rail" in change for change in entries[1]["changes"])
-        assert any("64px" in change for change in entries[1]["changes"])
-        assert any("min(300px, 38vw)" in change for change in entries[1]["changes"])
-        assert any("botui_fold_rail" in change for change in entries[1]["changes"])
-        assert any("FOLD_RAIL_SWIPE_MIN_DX" in change or "52px" in change for change in entries[1]["changes"])
+        assert any("translate3d" in change for change in entries[1]["changes"])
+        assert any("cubic-bezier(0.22, 1, 0.36, 1)" in change for change in entries[1]["changes"])
+        assert any("margin-left: 64px" in change for change in entries[1]["changes"])
+        assert any("--glass-alpha" in change for change in entries[1]["changes"])
         assert any("-webkit-backdrop-filter" in change for change in entries[1]["changes"])
-        assert any("--glass-blur-px" in change for change in entries[1]["changes"])
-        assert any("#settings-modal" in change for change in entries[1]["changes"])
+        assert any("saturate(1.45)" in change for change in entries[1]["changes"])
+        assert any("overflow-y: auto" in change for change in entries[1]["changes"])
+        assert any("overscroll-behavior: contain" in change for change in entries[1]["changes"])
+        assert any("touch-action: pan-y" in change for change in entries[1]["changes"])
         assert entries[1]["date"] == "2026-12-27"
         assert entries[1]["tag"] == "업데이트" and entries[1]["custom"] is False
         assert len(entries[1]["changes"]) >= 8
-        # Bot UI 15.1: 다음 차례 — One UI 폴드 38:62 · 전체화면 가사 전용 프리블러 · 가사 클릭 탐색 · 크로스페이드 딜레이 픽스
-        assert entries[2]["version"] == "15.1"
-        assert entries[2]["id"] == "v15.1"
-        assert entries[2]["title"].startswith("[Bot UI 15.1]")
-        assert "폴드" in entries[2]["title"] and "크로스페이드" in entries[2]["title"]
-        assert any("max(240px, 38%)" in change for change in entries[2]["changes"])
-        assert any("clearActiveLyricLines" in change for change in entries[2]["changes"])
-        assert any("ambient-lyrics" in change for change in entries[2]["changes"])
-        assert any("crossfade_prefetch_lead_seconds" in change for change in entries[2]["changes"])
-        assert any("input_seek=on" in change for change in entries[2]["changes"])
+        # Bot UI 15.2: 다음 차례 — 폴드 접이식 64px 레일 · 스와이프 드로어 · 무채색 아이콘 · 블러 픽스 · 설정 글씨 확대
+        assert entries[2]["version"] == "15.2"
+        assert entries[2]["id"] == "v15.2"
+        assert entries[2]["title"].startswith("[Bot UI 15.2]")
+        assert "폴드" in entries[2]["title"] and "블러" in entries[2]["title"]
+        assert any("data-fold-rail" in change for change in entries[2]["changes"])
+        assert any("64px" in change for change in entries[2]["changes"])
+        assert any("min(300px, 38vw)" in change for change in entries[2]["changes"])
+        assert any("botui_fold_rail" in change for change in entries[2]["changes"])
+        assert any("FOLD_RAIL_SWIPE_MIN_DX" in change or "52px" in change for change in entries[2]["changes"])
+        assert any("-webkit-backdrop-filter" in change for change in entries[2]["changes"])
+        assert any("--glass-blur-px" in change for change in entries[2]["changes"])
+        assert any("#settings-modal" in change for change in entries[2]["changes"])
         assert entries[2]["date"] == "2026-12-27"
         assert entries[2]["tag"] == "업데이트" and entries[2]["custom"] is False
         assert len(entries[2]["changes"]) >= 8
-        # Bot UI 15.0: 최신 15.0 항목이 맨 위에 온다 — 한국 신곡 멀티소스 가사 · 대기열 아래 가사 카드 · 전체화면 · 가사 스타일
-        assert entries[3]["version"] == "15.0"
-        assert entries[3]["id"] == "v15.0"
-        assert entries[3]["title"].startswith("[Bot UI 15.0]")
-        assert "가사" in entries[3]["title"] and "전체화면" in entries[3]["title"]
-        assert any("NetEase" in change for change in entries[3]["changes"])
-        assert any("QQ" in change for change in entries[3]["changes"])
-        assert any("clean_youtube_title" in change for change in entries[3]["changes"])
-        assert any("fetch_lyrics" in change for change in entries[3]["changes"])
-        assert any("#lyrics-panel" in change for change in entries[3]["changes"])
-        assert any("#queue-card" in change for change in entries[3]["changes"])
-        assert any("#lyrics-fullscreen-btn" in change for change in entries[3]["changes"])
-        assert any("data-lyrics-fs" in change for change in entries[3]["changes"])
-        assert any("#nav-lyrics-btn" in change for change in entries[3]["changes"])
-        assert any("가사 스타일" in change for change in entries[3]["changes"])
-        assert any("--lyric-active-color" in change for change in entries[3]["changes"])
+        # Bot UI 15.1: 다음 차례 — One UI 폴드 38:62 · 전체화면 가사 전용 프리블러 · 가사 클릭 탐색 · 크로스페이드 딜레이 픽스
+        assert entries[3]["version"] == "15.1"
+        assert entries[3]["id"] == "v15.1"
+        assert entries[3]["title"].startswith("[Bot UI 15.1]")
+        assert "폴드" in entries[3]["title"] and "크로스페이드" in entries[3]["title"]
+        assert any("max(240px, 38%)" in change for change in entries[3]["changes"])
+        assert any("clearActiveLyricLines" in change for change in entries[3]["changes"])
+        assert any("ambient-lyrics" in change for change in entries[3]["changes"])
+        assert any("crossfade_prefetch_lead_seconds" in change for change in entries[3]["changes"])
+        assert any("input_seek=on" in change for change in entries[3]["changes"])
         assert entries[3]["date"] == "2026-12-27"
         assert entries[3]["tag"] == "업데이트" and entries[3]["custom"] is False
         assert len(entries[3]["changes"]) >= 8
-        # 14.5 항목은 이제 두 번째에 남아 있다 — 실시간 싱크 가사 (LRCLIB) · GPU 다이어트
-        assert entries[4]["version"] == "14.5"
-        assert entries[4]["id"] == "v14.5"
-        assert entries[4]["title"].startswith("[Bot UI 14.5]")
-        assert "가사" in entries[4]["title"] and "GPU" in entries[4]["title"]
-        assert any("LRCLIB" in change for change in entries[4]["changes"])
-        assert any("parse_lrc" in change for change in entries[4]["changes"])
+        # Bot UI 15.0: 최신 15.0 항목이 맨 위에 온다 — 한국 신곡 멀티소스 가사 · 대기열 아래 가사 카드 · 전체화면 · 가사 스타일
+        assert entries[4]["version"] == "15.0"
+        assert entries[4]["id"] == "v15.0"
+        assert entries[4]["title"].startswith("[Bot UI 15.0]")
+        assert "가사" in entries[4]["title"] and "전체화면" in entries[4]["title"]
+        assert any("NetEase" in change for change in entries[4]["changes"])
+        assert any("QQ" in change for change in entries[4]["changes"])
         assert any("clean_youtube_title" in change for change in entries[4]["changes"])
-        assert any("GET /api/lyrics" in change for change in entries[4]["changes"])
-        assert any("LyricsCache" in change for change in entries[4]["changes"])
-        assert any("#lyrics-toggle-btn" in change for change in entries[4]["changes"])
-        assert any("--glass-sheen" in change for change in entries[4]["changes"])
-        assert any('background-image: none !important' in change for change in entries[4]["changes"])
-        assert any('contain: none !important' in change for change in entries[4]["changes"])
+        assert any("fetch_lyrics" in change for change in entries[4]["changes"])
+        assert any("#lyrics-panel" in change for change in entries[4]["changes"])
+        assert any("#queue-card" in change for change in entries[4]["changes"])
+        assert any("#lyrics-fullscreen-btn" in change for change in entries[4]["changes"])
+        assert any("data-lyrics-fs" in change for change in entries[4]["changes"])
+        assert any("#nav-lyrics-btn" in change for change in entries[4]["changes"])
+        assert any("가사 스타일" in change for change in entries[4]["changes"])
+        assert any("--lyric-active-color" in change for change in entries[4]["changes"])
         assert entries[4]["date"] == "2026-12-27"
         assert entries[4]["tag"] == "업데이트" and entries[4]["custom"] is False
         assert len(entries[4]["changes"]) >= 8
-        # 14.4 항목은 이제 두 번째에 남아 있다 — 삼성 뮤직풍 실시간 PCM 크로스페이드 (기본 3초 · 0~10초 · 대시보드 슬라이더)
-        assert entries[5]["version"] == "14.4"
-        assert entries[5]["id"] == "v14.4"
-        assert entries[5]["title"].startswith("[Bot UI 14.4]")
-        assert "크로스페이드" in entries[5]["title"]
-        assert any("CrossfadeAudioSource" in change for change in entries[5]["changes"])
-        assert any("mix_crossfade_frames" in change for change in entries[5]["changes"])
-        assert any("array('h')" in change for change in entries[5]["changes"])
-        assert any("CROSSFADE_DEFAULT_SECONDS = 3" in change for change in entries[5]["changes"])
-        assert any(".bot_status.json" in change for change in entries[5]["changes"])
-        assert any("POST /api/action" in change and "crossfade" in change for change in entries[5]["changes"])
-        assert any("#crossfade-slider" in change for change in entries[5]["changes"])
-        assert any("?크로스페이드" in change for change in entries[5]["changes"])
+        # 14.5 항목은 이제 두 번째에 남아 있다 — 실시간 싱크 가사 (LRCLIB) · GPU 다이어트
+        assert entries[5]["version"] == "14.5"
+        assert entries[5]["id"] == "v14.5"
+        assert entries[5]["title"].startswith("[Bot UI 14.5]")
+        assert "가사" in entries[5]["title"] and "GPU" in entries[5]["title"]
+        assert any("LRCLIB" in change for change in entries[5]["changes"])
+        assert any("parse_lrc" in change for change in entries[5]["changes"])
+        assert any("clean_youtube_title" in change for change in entries[5]["changes"])
+        assert any("GET /api/lyrics" in change for change in entries[5]["changes"])
+        assert any("LyricsCache" in change for change in entries[5]["changes"])
+        assert any("#lyrics-toggle-btn" in change for change in entries[5]["changes"])
+        assert any("--glass-sheen" in change for change in entries[5]["changes"])
+        assert any('background-image: none !important' in change for change in entries[5]["changes"])
+        assert any('contain: none !important' in change for change in entries[5]["changes"])
         assert entries[5]["date"] == "2026-12-27"
         assert entries[5]["tag"] == "업데이트" and entries[5]["custom"] is False
         assert len(entries[5]["changes"]) >= 8
-        # 14.3 항목은 이제 두 번째에 남아 있다 — 갤럭시 Z 폴드 펼침 전용 UI (184px 사이드바 · 한 줄 상단 바 · 2×2 통계 · 탭 스크롤 초기화)
-        assert entries[6]["version"] == "14.3"
-        assert entries[6]["id"] == "v14.3"
-        assert entries[6]["title"].startswith("[Bot UI 14.3]")
-        assert "폴드" in entries[6]["title"]
-        assert any("@media (min-width: 641px) and (max-width: 1024px)" in change for change in entries[6]["changes"])
-        assert any("--side-w: 184px" in change for change in entries[6]["changes"])
-        assert any("repeat(2, minmax(0, 1fr))" in change for change in entries[6]["changes"])
-        assert any("calc(var(--player-h, 72px) + 48px)" in change for change in entries[6]["changes"])
-        assert any("window.scrollTo({ top: 0" in change for change in entries[6]["changes"])
-        assert any("minmax(250px, 1.45fr)" in change for change in entries[6]["changes"])
-        assert any("--surface-topbar-solid" in change for change in entries[6]["changes"])
+        # 14.4 항목은 이제 두 번째에 남아 있다 — 삼성 뮤직풍 실시간 PCM 크로스페이드 (기본 3초 · 0~10초 · 대시보드 슬라이더)
+        assert entries[6]["version"] == "14.4"
+        assert entries[6]["id"] == "v14.4"
+        assert entries[6]["title"].startswith("[Bot UI 14.4]")
+        assert "크로스페이드" in entries[6]["title"]
+        assert any("CrossfadeAudioSource" in change for change in entries[6]["changes"])
+        assert any("mix_crossfade_frames" in change for change in entries[6]["changes"])
+        assert any("array('h')" in change for change in entries[6]["changes"])
+        assert any("CROSSFADE_DEFAULT_SECONDS = 3" in change for change in entries[6]["changes"])
+        assert any(".bot_status.json" in change for change in entries[6]["changes"])
+        assert any("POST /api/action" in change and "crossfade" in change for change in entries[6]["changes"])
+        assert any("#crossfade-slider" in change for change in entries[6]["changes"])
+        assert any("?크로스페이드" in change for change in entries[6]["changes"])
         assert entries[6]["date"] == "2026-12-27"
         assert entries[6]["tag"] == "업데이트" and entries[6]["custom"] is False
         assert len(entries[6]["changes"]) >= 8
-        # 14.2 항목은 이제 두 번째에 남아 있다 — 사이드바 탭별 한 줄 설명 · 초투명 유리 가독성 · Intel Arc GPU 100% 완전 제거
-        assert entries[7]["version"] == "14.2"
-        assert entries[7]["id"] == "v14.2"
-        assert entries[7]["title"].startswith("[Bot UI 14.2]")
-        assert "사이드바" in entries[7]["title"] and "GPU" in entries[7]["title"]
-        assert any("nav-desc" in change for change in entries[7]["changes"])
-        assert any("side-guide" in change for change in entries[7]["changes"])
-        assert any("text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55)" in change for change in entries[7]["changes"])
-        assert any("backdrop-filter: none" in change for change in entries[7]["changes"])
-        assert any("translateZ(0)" in change for change in entries[7]["changes"])
-        assert any("scaleX" in change for change in entries[7]["changes"])
-        assert any("data-perf=\"lite\"" in change for change in entries[7]["changes"])
+        # 14.3 항목은 이제 두 번째에 남아 있다 — 갤럭시 Z 폴드 펼침 전용 UI (184px 사이드바 · 한 줄 상단 바 · 2×2 통계 · 탭 스크롤 초기화)
+        assert entries[7]["version"] == "14.3"
+        assert entries[7]["id"] == "v14.3"
+        assert entries[7]["title"].startswith("[Bot UI 14.3]")
+        assert "폴드" in entries[7]["title"]
+        assert any("@media (min-width: 641px) and (max-width: 1024px)" in change for change in entries[7]["changes"])
+        assert any("--side-w: 184px" in change for change in entries[7]["changes"])
+        assert any("repeat(2, minmax(0, 1fr))" in change for change in entries[7]["changes"])
+        assert any("calc(var(--player-h, 72px) + 48px)" in change for change in entries[7]["changes"])
+        assert any("window.scrollTo({ top: 0" in change for change in entries[7]["changes"])
+        assert any("minmax(250px, 1.45fr)" in change for change in entries[7]["changes"])
+        assert any("--surface-topbar-solid" in change for change in entries[7]["changes"])
         assert entries[7]["date"] == "2026-12-27"
         assert entries[7]["tag"] == "업데이트" and entries[7]["custom"] is False
         assert len(entries[7]["changes"]) >= 8
-        # 14.1 항목은 이제 세 번째에 남아 있다 — Intel Arc 99% GPU 스파이크 완전 제거 · 저사양 모드 부팅 멈춤 핫픽스 · 유리 블러 16px 상한
-        assert entries[8]["version"] == "14.1"
-        assert entries[8]["id"] == "v14.1"
-        assert entries[8]["title"].startswith("[Bot UI 14.1]")
-        assert "Intel Arc" in entries[8]["title"] and "99%" in entries[8]["title"]
-        assert any("is-fallback" in change and "filter: blur" in change for change in entries[8]["changes"])
-        assert any("10~24%" in change and "640×360" in change for change in entries[8]["changes"])
-        assert any("will-change" in change for change in entries[8]["changes"])
-        assert any("GLASS_BLUR_MAX = 16" in change for change in entries[8]["changes"])
-        assert any("ambientBlurOrder" in change for change in entries[8]["changes"])
-        assert any("GLASS_SURFACES" in change for change in entries[8]["changes"])
+        # 14.2 항목은 이제 두 번째에 남아 있다 — 사이드바 탭별 한 줄 설명 · 초투명 유리 가독성 · Intel Arc GPU 100% 완전 제거
+        assert entries[8]["version"] == "14.2"
+        assert entries[8]["id"] == "v14.2"
+        assert entries[8]["title"].startswith("[Bot UI 14.2]")
+        assert "사이드바" in entries[8]["title"] and "GPU" in entries[8]["title"]
+        assert any("nav-desc" in change for change in entries[8]["changes"])
+        assert any("side-guide" in change for change in entries[8]["changes"])
+        assert any("text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55)" in change for change in entries[8]["changes"])
+        assert any("backdrop-filter: none" in change for change in entries[8]["changes"])
+        assert any("translateZ(0)" in change for change in entries[8]["changes"])
+        assert any("scaleX" in change for change in entries[8]["changes"])
+        assert any("data-perf=\"lite\"" in change for change in entries[8]["changes"])
         assert entries[8]["date"] == "2026-12-27"
         assert entries[8]["tag"] == "업데이트" and entries[8]["custom"] is False
         assert len(entries[8]["changes"]) >= 8
-        # 14.0 항목은 이제 네 번째에 남아 있다 — gzip · 30일 세션 · 유리 투명도 · 허용 사용자 웹 관리
-        assert entries[9]["version"] == "14.0"
-        assert entries[9]["id"] == "v14.0"
-        assert entries[9]["title"].startswith("[Bot UI 14.0]")
-        assert "gzip" in entries[9]["title"] and "유리 투명도" in entries[9]["title"]
-        assert any("_maybe_gzip_response" in change for change in entries[9]["changes"])
-        assert any("Content-Encoding: gzip" in change for change in entries[9]["changes"])
-        assert any("DISCORD_SESSION_TTL_SECONDS" in change for change in entries[9]["changes"])
-        assert any("botui_glass_opacity" in change for change in entries[9]["changes"])
-        assert any("/api/allowed-users" in change for change in entries[9]["changes"])
-        assert entries[9]["date"] == "2026-12-26"
+        # 14.1 항목은 이제 세 번째에 남아 있다 — Intel Arc 99% GPU 스파이크 완전 제거 · 저사양 모드 부팅 멈춤 핫픽스 · 유리 블러 16px 상한
+        assert entries[9]["version"] == "14.1"
+        assert entries[9]["id"] == "v14.1"
+        assert entries[9]["title"].startswith("[Bot UI 14.1]")
+        assert "Intel Arc" in entries[9]["title"] and "99%" in entries[9]["title"]
+        assert any("is-fallback" in change and "filter: blur" in change for change in entries[9]["changes"])
+        assert any("10~24%" in change and "640×360" in change for change in entries[9]["changes"])
+        assert any("will-change" in change for change in entries[9]["changes"])
+        assert any("GLASS_BLUR_MAX = 16" in change for change in entries[9]["changes"])
+        assert any("ambientBlurOrder" in change for change in entries[9]["changes"])
+        assert any("GLASS_SURFACES" in change for change in entries[9]["changes"])
+        assert entries[9]["date"] == "2026-12-27"
         assert entries[9]["tag"] == "업데이트" and entries[9]["custom"] is False
         assert len(entries[9]["changes"]) >= 8
-        # 13.5 항목은 그대로 남아 있다 — 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이
-        assert entries[10]["version"] == "13.5"
-        assert entries[10]["id"] == "v13.5"
-        assert entries[10]["title"].startswith("[Bot UI 13.5]")
-        assert "모바일 검색" in entries[10]["title"] and "오버레이" in entries[10]["title"]
-        assert any("mobile-search-fab" in change for change in entries[10]["changes"])
-        assert any("mobile-search-overlay" in change for change in entries[10]["changes"])
-        assert any("MAX_RECENT_SEARCHES = 8" in change for change in entries[10]["changes"])
-        assert any("visualViewport" in change for change in entries[10]["changes"])
-        assert any("live=1" in change for change in entries[10]["changes"])
+        # 14.0 항목은 이제 네 번째에 남아 있다 — gzip · 30일 세션 · 유리 투명도 · 허용 사용자 웹 관리
+        assert entries[10]["version"] == "14.0"
+        assert entries[10]["id"] == "v14.0"
+        assert entries[10]["title"].startswith("[Bot UI 14.0]")
+        assert "gzip" in entries[10]["title"] and "유리 투명도" in entries[10]["title"]
+        assert any("_maybe_gzip_response" in change for change in entries[10]["changes"])
+        assert any("Content-Encoding: gzip" in change for change in entries[10]["changes"])
+        assert any("DISCORD_SESSION_TTL_SECONDS" in change for change in entries[10]["changes"])
+        assert any("botui_glass_opacity" in change for change in entries[10]["changes"])
+        assert any("/api/allowed-users" in change for change in entries[10]["changes"])
         assert entries[10]["date"] == "2026-12-26"
         assert entries[10]["tag"] == "업데이트" and entries[10]["custom"] is False
         assert len(entries[10]["changes"]) >= 8
-        # 13.4 항목은 그대로 남아 있다 — 적응형 앰비언트 캔버스 + Blob object URL RAM 수정
-        assert entries[11]["version"] == "13.4"
-        assert entries[11]["id"] == "v13.4"
-        assert entries[11]["title"].startswith("[Bot UI 13.4]")
-        assert "적응형" in entries[11]["title"] and "960×540" in entries[11]["title"]
-        assert any("AMBIENT_TIER_CRISP" in change and "960×540" in change for change in entries[11]["changes"])
-        assert any("640×360" in change for change in entries[11]["changes"])
-        assert any("240×135" in change for change in entries[11]["changes"])
-        assert any("0.55" in change for change in entries[11]["changes"])
-        assert any("0.88" in change for change in entries[11]["changes"])
-        assert any("0.75" in change for change in entries[11]["changes"])
-        assert any("maxresdefault" in change for change in entries[11]["changes"])
-        assert any("toBlob" in change and "createObjectURL" in change for change in entries[11]["changes"])
-        assert any("revokeObjectURL" in change for change in entries[11]["changes"])
-        assert any("AMBIENT_CACHE_LIMIT = 3" in change for change in entries[11]["changes"])
-        assert any("canvas.width = 0" in change for change in entries[11]["changes"])
+        # 13.5 항목은 그대로 남아 있다 — 모바일 검색 플로팅 버튼 · 전체 화면 검색 오버레이
+        assert entries[11]["version"] == "13.5"
+        assert entries[11]["id"] == "v13.5"
+        assert entries[11]["title"].startswith("[Bot UI 13.5]")
+        assert "모바일 검색" in entries[11]["title"] and "오버레이" in entries[11]["title"]
+        assert any("mobile-search-fab" in change for change in entries[11]["changes"])
+        assert any("mobile-search-overlay" in change for change in entries[11]["changes"])
+        assert any("MAX_RECENT_SEARCHES = 8" in change for change in entries[11]["changes"])
+        assert any("visualViewport" in change for change in entries[11]["changes"])
+        assert any("live=1" in change for change in entries[11]["changes"])
         assert entries[11]["date"] == "2026-12-26"
         assert entries[11]["tag"] == "업데이트" and entries[11]["custom"] is False
         assert len(entries[11]["changes"]) >= 8
-        # 13.3 항목은 그대로 남아 있다
-        assert entries[12]["version"] == "13.3"
-        assert entries[12]["id"] == "v13.3"
-        assert entries[12]["title"].startswith("[Bot UI 13.3]")
-        assert "컴팩트" in entries[12]["title"] and "그리드" in entries[12]["title"]
-        assert any("repeat(2, minmax(0, 1fr))" in change for change in entries[12]["changes"])
-        assert any("repeat(4, minmax(0, 1fr))" in change for change in entries[12]["changes"])
-        assert any("contain: layout paint" in change for change in entries[12]["changes"])
-        assert any("window.innerWidth > 640" in change for change in entries[12]["changes"])
-        assert any("Malgun Gothic" in change for change in entries[12]["changes"])
+        # 13.4 항목은 그대로 남아 있다 — 적응형 앰비언트 캔버스 + Blob object URL RAM 수정
+        assert entries[12]["version"] == "13.4"
+        assert entries[12]["id"] == "v13.4"
+        assert entries[12]["title"].startswith("[Bot UI 13.4]")
+        assert "적응형" in entries[12]["title"] and "960×540" in entries[12]["title"]
+        assert any("AMBIENT_TIER_CRISP" in change and "960×540" in change for change in entries[12]["changes"])
+        assert any("640×360" in change for change in entries[12]["changes"])
+        assert any("240×135" in change for change in entries[12]["changes"])
+        assert any("0.55" in change for change in entries[12]["changes"])
+        assert any("0.88" in change for change in entries[12]["changes"])
+        assert any("0.75" in change for change in entries[12]["changes"])
+        assert any("maxresdefault" in change for change in entries[12]["changes"])
+        assert any("toBlob" in change and "createObjectURL" in change for change in entries[12]["changes"])
+        assert any("revokeObjectURL" in change for change in entries[12]["changes"])
+        assert any("AMBIENT_CACHE_LIMIT = 3" in change for change in entries[12]["changes"])
+        assert any("canvas.width = 0" in change for change in entries[12]["changes"])
         assert entries[12]["date"] == "2026-12-26"
         assert entries[12]["tag"] == "업데이트" and entries[12]["custom"] is False
         assert len(entries[12]["changes"]) >= 8
-        # 13.2 · 13.1 · 13.0 · 12.5 · 12.4 · 12.3 · 12.2 · 12.1 · 12.0 항목은 그대로 남아 있다
-        assert entries[13]["version"] == "13.2"
-        assert entries[13]["id"] == "v13.2"
-        assert entries[13]["title"].startswith("[Bot UI 13.2]")
-        assert "슬라이딩" in entries[13]["title"] and "세그먼트" in entries[13]["title"]
-        assert any("#motion-preview" in change for change in entries[13]["changes"])
-        assert any("seg-glass-pill" in change for change in entries[13]["changes"])
-        assert any("translate3d" in change for change in entries[13]["changes"])
-        assert any("data-src" in change for change in entries[13]["changes"])
-        assert any("renderPlayer" in change for change in entries[13]["changes"])
-        assert any("syncSearchAddButtons" in change for change in entries[13]["changes"])
+        # 13.3 항목은 그대로 남아 있다
+        assert entries[13]["version"] == "13.3"
+        assert entries[13]["id"] == "v13.3"
+        assert entries[13]["title"].startswith("[Bot UI 13.3]")
+        assert "컴팩트" in entries[13]["title"] and "그리드" in entries[13]["title"]
+        assert any("repeat(2, minmax(0, 1fr))" in change for change in entries[13]["changes"])
+        assert any("repeat(4, minmax(0, 1fr))" in change for change in entries[13]["changes"])
+        assert any("contain: layout paint" in change for change in entries[13]["changes"])
+        assert any("window.innerWidth > 640" in change for change in entries[13]["changes"])
+        assert any("Malgun Gothic" in change for change in entries[13]["changes"])
         assert entries[13]["date"] == "2026-12-26"
-        assert entries[13]["date_text"] == "12. 26."
-        assert entries[13]["date_full"] == "2026년 12월 26일"
         assert entries[13]["tag"] == "업데이트" and entries[13]["custom"] is False
         assert len(entries[13]["changes"]) >= 8
-        assert entries[14]["version"] == "13.1"
-        assert entries[14]["id"] == "v13.1"
-        assert entries[14]["title"].startswith("[Bot UI 13.1]")
-        assert "초경량" in entries[14]["title"] and "라이트" in entries[14]["title"]
-        assert any('createElement("canvas")' in change for change in entries[14]["changes"])
-        assert any("192×108" in change for change in entries[14]["changes"])
-        assert any("crossOrigin" in change for change in entries[14]["changes"])
-        assert any("PROGRESS_TICK_MS" in change for change in entries[14]["changes"])
-        assert any("renderUptime" in change for change in entries[14]["changes"])
-        assert any("AMBIENT_CACHE_LIMIT" in change for change in entries[14]["changes"])
-        assert any("#e7edf6" in change for change in entries[14]["changes"])
-        assert any("#27272a" in change for change in entries[14]["changes"])
-        assert any("nav-glass-pill" in change for change in entries[14]["changes"])
-        assert any("mtab-glass-pill" in change for change in entries[14]["changes"])
+        # 13.2 · 13.1 · 13.0 · 12.5 · 12.4 · 12.3 · 12.2 · 12.1 · 12.0 항목은 그대로 남아 있다
+        assert entries[14]["version"] == "13.2"
+        assert entries[14]["id"] == "v13.2"
+        assert entries[14]["title"].startswith("[Bot UI 13.2]")
+        assert "슬라이딩" in entries[14]["title"] and "세그먼트" in entries[14]["title"]
+        assert any("#motion-preview" in change for change in entries[14]["changes"])
+        assert any("seg-glass-pill" in change for change in entries[14]["changes"])
+        assert any("translate3d" in change for change in entries[14]["changes"])
+        assert any("data-src" in change for change in entries[14]["changes"])
+        assert any("renderPlayer" in change for change in entries[14]["changes"])
+        assert any("syncSearchAddButtons" in change for change in entries[14]["changes"])
         assert entries[14]["date"] == "2026-12-26"
         assert entries[14]["date_text"] == "12. 26."
         assert entries[14]["date_full"] == "2026년 12월 26일"
+        assert entries[14]["tag"] == "업데이트" and entries[14]["custom"] is False
         assert len(entries[14]["changes"]) >= 8
-        assert entries[15]["version"] == "13.0"
-        assert entries[15]["id"] == "v13.0"
-        assert entries[15]["title"].startswith("[Bot UI 13.0]")
-        assert "리퀴드 글래스" in entries[15]["title"]
+        assert entries[15]["version"] == "13.1"
+        assert entries[15]["id"] == "v13.1"
+        assert entries[15]["title"].startswith("[Bot UI 13.1]")
+        assert "초경량" in entries[15]["title"] and "라이트" in entries[15]["title"]
+        assert any('createElement("canvas")' in change for change in entries[15]["changes"])
+        assert any("192×108" in change for change in entries[15]["changes"])
+        assert any("crossOrigin" in change for change in entries[15]["changes"])
+        assert any("PROGRESS_TICK_MS" in change for change in entries[15]["changes"])
+        assert any("renderUptime" in change for change in entries[15]["changes"])
+        assert any("AMBIENT_CACHE_LIMIT" in change for change in entries[15]["changes"])
+        assert any("#e7edf6" in change for change in entries[15]["changes"])
+        assert any("#27272a" in change for change in entries[15]["changes"])
         assert any("nav-glass-pill" in change for change in entries[15]["changes"])
-        assert any("저사양 그래픽 모드" in change for change in entries[15]["changes"])
-        assert any("maxresdefault" in change for change in entries[15]["changes"])
-        assert any("is-closing" in change for change in entries[15]["changes"])
-        assert entries[16]["version"] == "12.5"
-        assert entries[16]["id"] == "v12.5"
-        assert entries[16]["title"].startswith("[Bot UI 12.5]")
-        assert "리퀴드 글래스" in entries[16]["title"] and "검색창" in entries[16]["title"]
-        assert any("520px" in change for change in entries[16]["changes"])
-        assert any("backdrop-filter" in change for change in entries[16]["changes"])
-        assert any(".dashboard_sessions.json" in change for change in entries[16]["changes"])
-        assert any("Escape" in change for change in entries[16]["changes"])
-        assert entries[17]["version"] == "12.4"
-        assert entries[17]["id"] == "v12.4"
-        assert entries[17]["title"].startswith("[Bot UI 12.4]")
-        assert "WebSocket" in entries[17]["title"] and "검색" in entries[17]["title"]
-        assert any("WebSocket" in change and "/ws/control" in change for change in entries[17]["changes"])
-        assert any("250ms" in change for change in entries[17]["changes"])
-        assert any("지연 Track" in change for change in entries[17]["changes"])
-        assert entries[18]["version"] == "12.3"
-        assert entries[18]["id"] == "v12.3"
-        assert entries[18]["title"].startswith("[Bot UI 12.3]")
-        assert "검색" in entries[18]["title"] and "재생" in entries[18]["title"]
-        assert any("음성 채널" in change for change in entries[18]["changes"])
-        assert entries[19]["version"] == "12.2"
-        assert entries[19]["id"] == "v12.2"
-        assert "72시간" in entries[19]["title"]
-        assert "가동률" in entries[19]["title"]
-        assert entries[20]["version"] == "12.1"
-        assert entries[20]["id"] == "v12.1"
-        assert "설정" in entries[20]["title"]
-        assert entries[21]["version"] == "12.0"
-        assert entries[21]["id"] == "v12.0"
-        assert "배속" in entries[21]["title"]
+        assert any("mtab-glass-pill" in change for change in entries[15]["changes"])
+        assert entries[15]["date"] == "2026-12-26"
+        assert entries[15]["date_text"] == "12. 26."
+        assert entries[15]["date_full"] == "2026년 12월 26일"
+        assert len(entries[15]["changes"]) >= 8
+        assert entries[16]["version"] == "13.0"
+        assert entries[16]["id"] == "v13.0"
+        assert entries[16]["title"].startswith("[Bot UI 13.0]")
+        assert "리퀴드 글래스" in entries[16]["title"]
+        assert any("nav-glass-pill" in change for change in entries[16]["changes"])
+        assert any("저사양 그래픽 모드" in change for change in entries[16]["changes"])
+        assert any("maxresdefault" in change for change in entries[16]["changes"])
+        assert any("is-closing" in change for change in entries[16]["changes"])
+        assert entries[17]["version"] == "12.5"
+        assert entries[17]["id"] == "v12.5"
+        assert entries[17]["title"].startswith("[Bot UI 12.5]")
+        assert "리퀴드 글래스" in entries[17]["title"] and "검색창" in entries[17]["title"]
+        assert any("520px" in change for change in entries[17]["changes"])
+        assert any("backdrop-filter" in change for change in entries[17]["changes"])
+        assert any(".dashboard_sessions.json" in change for change in entries[17]["changes"])
+        assert any("Escape" in change for change in entries[17]["changes"])
+        assert entries[18]["version"] == "12.4"
+        assert entries[18]["id"] == "v12.4"
+        assert entries[18]["title"].startswith("[Bot UI 12.4]")
+        assert "WebSocket" in entries[18]["title"] and "검색" in entries[18]["title"]
+        assert any("WebSocket" in change and "/ws/control" in change for change in entries[18]["changes"])
+        assert any("250ms" in change for change in entries[18]["changes"])
+        assert any("지연 Track" in change for change in entries[18]["changes"])
+        assert entries[19]["version"] == "12.3"
+        assert entries[19]["id"] == "v12.3"
+        assert entries[19]["title"].startswith("[Bot UI 12.3]")
+        assert "검색" in entries[19]["title"] and "재생" in entries[19]["title"]
+        assert any("음성 채널" in change for change in entries[19]["changes"])
+        assert entries[20]["version"] == "12.2"
+        assert entries[20]["id"] == "v12.2"
+        assert "72시간" in entries[20]["title"]
+        assert "가동률" in entries[20]["title"]
+        assert entries[21]["version"] == "12.1"
+        assert entries[21]["id"] == "v12.1"
+        assert "설정" in entries[21]["title"]
+        assert entries[22]["version"] == "12.0"
+        assert entries[22]["id"] == "v12.0"
+        assert "배속" in entries[22]["title"]
         versions = [entry["version"] for entry in entries if entry["version"]]
-        assert versions[:21] == ["15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5", "13.4", "13.3", "13.2", "13.1", "13.0", "12.5", "12.4", "12.3", "12.2", "12.1"]
+        assert versions[:22] == ["15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5", "13.4", "13.3", "13.2", "13.1", "13.0", "12.5", "12.4", "12.3", "12.2", "12.1"]
         assert "12.0" in versions
         for expected in ("11.0", "10.5", "10.4", "10.3", "10.2", "10.1"):
             assert expected in versions
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "15.3"
+        assert body["latest_version"] == "15.4"
 
     run_with_client(server, scenario)
 
@@ -3935,7 +3949,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
         assert 'href="/api/auth/login"' in gate
         assert "Discord로 로그인" in gate
         assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
-        assert "리마인" in gate and "v15.3" in gate
+        assert "리마인" in gate and "v15.4" in gate
         assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
         assert 'id="login-theme-toggle"' in gate
         assert "다크" in gate and "라이트" in gate
@@ -5408,7 +5422,10 @@ def test_dashboard_13_0_liquid_glass_sidebar_pill_settings_and_buttons():
         assert '[data-theme="light"] .nav-btn.active { color: #0f172a; text-shadow: none; }' in page
         assert ".nav-btn.active { background: var(--white); color: var(--ink); }" not in page
         assert "function positionNavGlassPill()" in page
-        assert 'navGlassPill.style.transform = "translate3d(0, " + activeBtn.offsetTop + "px, 0)";' in page
+        assert 'navGlassPill.style.transform = "translate3d(0, " + pillY + "px, 0)";' in page
+        # Bot UI 15.4: 폴드 접힘 레일에서는 활성 아이콘을 감싸는 44×44 원형 캡슐, 펼침·PC 에서는 탭 행 전체 알약
+        assert 'var foldCollapsed = !!root && root.getAttribute("data-fold-rail") === "collapsed";' in page
+        assert "pillW = 44; pillH = 44; pillY = activeBtn.offsetTop + Math.round((h - 44) / 2);" in page
         assert "function scheduleNavGlassPill()" in page
 
         # 2) ⚙️ 설정 버튼 유리 질감 + 호버 쉰
@@ -6400,25 +6417,87 @@ def test_update_check_available_compares_local_head_with_origin_main(monkeypatch
         return responses.pop(0) if responses else ""
 
     monkeypatch.setattr(web_dashboard, "_run_git_quick", fake_git)
-    # 1) origin/main 이 더 새로운 커밋 → update_available True + latest_commit_short
-    responses[:] = ["a" * 40, "b" * 40 + "\trefs/heads/main"]
+    # 1) origin/main 이 더 새로운 커밋 → update_available True + latest_commit_short(+remote_commit · remote_version)
+    #    git show <sha>:VERSION 이 새 커밋의 VERSION(15.4)을 돌려주면 remote_version 도 채운다 (Bot UI 15.4)
+    responses[:] = ["a" * 40, "b" * 40 + "\trefs/heads/main", "15.4"]
     first = asyncio.run(web_dashboard.check_update_available("/repo"))
     assert first == {
         "update_available": True,
         "latest_commit_short": "bbbbbbb",
         "local_commit_short": "aaaaaaa",
+        "remote_commit": "b" * 40,
+        "remote_version": "15.4",
     }
+    assert ("show", "b" * 40 + ":VERSION") in calls
+    # 1-b) VERSION 을 못 읽으면(빈 문자열 · origin 이 GitHub 가 아님) remote_version 은 빈 문자열 — 배지는 해시로 폴백
+    calls.clear()
+    responses[:] = ["a" * 40, "b" * 40 + "\trefs/heads/main", "", "https://example.com/owner/repo.git"]
+    fallback = asyncio.run(web_dashboard.check_update_available("/repo"))
+    assert fallback["update_available"] is True
+    assert fallback["remote_version"] == ""
+    assert fallback["latest_commit_short"] == "bbbbbbb"
+    assert ("remote", "get-url", "origin") in calls
     # 2) ls-remote 실패 → origin/main 로컬 추적 브랜치 폴백 (같은 커밋이면 False)
     calls.clear()
     responses[:] = ["a" * 40, "", "a" * 40]
     second = asyncio.run(web_dashboard.check_update_available("/repo"))
     assert second["update_available"] is False
+    assert second["remote_version"] == "" and second["remote_commit"] == ""
     assert ("rev-parse", "origin/main") in calls
     # 3) git 실패 → 조용히 False
     responses[:] = [""]
     third = asyncio.run(web_dashboard.check_update_available("/repo"))
     assert third["update_available"] is False
     assert third["latest_commit_short"] == ""
+    assert third["remote_version"] == ""
+
+
+def test_remote_version_reader_git_show_then_github_raw_fallback(monkeypatch):
+    # 1) 버전 문자열 정리 · GitHub 원격 주소 파싱
+    assert web_dashboard._normalize_remote_version("15.4\n") == "15.4"
+    assert web_dashboard._normalize_remote_version("v15.4") == "15.4"
+    assert web_dashboard._normalize_remote_version("not-a-version") == ""
+    assert web_dashboard._normalize_remote_version("") == ""
+    assert web_dashboard._github_repo_slug("https://github.com/seoungbeenyu13/discord-music-bot-termux.git") == "seoungbeenyu13/discord-music-bot-termux"
+    assert web_dashboard._github_repo_slug("git@github.com:owner/repo.git") == "owner/repo"
+    assert web_dashboard._github_repo_slug("https://example.com/x/y.git") == ""
+
+    git_calls = []
+    git_replies = []
+
+    async def fake_git(repo_dir, args, timeout):
+        git_calls.append(tuple(args))
+        return git_replies.pop(0) if git_replies else ""
+
+    raw_calls = []
+
+    async def fake_raw(slug, sha, timeout):
+        raw_calls.append((slug, sha))
+        return "15.5\n"
+
+    monkeypatch.setattr(web_dashboard, "_run_git_quick", fake_git)
+    monkeypatch.setattr(web_dashboard, "_fetch_github_raw_version", fake_raw)
+    sha = "c" * 40
+
+    # 2) git show <sha>:VERSION 이 읽히면 raw 는 부르지 않는다
+    git_replies[:] = ["15.4"]
+    assert asyncio.run(web_dashboard._read_remote_version("/repo", sha, 4.0)) == "15.4"
+    assert raw_calls == []
+    assert git_calls[0] == ("show", sha + ":VERSION")
+
+    # 3) 로컬에 그 커밋 객체가 없으면 GitHub raw URL(정확한 SHA 고정)로 폴백
+    git_replies[:] = ["", "https://github.com/seoungbeenyu13/discord-music-bot-termux.git"]
+    assert asyncio.run(web_dashboard._read_remote_version("/repo", sha, 4.0)) == "15.5"
+    assert raw_calls == [("seoungbeenyu13/discord-music-bot-termux", sha)]
+
+    # 4) raw 도 실패하면 빈 문자열 (화면은 짧은 해시로 폴백)
+    async def dead_raw(slug, sha, timeout):
+        return ""
+
+    monkeypatch.setattr(web_dashboard, "_fetch_github_raw_version", dead_raw)
+    git_replies[:] = ["", "https://github.com/owner/repo.git"]
+    assert asyncio.run(web_dashboard._read_remote_version("/repo", sha, 4.0)) == ""
+    assert asyncio.run(web_dashboard._read_remote_version("/repo", "", 4.0)) == ""
 
 
 def test_dashboard_13_4_update_check_is_background_cached_and_admin_only(tmp_path, monkeypatch):
@@ -6431,6 +6510,8 @@ def test_dashboard_13_4_update_check_is_background_cached_and_admin_only(tmp_pat
             "update_available": True,
             "latest_commit_short": "abc1234",
             "local_commit_short": "def5678",
+            "remote_commit": "abc1234" + "0" * 33,
+            "remote_version": "15.4",
         }
 
     monkeypatch.setattr(web_dashboard, "check_update_available", fake_check)
@@ -6438,10 +6519,11 @@ def test_dashboard_13_4_update_check_is_background_cached_and_admin_only(tmp_pat
     server = make_server(bot, tmp_path)
 
     async def scenario(client):
-        # 1) 비인증 상태에는 update_available·latest_commit_short 자체가 없다 (절대 노출 안 함)
+        # 1) 비인증 상태에는 update_available·latest_commit_short·remote_version 자체가 없다 (절대 노출 안 함)
         pub = await (await client.get("/api/status")).json()
         assert pub["authenticated"] is False
         assert "update_available" not in pub and "latest_commit_short" not in pub
+        assert "remote_version" not in pub and "remote_commit" not in pub
         assert calls == []   # 공개 요청은 업데이트 확인을 예약하지 않는다
 
         # 2) 관리자 로그인 후 첫 상태 응답은 캐시값(False)으로 즉시 — 확인은 백그라운드에서 돌아간다
@@ -6450,13 +6532,16 @@ def test_dashboard_13_4_update_check_is_background_cached_and_admin_only(tmp_pat
         assert first["authenticated"] is True
         assert first["update_available"] is False
         assert first["latest_commit_short"] == ""
+        assert first["remote_version"] == ""
         await asyncio.sleep(0.05)
         assert len(calls) == 1
 
-        # 3) 백그라운드 확인이 끝나면 다음 상태 응답에 반영된다
+        # 3) 백그라운드 확인이 끝나면 다음 상태 응답에 반영된다 (Bot UI 15.4: remote_version · remote_commit 도 함께)
         second = await (await client.get("/api/status")).json()
         assert second["update_available"] is True
         assert second["latest_commit_short"] == "abc1234"
+        assert second["remote_version"] == "15.4"
+        assert second["remote_commit"] == "abc1234" + "0" * 33
 
         # 4) 5분(300초) 캐시 — 여러 번 폴링해도 다시 확인하지 않는다
         for _ in range(3):
@@ -6464,6 +6549,7 @@ def test_dashboard_13_4_update_check_is_background_cached_and_admin_only(tmp_pat
         await asyncio.sleep(0.02)
         assert len(calls) == 1
         assert server.get_update_info()["update_available"] is True
+        assert server.get_update_info()["remote_version"] == "15.4"
         assert web_dashboard.UPDATE_CHECK_INTERVAL_SECONDS == 300
         assert web_dashboard.UPDATE_CHECK_TIMEOUT_SECONDS == 4.0
 
@@ -6478,6 +6564,7 @@ def test_dashboard_13_4_update_check_is_background_cached_and_admin_only(tmp_pat
         after = await (await client.get("/api/status")).json()
         assert after["authenticated"] is False
         assert "update_available" not in after and "latest_commit_short" not in after
+        assert "remote_version" not in after and "remote_commit" not in after
 
     run_with_client(server, scenario)
 
@@ -7966,26 +8053,30 @@ def test_dashboard_14_3_fold_dedicated_ui_and_tab_scroll_reset():
         # Bot UI 15.3: 폴드 기본은 64px 레일(--side-w: 64px) · 오른쪽 판은 항상 margin-left: 64px 고정
         assert "--side-w: 64px;" in fold_css
         assert ".main-col { margin-left: 64px; padding-bottom: calc(var(--player-h, 72px) + 48px);" in fold_css
-        assert ".sidebar { padding: 14px 12px 72px; gap: 12px; }" in fold_css
+        assert ".sidebar { padding: 10px 10px 72px 9px; gap: 6px; }" in fold_css
 
-        # 2) One UI 내비게이션 알약 행 — 둥근 알약 · 28px 색 원형 아이콘 배지 · 활성 알약 · 유리 알약 JS 숨김
+        # 2) One UI 내비게이션 알약 행 — 둥근 알약 · 40px 무채색 원형 아이콘 · 활성은 리퀴드 글래스 캡슐(#nav-glass-pill)
         nav_btn = _indented_css_rule(fold_css, ".sidebar .nav-btn")
-        assert "padding: 9px 12px;" in nav_btn
+        assert "padding: 0 0 0 2px;" in nav_btn
         assert "border-radius: 999px;" in nav_btn
         assert "font-size: 13.5px;" in nav_btn
         badge = _indented_css_rule(fold_css, ".sidebar .nav-btn svg")
-        assert "width: 30px; height: 30px; flex: 0 0 30px;" in badge
+        assert "width: 40px; height: 40px; flex: 0 0 40px;" in badge
         assert "border-radius: 50%; color: #f2f4f8; background: rgba(255,255,255,0.08);" in badge
         assert "stroke-width: 1.8;" in badge
         assert "#2f7cf6" not in fold_css and "#34c759" not in fold_css and "#0ea5a4" not in fold_css and "#ff9500" not in fold_css
-        assert '.sidebar .nav-btn.active svg { color: #ffffff; background: rgba(255,255,255,0.18); }' in fold_css
-        assert '.sidebar .nav-glass-pill { display: none; }' in fold_css
+        assert '.sidebar .nav-btn.active svg { color: #ffffff; background: transparent; }' in fold_css
+        pill = _indented_css_rule(fold_css, ".sidebar .nav-glass-pill")
+        assert "display: block;" in pill and "border-radius: 999px;" in pill
+        assert "linear-gradient(135deg, rgba(255,255,255,0.24) 0%" in pill
+        assert "inset 0 1px 0 rgba(255,255,255,0.55)" in pill
+        assert "border: 1px solid rgba(255,255,255,0.28);" in pill
         active_nav = _indented_css_rule(fold_css, ".sidebar .nav-btn.active")
-        assert "background: rgba(255,255,255,0.12);" in active_nav
+        assert "background: transparent;" in active_nav
         assert ".sidebar .nav-desc { display: none; }" in fold_css
         # 프로필 카드 + ⚙️ 설정
         side_foot = _indented_css_rule(fold_css, ".sidebar .side-foot")
-        assert "order: 1;" in side_foot and "border-radius: 20px;" in side_foot
+        assert "order: 2;" in side_foot and "border-radius: 20px;" in side_foot
         settings_btn = _indented_css_rule(fold_css, ".sidebar .side-settings-btn")
         assert "border-radius: 14px;" in settings_btn
 
@@ -8039,11 +8130,13 @@ def test_dashboard_14_3_fold_dedicated_ui_and_tab_scroll_reset():
         assert ".pb-icon { width: 27px; height: 27px; }" in fold_css
         assert ".play-btn { width: 31px; height: 31px; flex-basis: 31px; }" in fold_css
 
-        # 6-b) 라이트 모드 · 저사양 모드 대응 + 그라데이션(--glass-sheen) 없음
+        # 6-b) 라이트 모드 · 저사양 모드 대응 + 그라데이션(--glass-sheen) 없음 (글래스 캡슐의 은은한 쉰 그라데이션만 예외)
         assert '[data-theme="light"] .content .card {' in fold_css
-        assert '[data-theme="light"] .sidebar .nav-btn.active { background: #e6ebf3; color: #0f172a; }' in fold_css
+        assert '[data-theme="light"] .sidebar .nav-btn.active { background: transparent; color: #0f172a; }' in fold_css
         assert "glass-sheen" not in fold_css
-        assert "linear-gradient" not in fold_css
+        light_pill = _indented_css_rule(fold_css, '[data-theme="light"] .sidebar .nav-glass-pill')
+        assert "linear-gradient" in light_pill
+        assert "linear-gradient" not in fold_css.replace(pill, "").replace(light_pill, "")
 
         # 7) PC(≥1025px) · 휴대폰(≤640px) 레이아웃은 그대로 — 폴드 규칙이 새어 나가지 않는다
         desktop = page.split("@media (min-width: 1025px) {", 1)[1].split(
@@ -9500,25 +9593,26 @@ def test_dashboard_15_1_fold_one_ui_38_62_split_bottom_search_pill_and_shell_loc
             assert ".sidebar .nav-btn" not in other
             assert "--glass-alpha" not in other
 
-        # 2) 둥근 알약 내비게이션 행 + Bot UI 15.2 무채색 미니멀 아이콘 + 활성 알약 (탭 순서: 뮤직 · 가사 · 소식 · 상태 · 관리)
+        # 2) 둥근 알약 내비게이션 행 + Bot UI 15.4 무채색 미니멀 아이콘(40px) + 활성은 글래스 캡슐 (탭 순서: 뮤직 · 가사 · 소식 · 상태 · 관리)
         nav_btn = _indented_css_rule(fold_css, ".sidebar .nav-btn")
-        assert "padding: 9px 12px;" in nav_btn
+        assert "padding: 0 0 0 2px;" in nav_btn
         assert "border-radius: 999px;" in nav_btn
         assert "font-size: 13.5px;" in nav_btn
-        assert "min-height: 44px;" in nav_btn
+        assert "min-height: 48px;" in nav_btn
         badge = _indented_css_rule(fold_css, ".sidebar .nav-btn svg")
-        assert "width: 30px; height: 30px; flex: 0 0 30px;" in badge
+        assert "width: 40px; height: 40px; flex: 0 0 40px;" in badge
         assert "border-radius: 50%; color: #f2f4f8; background: rgba(255,255,255,0.08);" in badge
         assert "stroke-width: 1.8;" in badge
         assert '[data-theme="light"] .sidebar .nav-btn svg { color: #1c1e24; background: rgba(0,0,0,0.06); }' in fold_css
-        assert '.sidebar .nav-btn.active svg { color: #ffffff; background: rgba(255,255,255,0.18); }' in fold_css
+        assert '.sidebar .nav-btn.active svg { color: #ffffff; background: transparent; }' in fold_css
         # 예전 무지개 원형 배지 색(#2f7cf6 · #7c5cff · #34c759 · #0ea5a4 · #ff9500)은 폴드에서 완전히 빠졌다
         for rainbow in ("#2f7cf6", "#7c5cff", "#34c759", "#0ea5a4", "#ff9500"):
             assert rainbow not in fold_css, rainbow
         active = _indented_css_rule(fold_css, ".sidebar .nav-btn.active")
-        assert "background: rgba(255,255,255,0.12);" in active
-        assert '[data-theme="light"] .sidebar .nav-btn.active { background: #e6ebf3; color: #0f172a; }' in fold_css
-        assert ".sidebar .nav-glass-pill { display: none; }" in fold_css
+        assert "background: transparent;" in active
+        assert '[data-theme="light"] .sidebar .nav-btn.active { background: transparent; color: #0f172a; }' in fold_css
+        pill_151 = _indented_css_rule(fold_css, ".sidebar .nav-glass-pill")
+        assert "display: block;" in pill_151 and "border-radius: 999px;" in pill_151
 
         # 3) 왼쪽 판 아래 떠 있는 검색 알약(42px) · 결과는 오른쪽 판 위 둥근 카드
         search_shell = _indented_css_rule(fold_css, ".topbar .search-shell")
@@ -9738,7 +9832,7 @@ def test_dashboard_15_2_fold_collapsible_rail_drawer_blur_monochrome_and_setting
 
     for auth in (False, True):
         page = web_dashboard.render_dashboard_html(
-            "Bot UI 15.3", authenticated=auth, bot_name="리마인"
+            "Bot UI 15.4", authenticated=auth, bot_name="리마인"
         )
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
 
@@ -9767,27 +9861,52 @@ def test_dashboard_15_2_fold_collapsible_rail_drawer_blur_monochrome_and_setting
         assert "margin-left: 64px;" in rail_main
         assert "transition: none;" in rail_main
         assert "margin-left 0.28s" not in fold_css
-        collapsed_sidebar = _indented_css_rule(fold_css, 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing)')
-        assert "width: 64px;" in collapsed_sidebar
-        assert "align-items: center;" in collapsed_sidebar
-        # 접힘에서 텍스트 라벨·프로필 카드·서버 선택·안내·설정 숨김
-        assert 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .brand,' in fold_css
-        assert 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .side-foot,' in fold_css
-        assert 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .side-label,' in fold_css
-        assert 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .guild-wrap,' in fold_css
-        assert 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .side-guide { display: none; }' in fold_css
-        rail_btn = _indented_css_rule(fold_css, 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn')
-        assert "width: 48px; height: 48px; min-height: 48px;" in rail_btn and "border-radius: 50%;" in rail_btn
-        rail_icon = _indented_css_rule(fold_css, 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn svg')
+        # Bot UI 15.4: 접힘 = 같은 레이아웃에서 오른쪽 끝만 clip-path 로 64px 까지 잘라 낸 레일
+        # (통째로 밀어내던 translate3d(-108%) · .fold-rail-closing · foldDrawerIn 삭제)
+        collapsed_sidebar = _indented_css_rule(fold_css, 'html[data-fold-rail="collapsed"] .sidebar')
+        assert "clip-path: inset(0 calc(100% - 64px) 0 0 round 0px 18px 18px 0);" in collapsed_sidebar
+        assert "-webkit-clip-path: inset(0 calc(100% - 64px) 0 0 round 0px 18px 18px 0);" in collapsed_sidebar
+        assert "transform: translate3d(0, 0, 0);" in collapsed_sidebar
+        assert "overflow-y: hidden;" in collapsed_sidebar
+        assert "translate3d(-108%" not in fold_css
+        assert "fold-rail-closing" not in fold_css
+        assert "@keyframes foldDrawerIn" not in fold_css
+        # 접힘에서 펼침 전용 라벨 층(브랜드·메뉴 글씨·프로필·서버·안내)은 opacity 0 으로 함께 사라진다
+        assert 'html[data-fold-rail="collapsed"] .sidebar .brand,' in fold_css
+        assert 'html[data-fold-rail="collapsed"] .sidebar .nav-text,' not in fold_css
+        # 빨간 알림 점(.nav-dot)은 .nav-text 안에 있어서 .nav-text 를 opacity 0 으로 죽이면 같이 사라진다 —
+        # 메뉴 글씨는 clip-path 가장자리에 쏠리고, 점은 아이콘 모서리에 남는다
+        nav_dot_154 = _indented_css_rule(fold_css, ".sidebar .nav-btn .nav-dot")
+        assert "position: absolute; left: 33px; top: 4px;" in nav_dot_154
+        assert 'html[data-fold-rail="collapsed"] .sidebar .side-foot,' in fold_css
+        assert 'html[data-fold-rail="collapsed"] .sidebar .side-label,' in fold_css
+        assert 'html[data-fold-rail="collapsed"] .sidebar .guild-wrap,' in fold_css
+        collapsed_labels = _indented_css_rule(
+            fold_css,
+            'html[data-fold-rail="collapsed"] .sidebar .brand,\n'
+            '  html[data-fold-rail="collapsed"] .sidebar .side-foot,\n'
+            '  html[data-fold-rail="collapsed"] .sidebar .side-label,\n'
+            '  html[data-fold-rail="collapsed"] .sidebar .guild-wrap,\n'
+            '  html[data-fold-rail="collapsed"] .sidebar .side-guide',
+        )
+        assert "opacity: 0; pointer-events: none;" in collapsed_labels
+        # 레일 아이콘은 열림·접힘이 같은 40px 원형 그대로 (레이아웃 재배치 0 — 레일이 화면 밖으로 사라지지 않는다)
+        rail_icon = _indented_css_rule(fold_css, ".sidebar .nav-btn svg")
         assert "width: 40px; height: 40px; flex: 0 0 40px; padding: 10px;" in rail_icon
+        # 폴드 레일·드로어는 같은 상자 하나 — 열림/접힘 모두 같은 top·left·width 를 쓴다
+        rail_shell = _indented_css_rule(fold_css, "html[data-fold-rail] .sidebar")
+        assert "top: 10px; left: 0; bottom: calc(var(--player-h, 72px) + 10px);" in rail_shell
+        assert "width: min(300px, 38vw);" in rail_shell
+        assert "z-index: 24;" in rail_shell
+        assert "clip-path: inset(0 0 0 0 round 22px);" in rail_shell
+        assert "transform: translate3d(10px, 0, 0);" in rail_shell
+        assert "transition: clip-path 260ms cubic-bezier(0.22, 1, 0.36, 1)," in rail_shell
 
-        # 3) 펼침 = 화면 위에 떠 있는 둥근 One UI 드로어 + 딤 배경 (바깥 탭으로 닫기)
-        open_sidebar = _indented_css_rule(fold_css, 'html[data-fold-rail="open"] .sidebar,\n  html[data-fold-rail] .sidebar.fold-rail-closing')
-        assert "top: 10px; left: 10px; bottom: calc(var(--player-h, 72px) + 10px);" in open_sidebar
-        assert "width: min(300px, 38vw);" in open_sidebar
+        # 3) 펼침 = 화면 왼쪽에서 10px 띄운 둥근 One UI 드로어(Liquid Glass) + 딤 배경 (바깥 탭으로 닫기)
+        open_sidebar = _indented_css_rule(fold_css, 'html[data-fold-rail="open"] .sidebar')
+        assert "clip-path: inset(0 0 0 0 round 22px);" in open_sidebar
+        assert "transform: translate3d(10px, 0, 0);" in open_sidebar
         assert "border-radius: 22px;" in open_sidebar
-        assert "z-index: 24;" in open_sidebar
-        assert "background: rgba(24, 26, 32, var(--glass-alpha, 0.58));" in open_sidebar
         backdrop = _indented_css_rule(fold_css, ".fold-rail-backdrop")
         assert "display: block; position: fixed;" in backdrop
         assert "opacity: 0; pointer-events: none;" in backdrop
@@ -9798,7 +9917,7 @@ def test_dashboard_15_2_fold_collapsible_rail_drawer_blur_monochrome_and_setting
         assert 'html[data-fold-rail="open"] .topbar .search-shell .search-results-panel { left: calc(var(--side-w) + 26px); }' in fold_css
 
         # 4) 블러 픽스 — 불투명 단색 덮어쓰기 제거 + -webkit-/표준 backdrop-filter 둘 다 적용
-        regular_fold = fold_css.split('  /* 저사양(html[data-perf="lite"]): 폴드 15.3', 1)[0]
+        regular_fold = fold_css.split('  /* 저사양(html[data-perf="lite"]): 폴드 15.4', 1)[0]
         assert "background: #ffffff" not in fold_css
         assert "var(--surface-topbar-solid)" not in regular_fold
         blur_decl = "backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);"
@@ -9811,16 +9930,20 @@ def test_dashboard_15_2_fold_collapsible_rail_drawer_blur_monochrome_and_setting
         assert blur_decl in search_form_rule and webkit_blur_decl in search_form_rule
         assert "background: var(--surface-dropdown);" in results
         assert blur_decl in results and webkit_blur_decl in results
-        assert blur_decl in open_sidebar and webkit_blur_decl in open_sidebar
         rail_shell_rule = _indented_css_rule(fold_css, "html[data-fold-rail] .sidebar")
+        assert "background: rgba(24, 26, 32, var(--glass-alpha, 0.58));" in rail_shell_rule
+        assert "border: 1px solid rgba(255,255,255,0.14);" in rail_shell_rule
+        assert "inset 0 1px 0 rgba(255,255,255,0.22)" in rail_shell_rule
         assert blur_decl in rail_shell_rule and webkit_blur_decl in rail_shell_rule
         # 유리 블러 슬라이더 값이 폴드 표면에도 반영된다 (--glass-blur-px)
         assert 'document.documentElement.style.setProperty("--glass-blur-px", value + "px");' in page
         assert 'document.documentElement.style.setProperty("--glass-blur-px", "0px");' in page
         # 저사양(lite)은 즉시 스냅 · 블러/그림자/그라데이션 0 · 불투명 단색
-        lite_block = fold_css.split('  /* 저사양(html[data-perf="lite"]): 폴드 15.3', 1)[1]
+        lite_block = fold_css.split('  /* 저사양(html[data-perf="lite"]): 폴드 15.4', 1)[1]
         assert 'html[data-perf="lite"][data-fold-rail] .sidebar,' in lite_block
-        assert 'html[data-perf="lite"][data-fold-rail] .main-col { transition: none !important; animation: none !important; }' in lite_block
+        assert 'html[data-perf="lite"][data-fold-rail] .main-col,' in lite_block
+        assert 'html[data-perf="lite"][data-fold-rail] .topbar .search-shell { transition: none !important; animation: none !important; }' in lite_block
+        assert 'html[data-perf="lite"][data-fold-rail] .sidebar .nav-glass-pill,' in lite_block
         assert "-webkit-backdrop-filter: none !important; backdrop-filter: none !important;" in lite_block
         assert "box-shadow: none !important; background-image: none !important;" in lite_block
         assert "background-color: var(--surface-topbar-solid) !important;" in lite_block
@@ -9838,25 +9961,31 @@ def test_dashboard_15_2_fold_collapsible_rail_drawer_blur_monochrome_and_setting
         assert settings_btn_html.rstrip().endswith("설정")
         gear_rule = _indented_css_rule(fold_css, ".sidebar .side-settings-btn svg")
         assert "border-radius: 50%; color: #f2f4f8; background: rgba(255,255,255,0.08); stroke-width: 1.8;" in gear_rule
-        # 빨간 알림 점(소식 · 관리 페이지 업데이트)은 접힌 레일에서도 남는다
+        # 빨간 알림 점(소식 · 관리 페이지 업데이트)은 접힌 레일에서도 아이콘 모서리에 남는다
         assert 'id="news-dot"' in page and 'id="admin-update-dot"' in page
-        assert '.sidebar:not(.fold-rail-closing) .nav-btn .nav-dot {' in fold_css
-        collapsed_nav_text = _indented_css_rule(fold_css, 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn .nav-text')
-        assert "flex: 0 0 0; width: 0;" in collapsed_nav_text and "font-size: 0;" in collapsed_nav_text
-        assert 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn .nav-label { font-size: 0; line-height: 0; }' in fold_css
+        nav_dot = _indented_css_rule(fold_css, ".sidebar .nav-btn .nav-dot")
+        assert "position: absolute; left: 33px; top: 4px;" in nav_dot
+        # Bot UI 15.4: 접힘은 라벨을 재배치(font-size: 0 · display: none)하지 않고 clip-path 로 잘라 낸다
+        assert "font-size: 0;" not in fold_css
 
-        # 6) ☰ 토글 · 🔍 검색 아이콘 · 딤 배경 마크업
+        # 6) ☰ 토글 · 🔍 검색 아이콘 · 딤 배경 마크업 + 탭 파란 사각 플래시 제거
         assert 'class="fold-rail-toggle" id="fold-rail-toggle" aria-label="내비게이션 펼치기" aria-expanded="false" aria-controls="dashboard-sidebar"' in page
         assert '<span aria-hidden="true">☰</span>' in page
         assert 'id="dashboard-sidebar"' in page
         assert 'class="fold-rail-backdrop" id="fold-rail-backdrop" aria-hidden="true"' in page
         assert 'class="fold-rail-search" id="fold-rail-search"' in page
-        assert 'html[data-fold-rail="collapsed"] .topbar .search-shell { left: 10px; width: 44px; }' in fold_css
         assert 'html[data-fold-rail="collapsed"] .topbar .search-shell .search-form { display: none; }' in fold_css
         assert 'html[data-fold-rail="collapsed"] .fold-rail-search { display: inline-flex; }' in fold_css
         rail_search = _indented_css_rule(fold_css, ".fold-rail-search")
         assert "width: 44px; height: 44px; flex: 0 0 44px;" in rail_search
         assert blur_decl in rail_search and webkit_blur_decl in rail_search
+        # 닫히는 동안 검색 알약이 레일 폭까지 함께 줄어든다 (data-fold-rail-transition="closing")
+        assert 'html[data-fold-rail="collapsed"][data-fold-rail-transition="closing"] .topbar .search-shell .search-form { display: flex; }' in fold_css
+        assert 'html[data-fold-rail="collapsed"][data-fold-rail-transition="closing"] .fold-rail-search { display: none; }' in fold_css
+        # 탭 파란 사각 플래시 제거 — .nav button · ☰ · 🔍 · 딤 배경
+        assert ".nav button, .nav-btn, #fold-rail-toggle, #fold-rail-search, .fold-rail-backdrop { -webkit-tap-highlight-color: transparent; }" in page
+        for sel in (".sidebar .nav-btn", ".fold-rail-toggle", ".fold-rail-search", ".fold-rail-backdrop"):
+            assert "-webkit-tap-highlight-color: transparent;" in _indented_css_rule(fold_css, sel), sel
 
         # 7) JS — localStorage 키 · 기본값 collapsed · 스와이프 임계값/기울기 · Esc · 바깥 탭
         assert 'var FOLD_RAIL_KEY = "botui_fold_rail";' in page
@@ -9890,10 +10019,10 @@ def test_dashboard_15_2_fold_collapsible_rail_drawer_blur_monochrome_and_setting
 
 
 def test_dashboard_15_2_fold_rail_quickjs_toggle_persist_esc_swipe_and_slider_ignore():
-    page = web_dashboard.render_dashboard_html("Bot UI 15.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 15.4", authenticated=True, bot_name="리마인")
     mock = {
-        "/api/status": _smoke_status_payload("Bot UI 15.3"),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "15.3", "last_seen": None},
+        "/api/status": _smoke_status_payload("Bot UI 15.4"),
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "15.4", "last_seen": None},
     }
     helper = (
         "(function () {"
@@ -10005,46 +10134,61 @@ def test_dashboard_15_3_fold_gpu_drawer_liquid_glass_and_scrollable_pane():
     fold_end = "/* ── Bot UI 15.1: 데스크톱·폴드(>640px)"
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 15.3", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 15.4", authenticated=auth, bot_name="리마인")
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
-        regular_fold = fold_css.split('  /* 저사양(html[data-perf="lite"]): 폴드 15.3', 1)[0]
-        lite_block = fold_css.split('  /* 저사양(html[data-perf="lite"]): 폴드 15.3', 1)[1]
+        regular_fold = fold_css.split('  /* 저사양(html[data-perf="lite"]): 폴드 15.4', 1)[0]
+        lite_block = fold_css.split('  /* 저사양(html[data-perf="lite"]): 폴드 15.4', 1)[1]
 
-        # 1) 드로어 애니메이션 — width·margin-left·padding 전환 금지, GPU transform + opacity 만
+        # 1) Bot UI 15.4: 여닫기는 clip-path(오른쪽 끝) + transform(10px) + 라벨 opacity 만 260ms — 통째로 밀어내지 않는다
         rail_main = _indented_css_rule(fold_css, "html[data-fold-rail] .main-col")
         assert "margin-left: 64px;" in rail_main
         assert "transition: none;" in rail_main
-        assert "transition: margin-left" not in regular_fold
-        assert "transition: width" not in regular_fold
-        assert "transition: padding" not in regular_fold
         assert ".main-col { margin-left: 64px;" in fold_css
         # 15.2 가 transition 하던 geometry 속성이 폴드 드로어·레일·메인 판에서 사라졌다
         assert "transition: width 0.28s" not in fold_css
         assert "margin-left 0.28s" not in fold_css
         assert "padding 0.28s" not in fold_css
-        open_rule = _indented_css_rule(fold_css, 'html[data-fold-rail="open"] .sidebar')
-        assert "transform: translate3d(0, 0, 0);" in open_rule
-        assert "opacity: 1;" in open_rule
-        assert "will-change: transform;" in open_rule
-        assert "animation: foldDrawerIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;" in open_rule
-        assert "@keyframes foldDrawerIn {" in fold_css
-        assert "from { transform: translate3d(-108%, 0, 0); opacity: 0; }" in fold_css
-        assert "to { transform: translate3d(0, 0, 0); opacity: 1; }" in fold_css
-        closing = re.findall(r"(?m)^  html\[data-fold-rail\] \.sidebar\.fold-rail-closing\s*\{([^}]*)\}", fold_css)[-1]
-        assert "transform: translate3d(-108%, 0, 0);" in closing
-        assert "opacity: 0;" in closing
-        assert "transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);" in closing
-        # will-change: transform 은 플로팅 드로어(열림·닫힘)에만 — 레일·메인 판·카드에는 없다
-        assert regular_fold.count("will-change: transform;") == 2
+        rail_shell_rule = _indented_css_rule(fold_css, "html[data-fold-rail] .sidebar")
+        assert "transition: clip-path 260ms cubic-bezier(0.22, 1, 0.36, 1)," in rail_shell_rule
+        assert "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)" in rail_shell_rule
+        assert "border-radius 260ms cubic-bezier(0.22, 1, 0.36, 1)" in rail_shell_rule
+        assert "transition: width" not in rail_shell_rule
+        assert "transition: padding" not in rail_shell_rule
+        assert "will-change: clip-path, transform;" in rail_shell_rule
         assert "will-change" not in rail_main
-        assert "will-change" not in _indented_css_rule(fold_css, 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing)')
+        open_rule = _indented_css_rule(fold_css, 'html[data-fold-rail="open"] .sidebar')
+        assert "clip-path: inset(0 0 0 0 round 22px);" in open_rule
+        assert "-webkit-clip-path: inset(0 0 0 0 round 22px);" in open_rule
+        assert "transform: translate3d(10px, 0, 0);" in open_rule
+        assert "border-radius: 22px;" in open_rule
+        collapsed_rule = _indented_css_rule(fold_css, 'html[data-fold-rail="collapsed"] .sidebar')
+        assert "clip-path: inset(0 calc(100% - 64px) 0 0 round 0px 18px 18px 0);" in collapsed_rule
+        assert "-webkit-clip-path: inset(0 calc(100% - 64px) 0 0 round 0px 18px 18px 0);" in collapsed_rule
+        assert "transform: translate3d(0, 0, 0);" in collapsed_rule
+        # 레일 아이콘을 화면 밖으로 밀어내던 15.3 슬라이드·키프레임·closing 클래스는 완전히 사라졌다
+        assert "translate3d(-108%" not in fold_css
+        assert "foldDrawerIn" not in fold_css
+        assert ".fold-rail-closing" not in fold_css
+        assert "animation:" not in rail_shell_rule
+        # 라벨 층은 opacity 260ms 로 함께 페이드 (재배치 없음)
+        labels_rule = _indented_css_rule(
+            fold_css,
+            'html[data-fold-rail] .sidebar .brand,\n'
+            '  html[data-fold-rail] .sidebar .side-foot,\n'
+            '  html[data-fold-rail] .sidebar .side-label,\n'
+            '  html[data-fold-rail] .sidebar .guild-wrap,\n'
+            '  html[data-fold-rail] .sidebar .side-guide',
+        )
+        assert "opacity: 1;" in labels_rule
+        assert "transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);" in labels_rule
         # 딤 배경은 opacity 만 240ms
         backdrop = _indented_css_rule(fold_css, ".fold-rail-backdrop")
         assert "transition: opacity 240ms ease;" in backdrop
         assert "touch-action: none;" in backdrop
         assert "overscroll-behavior: contain;" in backdrop
         # 저사양은 즉시 스냅
-        assert 'html[data-perf="lite"][data-fold-rail] .sidebar.fold-rail-closing,' in lite_block
+        assert 'html[data-perf="lite"][data-fold-rail] .sidebar,' in lite_block
+        assert 'html[data-perf="lite"][data-fold-rail] .sidebar .nav-glass-pill,' in lite_block
         assert "transition: none !important; animation: none !important;" in lite_block
         assert 'html[data-perf="lite"][data-fold-rail] .fold-rail-backdrop { transition: none !important; }' in lite_block
 
@@ -10089,13 +10233,20 @@ def test_dashboard_15_3_fold_gpu_drawer_liquid_glass_and_scrollable_pane():
         assert "border: 1px solid rgba(255,255,255,0.14);" in rail_shell
         assert "inset 0 1px 0 rgba(255,255,255,0.22)" in rail_shell
         assert wb_blur in rail_shell and std_blur in rail_shell
-        open_glass = _indented_css_rule(
-            fold_css, 'html[data-fold-rail="open"] .sidebar,\n  html[data-fold-rail] .sidebar.fold-rail-closing'
-        )
-        assert "background: rgba(24, 26, 32, var(--glass-alpha, 0.58));" in open_glass
-        assert "border: 1px solid rgba(255,255,255,0.14);" in open_glass
-        assert "inset 0 1px 0 rgba(255,255,255,0.22)" in open_glass
-        assert wb_blur in open_glass and std_blur in open_glass
+        # 열림·접힘이 같은 상자 하나라 Liquid Glass 표면도 하나 (접힘은 같은 표면을 clip-path 로 잘라 보여 준다)
+        light_rail = _indented_css_rule(fold_css, '[data-theme="light"][data-fold-rail] .sidebar')
+        assert "background: rgba(255, 255, 255, var(--glass-alpha, 0.62));" in light_rail
+        assert "border-color: rgba(255,255,255,0.72);" in light_rail
+        # 폴드 활성 글래스 캡슐(#nav-glass-pill) — 스펙큘러 테두리 + 위쪽 안쪽 하이라이트 + 은은한 글래스 그라데이션
+        pill = _indented_css_rule(fold_css, ".sidebar .nav-glass-pill")
+        assert "display: block;" in pill and "border-radius: 999px;" in pill
+        assert "border: 1px solid rgba(255,255,255,0.28);" in pill
+        assert "inset 0 1px 0 rgba(255,255,255,0.55)" in pill
+        assert "linear-gradient(135deg, rgba(255,255,255,0.24) 0%" in pill
+        assert "backdrop-filter: blur(10px) saturate(1.5);" in pill
+        assert "width 260ms cubic-bezier(0.22, 1, 0.36, 1)" in pill
+        light_pill = _indented_css_rule(fold_css, '[data-theme="light"] .sidebar .nav-glass-pill')
+        assert "linear-gradient(135deg, rgba(255,255,255,0.85) 0%" in light_pill
         search_form = _indented_css_rule(fold_css, ".topbar .search-shell .search-form")
         assert "background: rgba(24, 26, 32, var(--glass-alpha, 0.58));" in search_form
         assert "border: 1px solid rgba(255,255,255,0.14);" in search_form
@@ -10120,66 +10271,74 @@ def test_dashboard_15_3_fold_gpu_drawer_liquid_glass_and_scrollable_pane():
         # 3) 스크롤 — 드로어 안·오른쪽 판 모두 세로 스크롤 가능, 열림 상태에서 잠그는 규칙 없음
         assert "overflow-y: auto; overflow-x: hidden;" in rail_shell
         assert "-webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y;" in rail_shell
-        assert "overflow-y: auto; overflow-x: hidden;" in open_glass
-        assert "overscroll-behavior: contain; touch-action: pan-y;" in open_glass
+        # 접힌 레일에서는 스크롤을 잠가 아이콘이 밀리지 않는다
+        assert "overflow-y: hidden;" in collapsed_rule
+        assert "overflow-y: hidden;" not in open_rule
         content_rule = _indented_css_rule(fold_css, ".content")
         assert "touch-action: pan-y;" in content_rule
         assert "touch-action: pan-y;" in _indented_css_rule(fold_css, ".main-col")
         # 열림(open)일 때 .content / .main-col 의 overflow 를 hidden 으로 잠그는 규칙이 없다
         assert 'html[data-fold-rail="open"] .content' not in fold_css
         assert 'html[data-fold-rail="open"] .main-col' not in fold_css
-        # 열림 드로어 안쪽 .nav 이중 스크롤 해제
-        assert 'html[data-fold-rail="open"] .sidebar .nav { flex: 0 0 auto; overflow-y: visible; }' in fold_css
-        # 닫힘 슬라이드 중 접힘 자식 규칙은 :not(.fold-rail-closing) 로 건너뛴다
-        assert 'html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .brand,' in fold_css
+        # 드로어 안쪽 .nav 이중 스크롤 없음 (aside.sidebar 하나가 통째로 스크롤)
+        fold_nav = _indented_css_rule(fold_css, ".sidebar .nav")
+        assert "flex: 0 0 auto; overflow: visible;" in fold_nav
 
-        # 4) JS — 닫힘 .fold-rail-closing · lite 즉시 스냅 · 딤 배경 터치 스크롤 포워딩
+        # 4) JS — 닫힘 260ms 전환 표시 · lite 즉시 스냅 · 딤 배경 터치 스크롤 포워딩 · 글래스 캡슐 44×44
         assert 'var foldRailSidebar = document.querySelector(".sidebar");' in page
-        assert 'foldRailSidebar.classList.add("fold-rail-closing");' in page
-        assert 'foldRailSidebar.classList.remove("fold-rail-closing");' in page
-        assert 'if (root.getAttribute("data-perf") !== "lite" && foldRailSidebar && foldRailSidebar.classList) {' in page
+        assert 'root.setAttribute("data-fold-rail-transition", "closing");' in page
+        assert 'root.removeAttribute("data-fold-rail-transition");' in page
+        assert 'if (foldViewport && !lite && prev !== next && next === "collapsed") {' in page
+        assert 'foldRailSidebar.classList' not in page
+        assert "function clearFoldRailAnim() {" in page
         assert "function foldPaneScrollerAt(x, y) {" in page
         assert 'if (typeof document.elementsFromPoint === "function") {' in page
         assert "st.scroller.scrollTop += dy;" in page
         assert 'foldRailBackdrop.addEventListener("touchmove", function (ev) {' in page
         assert "}, { passive: false });" in page
+        # 레일 ↔ 드로어를 오갈 때 글래스 캡슐 크기를 다시 잡는다 (44×44 원형 ↔ 999px 알약)
+        assert "pillW = 44; pillH = 44; pillY = activeBtn.offsetTop + Math.round((h - 44) / 2);" in page
+        assert 'if (typeof scheduleNavGlassPill === "function") { scheduleNavGlassPill(); }' in page or "scheduleNavGlassPill();\n  }\n  function toggleFoldRail()" in page
 
         for script in re.findall(r"<script>(.*?)</script>", page, re.S):
             esprima.parseScript(script)
 
 
 def test_dashboard_15_3_fold_drawer_closing_class_lite_snap_and_backdrop_scroll_forward():
-    page = web_dashboard.render_dashboard_html("Bot UI 15.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 15.4", authenticated=True, bot_name="리마인")
     mock = {
-        "/api/status": _smoke_status_payload("Bot UI 15.3"),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "15.3", "last_seen": None},
+        "/api/status": _smoke_status_payload("Bot UI 15.4"),
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "15.4", "last_seen": None},
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=900)
     assert errors == [], errors
     assert ctx.eval("document.documentElement.getAttribute('data-fold-rail')") == "collapsed"
 
-    # 1) 열기 → 닫기: data-fold-rail 은 즉시 collapsed, 대신 .fold-rail-closing 으로 280ms 슬라이드 아웃
+    # 1) 열기 → 닫기: data-fold-rail 은 즉시 collapsed, 닫히는 260ms 동안만 data-fold-rail-transition="closing"
+    #    (검색 알약이 레일 폭까지 함께 줄어드는 표시 · 사이드바 클래스 toggle 없음 — 레일을 밀어내지 않는다)
     ctx.eval("__el('fold-rail-toggle').click()")
     assert ctx.eval("document.documentElement.getAttribute('data-fold-rail')") == "open"
+    assert ctx.eval("document.documentElement.getAttribute('data-fold-rail-transition')") is None
     assert ctx.eval("document.querySelector('.sidebar').classList.contains('fold-rail-closing')") is False
     ctx.eval("__el('fold-rail-backdrop').click()")
     assert ctx.eval("document.documentElement.getAttribute('data-fold-rail')") == "collapsed"
-    assert ctx.eval("document.querySelector('.sidebar').classList.contains('fold-rail-closing')") is True
+    assert ctx.eval("document.documentElement.getAttribute('data-fold-rail-transition')") == "closing"
+    assert ctx.eval("document.querySelector('.sidebar').classList.contains('fold-rail-closing')") is False
     ctx.eval(
         "for (var __i = 0; __i < window.__timers.list.length; __i++) {"
         "  var __t = window.__timers.list[__i];"
-        "  if (__t.ms === 280) { __t.fn(); break; }"
+        "  if (__t.ms === 280 && !__t.done) { __t.done = true; __t.fn(); break; }"
         "}"
     )
-    assert ctx.eval("document.querySelector('.sidebar').classList.contains('fold-rail-closing')") is False
+    assert ctx.eval("document.documentElement.getAttribute('data-fold-rail-transition')") is None
 
-    # 2) 닫힘 슬라이드 중 다시 열면 타이머·클래스가 즉시 정리된다
+    # 2) 닫힘 전환 중 다시 열면 타이머·transition 표시가 즉시 정리된다
     ctx.eval("__el('fold-rail-toggle').click()")
     ctx.eval("__el('fold-rail-toggle').click()")
-    assert ctx.eval("document.querySelector('.sidebar').classList.contains('fold-rail-closing')") is True
+    assert ctx.eval("document.documentElement.getAttribute('data-fold-rail-transition')") == "closing"
     ctx.eval("__el('fold-rail-toggle').click()")
     assert ctx.eval("document.documentElement.getAttribute('data-fold-rail')") == "open"
-    assert ctx.eval("document.querySelector('.sidebar').classList.contains('fold-rail-closing')") is False
+    assert ctx.eval("document.documentElement.getAttribute('data-fold-rail-transition')") is None
 
     # 3) 딤 배경 위 세로 터치 스와이프 → 오른쪽 판(.content)이 그대로 스크롤된다
     ctx.eval(
@@ -10219,7 +10378,7 @@ def test_dashboard_15_3_fold_drawer_closing_class_lite_snap_and_backdrop_scroll_
     assert ctx.eval("globalThis.__pd") == 2
     assert ctx.eval("document.documentElement.getAttribute('data-fold-rail')") == "collapsed"
 
-    # 6) 저사양(lite)은 닫힘 슬라이드 없이 즉시 스냅 — .fold-rail-closing 을 붙이지 않는다
+    # 6) 저사양(lite)은 닫힘 전환 표시 없이 즉시 스냅 — data-fold-rail-transition 을 붙이지 않는다
     ctx_lite, errors_lite = _run_dashboard_boot_in_quickjs(
         page, local_storage={"botui_perf_mode": "lite"}, mock_responses=mock, inner_width=900
     )
@@ -10229,6 +10388,7 @@ def test_dashboard_15_3_fold_drawer_closing_class_lite_snap_and_backdrop_scroll_
     assert ctx_lite.eval("document.documentElement.getAttribute('data-fold-rail')") == "open"
     ctx_lite.eval("__el('fold-rail-toggle').click()")
     assert ctx_lite.eval("document.documentElement.getAttribute('data-fold-rail')") == "collapsed"
+    assert ctx_lite.eval("document.documentElement.getAttribute('data-fold-rail-transition')") is None
     assert ctx_lite.eval("document.querySelector('.sidebar').classList.contains('fold-rail-closing')") is False
 
     # 7) 유리 투명도 슬라이더 → --glass-alpha-scale (72% 기본 = 제거, 36% = 0.500)
@@ -10237,3 +10397,161 @@ def test_dashboard_15_3_fold_drawer_closing_class_lite_snap_and_backdrop_scroll_
     assert ctx_lite.eval("document.documentElement.style.getPropertyValue('--glass-alpha-scale')") == "0.500"
     ctx_lite.eval("__el('glass-opacity-slider').value = '72'; __el('glass-opacity-slider').dispatchEvent({ type: 'input' });")
     assert ctx_lite.eval("document.documentElement.style.getPropertyValue('--glass-alpha-scale')") == ""
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 15.4 — 폴드 레일 상시 유지 clip-path 드로어 · 활성 글래스 캡슐 복원 · 탭 플래시 제거 · 새 업데이트 v버전
+# ---------------------------------------------------------------------------
+def test_dashboard_15_4_fold_clip_rail_glass_pill_tap_and_update_version_badge():
+    import esprima
+
+    fold_head = "@media (min-width: 641px) and (max-width: 1024px) {"
+    fold_end = "/* ── Bot UI 15.1: 데스크톱·폴드(>640px)"
+
+    for auth in (False, True):
+        page = web_dashboard.render_dashboard_html("Bot UI 15.4", authenticated=auth, bot_name="리마인")
+        fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
+
+        # 1) 폴드 닫힘은 드로어 오른쪽 끝만 clip-path 로 64px 레일 폭까지 잘라 낸다 —
+        #    aside.sidebar 를 통째로 translate3d(-108%) 로 밀어내던 15.3 슬라이드가 없다
+        collapsed = _indented_css_rule(fold_css, 'html[data-fold-rail="collapsed"] .sidebar')
+        assert "clip-path: inset(0 calc(100% - 64px) 0 0 round 0px 18px 18px 0);" in collapsed
+        assert "-webkit-clip-path: inset(0 calc(100% - 64px) 0 0 round 0px 18px 18px 0);" in collapsed
+        assert "translate3d(0, 0, 0);" in collapsed
+        opened = _indented_css_rule(fold_css, 'html[data-fold-rail="open"] .sidebar')
+        assert "clip-path: inset(0 0 0 0 round 22px);" in opened
+        assert "translate3d(10px, 0, 0);" in opened
+        assert "translate3d(-108%" not in fold_css
+        assert "foldDrawerIn" not in fold_css
+        assert "fold-rail-closing" not in fold_css
+        # 레일과 드로어는 같은 상자 하나 — 왼쪽 64px 기둥의 아이콘이 어느 상태에서도 같은 자리(같은 레이아웃)
+        shell = _indented_css_rule(fold_css, "html[data-fold-rail] .sidebar")
+        assert "top: 10px; left: 0; bottom: calc(var(--player-h, 72px) + 10px);" in shell
+        assert "width: min(300px, 38vw);" in shell
+        assert "transition: clip-path 260ms cubic-bezier(0.22, 1, 0.36, 1)," in shell
+        # 펼침 전용 라벨 층은 opacity 로만 함께 페이드 (260ms · 재배치 없음)
+        labels = _indented_css_rule(
+            fold_css,
+            'html[data-fold-rail] .sidebar .brand,\n'
+            '  html[data-fold-rail] .sidebar .side-foot,\n'
+            '  html[data-fold-rail] .sidebar .side-label,\n'
+            '  html[data-fold-rail] .sidebar .guild-wrap,\n'
+            '  html[data-fold-rail] .sidebar .side-guide',
+        )
+        assert "opacity: 1;" in labels
+        assert "transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);" in labels
+        collapsed_labels = _indented_css_rule(
+            fold_css,
+            'html[data-fold-rail="collapsed"] .sidebar .brand,\n'
+            '  html[data-fold-rail="collapsed"] .sidebar .side-foot,\n'
+            '  html[data-fold-rail="collapsed"] .sidebar .side-label,\n'
+            '  html[data-fold-rail="collapsed"] .sidebar .guild-wrap,\n'
+            '  html[data-fold-rail="collapsed"] .sidebar .side-guide',
+        )
+        assert "opacity: 0; pointer-events: none;" in collapsed_labels
+        # 접힘에서도 ☰ · 5개 아이콘은 레이아웃 그대로 (width: 64px · display: none · 48px 원형으로 재배치하지 않는다)
+        assert 'html[data-fold-rail="collapsed"] .sidebar .nav-btn {' not in fold_css
+        assert 'html[data-fold-rail="collapsed"] .sidebar .nav-btn svg' not in fold_css
+        assert 'html[data-fold-rail="collapsed"] .sidebar {' in fold_css
+        assert 'width: 64px; padding' not in fold_css
+        # ☰ · 🔍 는 두 상태에서 같은 자리
+        toggle = _indented_css_rule(fold_css, ".fold-rail-toggle")
+        assert "width: 44px; height: 44px; flex: 0 0 44px;" in toggle
+        assert "margin: 0; align-self: flex-start;" in toggle
+        rail_search = _indented_css_rule(fold_css, ".fold-rail-search")
+        assert "width: 44px; height: 44px; flex: 0 0 44px;" in rail_search
+        # 닫히는 260ms 동안 검색 알약도 레일 폭까지 함께 줄고, 그 뒤 🔍 원형 버튼으로 바뀐다
+        search_shell = _indented_css_rule(fold_css, ".topbar .search-shell")
+        assert "width: calc(var(--side-w) - 28px);" in search_shell
+        assert "transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);" in search_shell
+        assert 'html[data-fold-rail="collapsed"][data-fold-rail-transition="closing"] .topbar .search-shell .search-form { display: flex; }' in fold_css
+        assert 'html[data-fold-rail="collapsed"][data-fold-rail-transition="closing"] .fold-rail-search { display: none; }' in fold_css
+
+        # 2) 폴드 활성 리퀴드 글래스 캡슐(#nav-glass-pill) 복원 — 평평한 회색 활성 배경 금지
+        pill = _indented_css_rule(fold_css, ".sidebar .nav-glass-pill")
+        assert "display: block;" in pill and "border-radius: 999px;" in pill
+        assert "border: 1px solid rgba(255,255,255,0.28);" in pill
+        assert "inset 0 1px 0 rgba(255,255,255,0.55)" in pill
+        assert "linear-gradient(135deg, rgba(255,255,255,0.24) 0%" in pill
+        assert "backdrop-filter: blur(10px) saturate(1.5);" in pill
+        assert "-webkit-backdrop-filter: blur(10px) saturate(1.5);" in pill
+        assert "will-change: transform, width, height;" in pill
+        assert "width 260ms cubic-bezier(0.22, 1, 0.36, 1)" in pill
+        assert 'display: none; }' not in pill
+        light_pill = _indented_css_rule(fold_css, '[data-theme="light"] .sidebar .nav-glass-pill')
+        assert "linear-gradient(135deg, rgba(255,255,255,0.85) 0%" in light_pill
+        active_btn = _indented_css_rule(fold_css, ".sidebar .nav-btn.active")
+        assert "background: transparent;" in active_btn
+        assert "rgba(255,255,255,0.12)" not in active_btn
+        active_svg = fold_css.split(".sidebar .nav-btn.active svg {", 1)[1].split("}", 1)[0]
+        assert "background: transparent;" in active_svg
+        assert "rgba(255,255,255,0.18)" not in active_svg
+        # JS: 접힘 레일 = 44×44 원형 캡슐, 펼침 = 탭 행 전체 알약
+        assert 'var foldCollapsed = !!root && root.getAttribute("data-fold-rail") === "collapsed";' in page
+        assert "pillW = 44; pillH = 44; pillY = activeBtn.offsetTop + Math.round((h - 44) / 2);" in page
+        assert 'navGlassPill.style.width = pillW + "px";' in page
+        assert 'navGlassPill.style.height = pillH + "px";' in page
+        # 저사양(lite)에서는 글래스 캡슐도 그라데이션·블러·그림자 없이 즉시 스냅
+        lite_block = fold_css.split('  /* 저사양(html[data-perf="lite"]): 폴드 15.4', 1)[1]
+        assert 'html[data-perf="lite"][data-fold-rail] .sidebar .nav-glass-pill,' in lite_block
+        assert "html[data-perf=\"lite\"][data-fold-rail] .sidebar .nav-glass-pill { transition: none !important; }" not in lite_block
+        assert "background-color: var(--surface-topbar-solid) !important;" in lite_block
+
+        # 3) 폴드 파란 사각 터치 플래시 제거
+        assert ".nav button, .nav-btn, #fold-rail-toggle, #fold-rail-search, .fold-rail-backdrop { -webkit-tap-highlight-color: transparent; }" in page
+        for sel in (".sidebar .nav-btn", ".fold-rail-toggle", ".fold-rail-search", ".fold-rail-backdrop"):
+            assert "-webkit-tap-highlight-color: transparent;" in _indented_css_rule(fold_css, sel), sel
+
+        # 4) '● 새 업데이트 있음' 배지 — remote_version 이 있으면 v15.4, 없으면 짧은 커밋 해시로 폴백
+        if auth:
+            admin_fn = page.split("function applyAdminParts(data) {", 1)[1].split("\n  }\n", 1)[0]
+            assert "data.remote_version" in admin_fn
+            assert 'updateTag = "v" + data.remote_version;' in admin_fn
+            assert 'else if (data.latest_commit_short) { updateTag = data.latest_commit_short; }' in admin_fn
+            assert 'var hintText = "새 업데이트 있음" + (updateTag ? (" · " + updateTag) : "");' in admin_fn
+            assert 'data.update_available ? "1" : "0", data.latest_commit_short || "", data.remote_version || ""' in admin_fn
+        else:
+            assert "function applyAdminParts" not in page
+
+        for script in re.findall(r"<script>(.*?)</script>", page, re.S):
+            esprima.parseScript(script)
+
+    # 5) QuickJS — 관리자 응답의 remote_version 이 배지에 '새 업데이트 있음 · v15.4' 로 뜨고, 없으면 해시 폴백
+    page_admin = web_dashboard.render_dashboard_html("Bot UI 15.4", authenticated=True, bot_name="리마인")
+    with_version = _smoke_status_payload("Bot UI 15.4")
+    with_version.update({"update_available": True, "remote_version": "15.4", "remote_commit": "b" * 40, "latest_commit_short": "bbbbbbb"})
+    mock = {"/api/status": with_version, "/api/changelog": {"ok": True, "entries": [], "latest_version": "15.4", "last_seen": None}}
+    ctx, errors = _run_dashboard_boot_in_quickjs(page_admin, mock_responses=mock, inner_width=900)
+    assert errors == [], errors
+    assert ctx.eval("__el('update-hint').hidden") is False
+    assert ctx.eval("__el('update-hint').textContent") == "새 업데이트 있음 · v15.4"
+
+    page_admin2 = web_dashboard.render_dashboard_html("Bot UI 15.4", authenticated=True, bot_name="리마인")
+    without_version = _smoke_status_payload("Bot UI 15.4")
+    without_version.update({"update_available": True, "remote_version": "", "remote_commit": "b" * 40, "latest_commit_short": "bbbbbbb"})
+    mock2 = {"/api/status": without_version, "/api/changelog": {"ok": True, "entries": [], "latest_version": "15.4", "last_seen": None}}
+    ctx2, errors2 = _run_dashboard_boot_in_quickjs(page_admin2, mock_responses=mock2, inner_width=900)
+    assert errors2 == [], errors2
+    assert ctx2.eval("__el('update-hint').hidden") is False
+    assert ctx2.eval("__el('update-hint').textContent") == "새 업데이트 있음 · bbbbbbb"
+
+    # 6) QuickJS — 폴드에서 ☰ 로 열고 닫을 때 글래스 캡슐이 44×44 원형 ↔ 탭 알약으로 바뀐다
+    page_fold = web_dashboard.render_dashboard_html("Bot UI 15.4", authenticated=True, bot_name="리마인")
+    mock3 = {"/api/status": _smoke_status_payload("Bot UI 15.4"), "/api/changelog": {"ok": True, "entries": [], "latest_version": "15.4", "last_seen": None}}
+    ctx3, errors3 = _run_dashboard_boot_in_quickjs(page_fold, mock_responses=mock3, inner_width=900)
+    assert errors3 == [], errors3
+    assert ctx3.eval("document.documentElement.getAttribute('data-fold-rail')") == "collapsed"
+    ctx3.eval("while (window.__rafQueue.length) { var __cb = window.__rafQueue.shift(); __cb(); }")
+    assert ctx3.eval("__el('nav-glass-pill').style.width") == "44px"
+    assert ctx3.eval("__el('nav-glass-pill').style.height") == "44px"
+    assert ctx3.eval("__el('nav-glass-pill').classList.contains('is-ready')") is True
+    ctx3.eval("__el('fold-rail-toggle').click()")
+    assert ctx3.eval("document.documentElement.getAttribute('data-fold-rail')") == "open"
+    ctx3.eval("while (window.__rafQueue.length) { var __cb2 = window.__rafQueue.shift(); __cb2(); }")
+    assert ctx3.eval("__el('nav-glass-pill').style.width") == "2560px"
+    assert ctx3.eval("__el('nav-glass-pill').style.height") == "36px"
+    ctx3.eval("__el('fold-rail-toggle').click()")
+    assert ctx3.eval("document.documentElement.getAttribute('data-fold-rail')") == "collapsed"
+    assert ctx3.eval("document.documentElement.getAttribute('data-fold-rail-transition')") == "closing"
+    ctx3.eval("while (window.__rafQueue.length) { var __cb3 = window.__rafQueue.shift(); __cb3(); }")
+    assert ctx3.eval("__el('nav-glass-pill').style.width") == "44px"
