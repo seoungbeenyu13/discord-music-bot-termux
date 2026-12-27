@@ -3762,7 +3762,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 15.5"
+    assert lines[1] == "음악 명령어 · Bot UI 16.0"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3856,7 +3856,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 15.5"
+    assert embed.title == "음악 명령어 · Bot UI 16.0"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3906,21 +3906,21 @@ HELP_FEATURE_FIELDS = {
 
 
 def test_bot_ui_10_0_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "15.5"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "15.5"
-    assert bot_module.load_bot_ui_version() == "15.5"
-    assert bot_module.format_bot_ui_version() == "Bot UI 15.5"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*"
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "16.0"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "16.0"
+    assert bot_module.load_bot_ui_version() == "16.0"
+    assert bot_module.format_bot_ui_version() == "Bot UI 16.0"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 15.5"
+    assert embed.title == "음악 명령어 · Bot UI 16.0"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3944,7 +3944,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 15.5"
+    assert embed.title == "기능 명령어 · Bot UI 16.0"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3978,7 +3978,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 15.5"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 16.0"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3989,24 +3989,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 15.5"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 16.0"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 15.5", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 15.5", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 15.5", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 15.5", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 15.5", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 15.5", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 15.5", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 15.5", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 15.5", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 15.5", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 15.5", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 16.0", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 16.0", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 16.0", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 16.0", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 16.0", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 16.0", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 16.0", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 16.0", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 16.0", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 16.0", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 16.0", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -13380,10 +13380,10 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
 
 def test_version_file_exists_with_10_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "15.5\n"
-    assert bot_module.load_bot_ui_version() == "15.5"
-    assert bot_module.format_bot_ui_version() == "Bot UI 15.5"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "15.5"
+    assert version_path.read_text(encoding="utf-8") == "16.0\n"
+    assert bot_module.load_bot_ui_version() == "16.0"
+    assert bot_module.format_bot_ui_version() == "Bot UI 16.0"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "16.0"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -13398,10 +13398,10 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "13.4"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "15.5"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "16.0"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "15.5"
+    assert bot_module.load_bot_ui_version(str(missing)) == "16.0"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -13414,12 +13414,12 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
     # version 생략 시 VERSION 파일(13.1)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -13472,7 +13472,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -13511,7 +13511,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -13549,7 +13549,7 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
     monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
     bot = _make_greeting_bot(tmp_path)
-    # Bot UI 15.5: 이 테스트는 환영 메시지만 본다 — 현재 버전은 이미 업데이트 안내했다고 표시해 둔다
+    # Bot UI 16.0: 이 테스트는 환영 메시지만 본다 — 현재 버전은 이미 업데이트 안내했다고 표시해 둔다
     bot_module.save_announced_version(bot_module.load_bot_ui_version(), bot.status_file_path)
     channel = FakeChannel(1111)
     _patch_on_ready_deps(monkeypatch, bot, {1111: channel})
@@ -13559,8 +13559,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*"
     assert bot._startup_greeting_sent is True
 
 
@@ -13581,7 +13581,7 @@ def test_on_ready_startup_greeting_channel_priority(
     if welcome_env is not None:
         monkeypatch.setenv("WELCOME_CHANNEL_ID", welcome_env)
     bot = _make_greeting_bot(tmp_path)
-    # Bot UI 15.5: 이 테스트는 환영 메시지 채널 우선순위만 본다 — 업데이트 안내는 따로 검증한다
+    # Bot UI 16.0: 이 테스트는 환영 메시지 채널 우선순위만 본다 — 업데이트 안내는 따로 검증한다
     bot_module.save_announced_version(bot_module.load_bot_ui_version(), bot.status_file_path)
     if saved_startup is not None:
         bot_module.save_startup_channel_id(saved_startup, bot.status_file_path)
@@ -13613,7 +13613,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -13684,7 +13684,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 15.5"
+    assert _embed_fields(embed)["버전"] == "Bot UI 16.0"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -13703,11 +13703,11 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "15.5" in readme
+    assert "16.0" in readme
     assert "7.1" not in readme
     assert "6.3" not in readme
     assert "6.2" not in readme
-    assert "5.3" not in readme.replace("15.5", "").replace("15.3", "")
+    assert "5.3" not in readme.replace("16.0", "").replace("15.3", "")
     assert "X.0 → X.1 → X.2 → X.3 → X.4 → X.5 → (X+1).0" in readme
     assert ".5" in readme
     assert "WELCOME_CHANNEL_ID" in readme
@@ -13717,7 +13717,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟏𝟓.𝟓*" in env_example
+    assert "*𝟏𝟔.𝟎*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -14948,14 +14948,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 15.5)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 16.0)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 15.5)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 16.0)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -15001,7 +15001,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 15.5)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 16.0)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -15047,7 +15047,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 15.5)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 16.0)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -19151,7 +19151,7 @@ def test_seek_current_uses_input_seek_before_i_reuses_direct_url_and_logs(
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 15.5 — 업데이트 뒤 디스코드 새 버전 안내 (Bot UI v{VERSION} 업데이트 안내)
+# Bot UI 16.0 — 업데이트 뒤 디스코드 새 버전 안내 (Bot UI v{VERSION} 업데이트 안내)
 # ---------------------------------------------------------------------------
 def test_update_announcement_posts_once_to_notice_channel_with_clean_changelog(tmp_path, monkeypatch):
     monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
@@ -19162,7 +19162,7 @@ def test_update_announcement_posts_once_to_notice_channel_with_clean_changelog(t
     monkeypatch.setenv("WELCOME_CHANNEL_ID", "2222")
 
     version = bot_module.load_bot_ui_version()
-    assert version == "15.5"
+    assert version == "16.0"
     assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == ""
 
     asyncio.run(bot.on_ready())
@@ -19171,14 +19171,14 @@ def test_update_announcement_posts_once_to_notice_channel_with_clean_changelog(t
     embeds = [m.get("embed") for m in channel.sent if m.get("embed") is not None]
     assert len(embeds) == 1
     embed = embeds[0]
-    assert embed.title == "Bot UI v15.5 업데이트 안내"
-    assert embed.description and ("폴드" in embed.description or "업데이트" in embed.description)
+    assert embed.title == "Bot UI v16.0 업데이트 안내"
+    assert embed.description and ("가사" in embed.description and "절전" in embed.description)
     assert embed.fields, "바뀐 내용 필드가 있어야 해요"
     field = embed.fields[0]
     assert field.name == "바뀐 내용"
     assert field.value.startswith("• ")
-    # CHANGELOG.json 15.5 의 정리된 평문 불릿 — 별표·백틱·CSS·태그 없음
-    assert "아이콘" in field.value
+    # CHANGELOG.json 16.0 의 정리된 평문 불릿 — 별표·백틱·CSS·태그 없음
+    assert "한국어 뜻" in field.value and "절전" in field.value
     assert "**" not in field.value and "`" not in field.value
     assert "html[" not in field.value and "{" not in field.value
     assert embed.color is not None
@@ -19195,7 +19195,7 @@ def test_update_announcement_posts_once_to_notice_channel_with_clean_changelog(t
     _patch_on_ready_deps(monkeypatch, bot2, {2222: channel2})
     asyncio.run(bot2.on_ready())
     assert [m for m in channel2.sent if m.get("embed") is not None] == []
-    assert [m for m in channel2.sent if m.get("content")] == [{"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*"}]
+    assert [m for m in channel2.sent if m.get("content")] == [{"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟎*"}]
 
     # 하트비트로 .bot_status.json 을 다시 써도 announced_version 이 지워지지 않는다
     bot_module.write_status_record(bot.status_file_path, last_alive_at=123.0)
@@ -19215,7 +19215,7 @@ def test_update_announcement_fires_again_when_version_changes_and_skips_without_
     assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == ""
     assert bot._update_announcement_sent is True
 
-    # 2) 이전 버전(15.3)을 안내한 상태에서 VERSION(15.5)이 다르면 다시 안내한다
+    # 2) 이전 버전(15.3)을 안내한 상태에서 VERSION(16.0)이 다르면 다시 안내한다
     bot_module.save_announced_version("15.3", bot.status_file_path)
     bot2 = _make_greeting_bot(tmp_path)
     channel = FakeChannel(3333)
@@ -19224,8 +19224,8 @@ def test_update_announcement_fires_again_when_version_changes_and_skips_without_
     asyncio.run(bot2.on_ready())
     embeds = [m["embed"] for m in channel.sent if m.get("embed") is not None]
     assert len(embeds) == 1
-    assert embeds[0].title == "Bot UI v15.5 업데이트 안내"
-    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "15.5"
+    assert embeds[0].title == "Bot UI v16.0 업데이트 안내"
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "16.0"
 
 
 def test_update_announcement_send_failure_is_caught_and_not_marked(tmp_path, monkeypatch, caplog):
@@ -19256,4 +19256,4 @@ def test_update_announcement_send_failure_is_caught_and_not_marked(tmp_path, mon
     _patch_on_ready_deps(monkeypatch, bot2, {555: channel})
     asyncio.run(bot2.on_ready())
     assert len([m for m in channel.sent if m.get("embed") is not None]) == 1
-    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "15.5"
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "16.0"
