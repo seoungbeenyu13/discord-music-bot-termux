@@ -4059,6 +4059,73 @@ def parse_lyrics_query(title: Any, artist: Any = "") -> Tuple[str, str]:
     return track_name[:LYRICS_MAX_QUERY_LENGTH], artist_name[:LYRICS_MAX_QUERY_LENGTH]
 
 
+# Bot UI 15.5: 커버·번역 제목의 괄호 속 원곡 쌍`(원곡명 | 작곡가)` · `(원곡명 - 작곡가)` · `(원곡명 / 작곡가)` 분리
+_LYRICS_PAREN_PAIR_SPLIT_RE = re.compile(r"\s*(?:\||｜|/|／)\s*|\s+[-–—]\s+")
+_LYRICS_MAIN_SPLIT_RE = re.compile(r"[/｜|]|[({\[【]")
+LYRICS_CANDIDATES_MAX = 4
+LYRICS_CANDIDATES_BUDGET_SECONDS = 9.0
+
+
+def _lyrics_parenthetical_texts(cleaned_title: str) -> List[str]:
+    """정리된 제목의 괄호 안에서 잡음 태그를 뺀 알짜 텍스트만 꺼낸다."""
+    out: List[str] = []
+    for match in _LYRICS_BRACKET_RE.finditer(str(cleaned_title or "")):
+        inner = _strip_lyrics_edge_decor(match.group(1))
+        if not inner or len(inner) < 2:
+            continue
+        if _lyrics_bracket_is_noise(inner):
+            continue
+        out.append(inner)
+    return out
+
+
+def build_lyrics_query_candidates(title: Any, artist: Any = "") -> List[Tuple[str, str]]:
+    """Bot UI 15.5: 제목에서 원곡 제목·작곡가를 꺼내 가사 검색 후보를 우선순위대로 만든다.
+
+    예: `(4K) 신의 뜻대로 ( 神のまにまに | れるりり) / 텐코 시부키 x 아오쿠모 린`
+        → [기존 정리본, ("神のまにまに", "れるりり"), ("신의 뜻대로", "")]
+    1) 기존 정리된 (곡명, 아티스트) 후보
+    2) 괄호 속 (원곡명 | 작곡가) · (원곡명 - 작곡가) · (원곡명 / 작곡가) 쌍
+    3) 작곡가 없는 괄호 속 원곡명 (잡음 태그가 아닌 2글자 이상)
+    4) `/` 와 `(` 앞의 메인 제목
+    """
+    candidates: List[Tuple[str, str]] = []
+    seen: Set[Tuple[str, str]] = set()
+
+    def _add(raw_title: Any, raw_artist: Any) -> None:
+        track = _LYRICS_SPACE_RE.sub(" ", str(raw_title or "")).strip().strip(" -–—:|·/")
+        name = _LYRICS_SPACE_RE.sub(" ", str(raw_artist or "")).strip().strip(" -–—:|·/")
+        if not track:
+            return
+        track = track[:LYRICS_MAX_QUERY_LENGTH]
+        name = name[:LYRICS_MAX_QUERY_LENGTH]
+        key = (track.lower(), name.lower())
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append((track, name))
+
+    primary_title, primary_artist = parse_lyrics_query(title, artist)
+    _add(primary_title, primary_artist)
+
+    cleaned = clean_youtube_title(title)
+    if cleaned:
+        for inner in _lyrics_parenthetical_texts(cleaned):
+            parts = _LYRICS_PAREN_PAIR_SPLIT_RE.split(inner, maxsplit=1)
+            if len(parts) == 2:
+                pair_title, pair_artist = parts[0].strip(), parts[1].strip()
+                if pair_title and pair_artist and len(pair_title) + len(pair_artist) >= 2:
+                    _add(pair_title, pair_artist)
+                    continue
+            _add(inner, "")
+        # `아티스트 - 곡명` 형태는 이미 1번 후보가 처리하므로 메인 제목 후보를 따로 만들지 않는다
+        main = _LYRICS_MAIN_SPLIT_RE.split(cleaned, maxsplit=1)[0]
+        main = _strip_lyrics_edge_decor(_LYRICS_EDGE_JUNK_RE.sub("", main.strip()))
+        if len(main) >= 2 and not _LYRICS_TITLE_SPLIT_RE.search(main):
+            _add(main, "")
+    return candidates
+
+
 def parse_lrc(lrc_text: Any) -> List[Dict[str, Any]]:
     """LRC 가사 문자열을 `[{ "time": 83.45, "text": "hello" }]` 목록으로 바꾼다.
 
@@ -4757,18 +4824,43 @@ async def _lookup_lyrics_sources(
     track_name: str, artist_name: str, duration: Optional[float]
 ) -> Dict[str, Any]:
     """LRCLIB → NetEase → QQ 순서로 시도한다. 각 단계 실패·타임아웃은 조용히 다음 소스로."""
+    return await _lookup_lyrics_candidates([(track_name, artist_name)], duration)
+
+
+async def _lookup_lyrics_candidates(
+    candidates: Sequence[Tuple[str, str]], duration: Optional[float]
+) -> Dict[str, Any]:
+    """Bot UI 15.5: 후보 (곡명, 아티스트) 목록을 LRCLIB → NetEase → QQ 순서로 훑어 첫 싱크 LRC 를 찾는다.
+
+    소스가 바깥 루프라서 1순위 후보가 커버 제목이어도 원곡 제목 후보가 LRCLIB 에서 바로 잡힌다.
+    싱크 가사가 나오면 즉시 멈추고, 일반 가사만 있으면 보관해 두고 뒤 후보에서 싱크를 한 번 더 찾는다.
+    전체 후보 시도는 LYRICS_CANDIDATES_BUDGET_SECONDS 안으로 제한한다.
+    """
+    usable = [(t, a) for (t, a) in candidates if t][:LYRICS_CANDIDATES_MAX]
+    if not usable:
+        return _empty_lyrics_result()
+    plain_fallback: Optional[Dict[str, Any]] = None
+    deadline = time.monotonic() + LYRICS_CANDIDATES_BUDGET_SECONDS
     for lookup in (_lookup_lyrics, _lookup_lyrics_netease, _lookup_lyrics_qq):
-        try:
-            result = await lookup(track_name, artist_name, duration)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.debug(
-                "가사 소스 조회 실패(무시): %s", getattr(lookup, "__name__", lookup), exc_info=True
-            )
-            continue
-        if isinstance(result, dict) and result.get("found"):
-            return result
+        for cand_title, cand_artist in usable:
+            if time.monotonic() >= deadline:
+                break
+            try:
+                result = await lookup(cand_title, cand_artist, duration)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug(
+                    "가사 소스 조회 실패(무시): %s", getattr(lookup, "__name__", lookup), exc_info=True
+                )
+                continue
+            if isinstance(result, dict) and result.get("found"):
+                if result.get("synced"):
+                    return result
+                if plain_fallback is None:
+                    plain_fallback = result
+    if plain_fallback is not None:
+        return plain_fallback
     return _empty_lyrics_result()
 
 
@@ -4790,8 +4882,9 @@ async def fetch_lyrics(title: Any, artist: Any = "", duration: Any = None) -> Di
     cached = _LYRICS_CACHE.get(key)
     if cached is not None:
         return cached
+    candidates = build_lyrics_query_candidates(title, artist)
     try:
-        result = await _lookup_lyrics_sources(track_name, artist_name, dur)
+        result = await _lookup_lyrics_candidates(candidates, dur)
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -7623,16 +7716,30 @@ __ADMIN_STYLE__
      활성 하이라이트는 평평한 회색 배경이 아니라 #nav-glass-pill 리퀴드 글래스 캡슐이 맡는다
      (Bot UI 15.4 · 펼침 = border-radius 999px 알약 · 접힘 = 활성 아이콘을 감싸는 44×44 원형 캡슐). */
   .sidebar .nav { order: 1; gap: 8px; margin-top: 6px; flex: 0 0 auto; overflow: visible; }
+  /* Bot UI 15.5: 접힌 64px 레일에서는 .nav 위 세로 드래그가 스크롤·취소 대신 아이콘을 쓸어 고르도록 잠근다.
+     펼침 드로어(open)에서는 기존처럼 pan-y 로 세로 스크롤한다. */
+  html[data-fold-rail="collapsed"] .sidebar .nav { touch-action: none; user-select: none; -webkit-user-select: none; }
+  html[data-fold-rail="open"] .sidebar .nav { touch-action: pan-y; }
+  /* 드래그 중 손가락이 지나가는 아이콘에 살짝 밝은 미리보기 강조 */
+  html[data-fold-rail="collapsed"] .sidebar .nav-btn.is-scrub-hover svg {
+    color: #ffffff; background: rgba(255,255,255,0.14);
+  }
+  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar .nav-btn.is-scrub-hover svg {
+    color: #0f1115; background: rgba(0,0,0,0.09);
+  }
   .sidebar .nav-glass-pill {
     display: block; left: 0; top: 0; right: auto; border-radius: 999px;
     background: linear-gradient(135deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.10) 46%, rgba(255,255,255,0.05) 100%);
     border: 1px solid rgba(255,255,255,0.28);
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.55), inset 0 -1px 0 rgba(255,255,255,0.10), inset 0 0 0 1px rgba(255,255,255,0.10), 0 8px 22px rgba(0,0,0,0.30);
-    -webkit-backdrop-filter: blur(10px) saturate(1.5);
-    backdrop-filter: blur(10px) saturate(1.5);
+    /* Bot UI 15.5: 바깥 .sidebar 의 blur(14px) 안에 중첩 유리 블러를 또 두면 프레임마다 GPU 읽기가 두 번 일어나 끊긴다 —
+       블러 없이 스펙큘러 테두리 · 위쪽 안쪽 하이라이트 · 글래스 그라데이션만으로 반짝임을 유지하고 transform 만으로 움직인다 */
     transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), width 260ms cubic-bezier(0.22, 1, 0.36, 1), height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
-    will-change: transform, width, height;
+    will-change: transform;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
   }
+  .sidebar .nav-glass-pill.is-dragging { transition: none; }
   [data-theme="light"] .sidebar .nav-glass-pill {
     background: linear-gradient(135deg, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0.55) 46%, rgba(255,255,255,0.40) 100%);
     border-color: rgba(15,23,42,0.14);
@@ -7787,7 +7894,17 @@ __ADMIN_STYLE__
   /* 6) 폴드 전용 컴팩트 하단 플레이어 바 — 정사각형 화면에서도 콘텐츠를 가리지 않는다 */
   .player-bar {
     grid-template-columns: minmax(0, 1fr) minmax(250px, 1.45fr) minmax(0, 0.85fr);
-    gap: 8px; padding: 5px 10px 7px;
+    gap: 8px; padding: 5px 16px 7px 10px;
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+    will-change: transform;
+  }
+  /* Bot UI 15.5: 아래로 스크롤하면 폴드 하단 플레이어 바가 GPU transform 으로 화면 아래로 미끄러져 숨는다 (레이아웃 재배치 0) */
+  html.fold-player-hidden .player-bar {
+    transform: translate3d(0, 115%, 0);
+    opacity: 0;
+    pointer-events: none;
   }
   .pb-left { gap: 8px; }
   .pb-thumb { width: 36px; height: 36px; flex-basis: 36px; }
@@ -7802,9 +7919,11 @@ __ADMIN_STYLE__
   .pb-progress { gap: 6px; }
   .pb-time { font-size: 0.62rem; min-width: 24px; }
   .pb-right { gap: 2px; }
-  .pb-right-row { gap: 5px; }
-  .pb-right input[type="range"] { width: 64px; }
-  .pb-vol { font-size: 0.66rem; min-width: 28px; }
+  .pb-right-row { gap: 5px; min-width: 0; flex-wrap: nowrap; }
+  .pb-right input[type="range"] { width: 56px; min-width: 0; flex: 0 1 56px; }
+  /* Bot UI 15.5: '100%' 음량 글씨가 오른쪽 끝에서 잘리지 않게 넉넉한 최소 폭 + 줄바꿈 금지 + 축소 금지 */
+  .pb-vol { font-size: 0.66rem; min-width: 34px; white-space: nowrap; flex: 0 0 auto; }
+  #volume-readout { white-space: nowrap; flex-shrink: 0; }
   .battery-warning { font-size: 0.6rem; padding: 1px 7px; }
 
   /* ── Bot UI 15.4: 폴드 접이식 내비게이션 레일 ↔ 리퀴드 글래스 드로어 (641~1024px 전용) ──
@@ -7939,11 +8058,16 @@ __ADMIN_STYLE__
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 0 6px 16px rgba(0,0,0,0.28);
     -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
     backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    transform: translate3d(0, 0, 0);
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
     -webkit-tap-highlight-color: transparent;
   }
   .fold-rail-search svg { width: 20px; height: 20px; stroke-width: 1.8; }
   html[data-theme="light"] .fold-rail-search { color: #1c1e24; }
   html[data-fold-rail="collapsed"] .fold-rail-search { display: inline-flex; }
+  /* Bot UI 15.5: 플레이어 바가 아래로 숨는 만큼 바닥의 🔍 아이콘도 같은 속도로 아래 끝(14px)까지 내려와 빈 자리가 어색하지 않다 */
+  html.fold-player-hidden .fold-rail-search { transform: translate3d(0, var(--player-h, 72px), 0); }
   html[data-theme="light"] .fold-rail-search {
     background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
     border-color: rgba(255,255,255,0.72);
@@ -7965,6 +8089,8 @@ __ADMIN_STYLE__
   html[data-perf="lite"][data-fold-rail] .sidebar .side-guide,
   html[data-perf="lite"][data-fold-rail] .sidebar .nav-glass-pill,
   html[data-perf="lite"][data-fold-rail] .main-col,
+  html[data-perf="lite"][data-fold-rail] .player-bar,
+  html[data-perf="lite"][data-fold-rail] .fold-rail-search,
   html[data-perf="lite"][data-fold-rail] .topbar .search-shell { transition: none !important; animation: none !important; }
   html[data-perf="lite"][data-fold-rail] .sidebar,
   html[data-perf="lite"][data-fold-rail] .sidebar .nav-glass-pill,
@@ -7993,7 +8119,7 @@ __ADMIN_STYLE__
   }
   html[data-perf="lite"][data-fold-rail] .fold-rail-backdrop { transition: none !important; }
   html[data-perf="lite"][data-fold-rail] .fold-rail-toggle:active { transform: none; }
-}
+  html[data-perf="lite"][data-fold-rail] .player-bar { will-change: auto; }
 }
 
 /* ── Bot UI 15.1: 데스크톱·폴드(>640px) — 바깥 앱 셸을 화면에 고정하고 오른쪽 콘텐츠 판만 스크롤한다.
@@ -9632,6 +9758,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     } catch (err3) {}
     scheduleNavGlassPill();
     scheduleMtabGlassPill();
+    // Bot UI 15.5: 탭을 바꾸면 폴드에서 내려갔던 하단 플레이어 바를 바로 다시 올린다
+    resetFoldPlayerBar();
     // 탭을 바꾸면 그 탭의 시계를 즉시 한 번 그린다 (1000ms 틱은 그동안 쉬고 있었음)
     if (name === "status") { renderUptime(); }
     else if (name === "music") { renderProgress(); }
@@ -9656,9 +9784,13 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   var navEl = document.querySelector(".nav");
   var navGlassPill = $("nav-glass-pill");
   var navPillRaf = 0;
+  var railScrub = null;
   function positionNavGlassPill() {
+    var centerClientY = arguments.length ? arguments[0] : undefined;
     navPillRaf = 0;
     if (!navEl || !navGlassPill) { return; }
+    // Bot UI 15.5: 레일 세로 드래그 중에는 손가락 위치를 따라가느라 다른 스케줄된 재배치를 잠시 무시한다
+    if (railScrub && railScrub.dragging && typeof centerClientY !== "number") { return; }
     var activeBtn = navEl.querySelector(".nav-btn.active");
     if (!activeBtn) { navGlassPill.classList.remove("is-ready"); return; }
     var h = activeBtn.offsetHeight;
@@ -9673,6 +9805,19 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     var pillY = activeBtn.offsetTop;
     if (foldCollapsed) {
       pillW = 44; pillH = 44; pillY = activeBtn.offsetTop + Math.round((h - 44) / 2);
+      // Bot UI 15.5: 손가락이 레일 위를 세로로 쓸 때 캡슐이 손가락을 따라 미끄러진다 (첫·마지막 아이콘 범위로 제한)
+      if (typeof centerClientY === "number") {
+        var navRect = navEl.getBoundingClientRect();
+        var scrubBtns = navEl.querySelectorAll(".nav-btn");
+        if (scrubBtns.length) {
+          var firstBtn = scrubBtns[0];
+          var lastBtn = scrubBtns[scrubBtns.length - 1];
+          var minPillY = firstBtn.offsetTop + Math.round((firstBtn.offsetHeight - 44) / 2);
+          var maxPillY = lastBtn.offsetTop + Math.round((lastBtn.offsetHeight - 44) / 2);
+          var followY = centerClientY - (navRect.top || 0) - 22;
+          pillY = Math.max(minPillY, Math.min(maxPillY, followY));
+        }
+      }
     }
     navGlassPill.style.width = pillW + "px";
     navGlassPill.style.height = pillH + "px";
@@ -9681,7 +9826,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   }
   function scheduleNavGlassPill() {
     if (!navGlassPill || navPillRaf) { return; }
-    navPillRaf = window.requestAnimationFrame(positionNavGlassPill);
+    navPillRaf = window.requestAnimationFrame(function () { positionNavGlassPill(); });
   }
   if (navEl && navGlassPill) {
     window.addEventListener("resize", scheduleNavGlassPill);
@@ -10841,6 +10986,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     }
     if (foldRailBackdrop) { foldRailBackdrop.setAttribute("aria-hidden", open ? "false" : "true"); }
     if (persist) { saveFoldRailPref(next); }
+    // Bot UI 15.5: 드로어가 열리거나 폴드 화면을 벗어나면 내려갔던 하단 플레이어 바를 바로 다시 올린다
+    if (!foldViewport || open) { resetFoldPlayerBar(); }
     // Bot UI 15.4: 레일(44×44 원형) ↔ 드로어(999px 알약)에 맞춰 리퀴드 글래스 캡슐 위치·크기를 다시 잡는다
     scheduleNavGlassPill();
   }
@@ -10894,6 +11041,164 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   }
   window.addEventListener("resize", function () { applyFoldRail(foldRailState, false); });
   applyFoldRail(readFoldRailPref(), false);
+
+  // ----- Bot UI 15.5: 폴드(641~1024px) 아래로 스크롤하면 하단 플레이어 바가 따라 내려가 숨는다 -----
+  //   .content 또는 안쪽 스크롤 영역(가사·대기열)에서 아래로(delta > 10 · scrollTop > 40) 내리면
+  //   html.fold-player-hidden 을 붙여 GPU transform 으로 아래로 미끄러뜨린다.
+  //   위로(delta < -6) · 맨 위(scrollTop < 24) · 탭 전환 · 드로어 열림 → 즉시 다시 올린다.
+  var FOLD_PLAYER_HIDE_DELTA = 10;
+  var FOLD_PLAYER_SHOW_DELTA = 6;
+  var FOLD_PLAYER_TOP_ZONE = 40;
+  var FOLD_PLAYER_SHOW_TOP = 24;
+  var foldPlayerHidden = false;
+  var foldPlayerLastTop = 0;
+  var foldPlayerScrollerEl = null;
+  function setFoldPlayerHidden(hidden) {
+    hidden = !!hidden;
+    if (foldPlayerHidden === hidden) { return; }
+    foldPlayerHidden = hidden;
+    var root = document.documentElement;
+    if (root && root.classList) { root.classList.toggle("fold-player-hidden", hidden); }
+  }
+  function resetFoldPlayerBar() {
+    foldPlayerScrollerEl = null;
+    foldPlayerLastTop = 0;
+    setFoldPlayerHidden(false);
+  }
+  function handleFoldPlayerScroll(el) {
+    if (!isFoldRailViewport()) { return; }
+    if (foldRailState === "open") { return; }
+    if (!el || typeof el.scrollTop !== "number") { return; }
+    var y = Number(el.scrollTop) || 0;
+    if (foldPlayerScrollerEl !== el) {
+      foldPlayerScrollerEl = el;
+      foldPlayerLastTop = y;
+      return;
+    }
+    var delta = y - foldPlayerLastTop;
+    foldPlayerLastTop = y;
+    if (y < FOLD_PLAYER_SHOW_TOP) { setFoldPlayerHidden(false); return; }
+    if (delta > FOLD_PLAYER_HIDE_DELTA && y > FOLD_PLAYER_TOP_ZONE) {
+      setFoldPlayerHidden(true);
+    } else if (delta < -FOLD_PLAYER_SHOW_DELTA) {
+      setFoldPlayerHidden(false);
+    }
+  }
+  function bindFoldPlayerScroller(el) {
+    if (!el) { return; }
+    el.addEventListener("scroll", function () { handleFoldPlayerScroll(el); }, { passive: true });
+  }
+  bindFoldPlayerScroller(document.querySelector(".content"));
+  Array.prototype.forEach.call(
+    document.querySelectorAll(".content .lyrics-list, .content .lyrics-plain, .content .track-list"),
+    bindFoldPlayerScroller
+  );
+  window.addEventListener("resize", function () {
+    if (!isFoldRailViewport()) { resetFoldPlayerBar(); }
+  });
+
+  // ----- Bot UI 15.5: 폴드 접힌 64px 레일 세로 드래그 스크럽 (모바일 하단 탭 바 스와이프와 같은 감각) -----
+  //   .sidebar .nav 위에서 |dy| > 8px 이고 |dy| > |dx| 이면 드래그 시작 → #nav-glass-pill 이 손가락을 따라 내려가고
+  //   손가락 아래 아이콘에 미리보기 강조(.is-scrub-hover) → 놓으면 그 아이콘 탭으로 깔끔하게 스냅한다.
+  //   가로 손짓(|dx| > |dy| * 1.4)은 양보해 오른쪽 스와이프 드로어 열기와 충돌하지 않는다.
+  var FOLD_RAIL_SCRUB_MIN_DY = 8;
+  var FOLD_RAIL_SCRUB_HORIZONTAL = 1.4;
+  var railScrubHoverBtn = null;
+  function foldRailNavButtons() {
+    if (!navEl || !navEl.querySelectorAll) { return []; }
+    return Array.prototype.slice.call(navEl.querySelectorAll(".nav-btn"));
+  }
+  function foldRailScrubNearest(clientY) {
+    var buttons = foldRailNavButtons();
+    var best = null;
+    var bestDist = Infinity;
+    for (var i = 0; i < buttons.length; i++) {
+      var r = buttons[i].getBoundingClientRect();
+      var center = (r.top || 0) + (r.height || 0) / 2;
+      var d = Math.abs(center - clientY);
+      if (d < bestDist) { bestDist = d; best = buttons[i]; }
+    }
+    return best;
+  }
+  function clearFoldRailScrubHover() {
+    if (railScrubHoverBtn && railScrubHoverBtn.classList) {
+      railScrubHoverBtn.classList.remove("is-scrub-hover");
+    }
+    railScrubHoverBtn = null;
+  }
+  function moveFoldRailScrub(scrub, clientY) {
+    if (!navGlassPill) { return; }
+    positionNavGlassPill(clientY);
+    var best = foldRailScrubNearest(clientY);
+    if (best !== railScrubHoverBtn) {
+      clearFoldRailScrubHover();
+      if (best && best.classList) {
+        best.classList.add("is-scrub-hover");
+        railScrubHoverBtn = best;
+      }
+    }
+    scrub.hoverBtn = railScrubHoverBtn;
+  }
+  function endFoldRailScrub(ev, cancelled) {
+    var scrub = railScrub;
+    if (!scrub) { return; }
+    if (ev && ev.pointerId !== undefined && scrub.id !== undefined && ev.pointerId !== scrub.id) { return; }
+    railScrub = null;
+    if (navGlassPill && navGlassPill.classList) { navGlassPill.classList.remove("is-dragging"); }
+    var target = scrub.hoverBtn || railScrubHoverBtn;
+    clearFoldRailScrubHover();
+    if (!scrub.dragging) { return; }
+    if (!cancelled && ev && typeof ev.clientY === "number" && isFinite(ev.clientY)) {
+      target = foldRailScrubNearest(ev.clientY) || target;
+    }
+    var tab = (!cancelled && target && target.getAttribute) ? target.getAttribute("data-tab") : null;
+    if (tab) {
+      suppressNextMtabClick();
+      activateTab(tab);
+    } else if (!cancelled && target && target.click) {
+      // 가사 버튼처럼 data-tab 이 없는 아이콘은 직접 눌러 주고, 뒤따르는 네이티브 click 은 억제한다
+      target.click();
+      suppressNextMtabClick();
+    } else {
+      suppressNextMtabClick();
+    }
+    scheduleNavGlassPill();
+  }
+  if (navEl && navGlassPill) {
+    navEl.addEventListener("pointerdown", function (ev) {
+      railScrub = null;
+      if (!isFoldRailViewport() || foldRailState !== "collapsed") { return; }
+      var root = document.documentElement;
+      if (!root || root.getAttribute("data-fold-rail") !== "collapsed") { return; }
+      if (ev && ev.button !== undefined && ev.button !== 0) { return; }
+      var x = Number(ev && ev.clientX);
+      var y = Number(ev && ev.clientY);
+      if (!isFinite(x) || !isFinite(y)) { return; }
+      railScrub = { id: ev.pointerId, startX: x, startY: y, lastY: y, dragging: false, hoverBtn: null };
+    }, { passive: true });
+    window.addEventListener("pointermove", function (ev) {
+      var scrub = railScrub;
+      if (!scrub) { return; }
+      if (ev && ev.pointerId !== undefined && scrub.id !== undefined && ev.pointerId !== scrub.id) { return; }
+      if (!isFoldRailViewport() || foldRailState !== "collapsed") { railScrub = null; return; }
+      var x = Number(ev && ev.clientX);
+      var y = Number(ev && ev.clientY);
+      if (!isFinite(x) || !isFinite(y)) { return; }
+      var dx = x - scrub.startX;
+      var dy = y - scrub.startY;
+      if (!scrub.dragging) {
+        // 가로 손짓은 스크럽을 포기해 오른쪽 스와이프 드로어 열기와 충돌하지 않는다
+        if (Math.abs(dx) > Math.abs(dy) * FOLD_RAIL_SCRUB_HORIZONTAL) { railScrub = null; return; }
+        if (Math.abs(dy) < FOLD_RAIL_SCRUB_MIN_DY || Math.abs(dy) <= Math.abs(dx)) { return; }
+        scrub.dragging = true;
+        if (navGlassPill.classList) { navGlassPill.classList.add("is-dragging"); }
+      }
+      scrub.lastY = y;
+      moveFoldRailScrub(scrub, y);
+    }, { passive: true });
+    window.addEventListener("pointerup", function (ev) { endFoldRailScrub(ev, false); }, { passive: true });
+    window.addEventListener("pointercancel", function (ev) { endFoldRailScrub(ev, true); }, { passive: true });
+  }
 
   // 스와이프 — 터치가 시작된 요소를 기억해 두었다가 손을 뗄 때 가로 이동이 세로보다 확실히 클 때만 반응한다
   var foldSwipeStart = null;
@@ -12671,6 +12976,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   }
   if (navLyricsBtn) {
     navLyricsBtn.addEventListener("click", function () {
+      if (suppressMtabClick) { return; }
       if (lyrics.fullscreen) { setLyricsFullscreen(false); return; }
       setLyricsFullscreen(true);
     });

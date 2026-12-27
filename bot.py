@@ -71,7 +71,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "15.4"
+DEFAULT_BOT_UI_VERSION = "15.5"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -104,7 +104,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(15.4)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(15.5)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -115,13 +115,13 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 15.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 15.5` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟓.𝟓*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
@@ -4826,7 +4826,7 @@ def extract_startup_channel_id(record: Dict[str, object]) -> Optional[int]:
 
 
 def extract_announced_version(record: Dict[str, object]) -> str:
-    """`.bot_status.json` 에 저장된 '마지막으로 디스코드에 안내한 Bot UI 버전' 을 꺼낸다 (Bot UI 15.4)."""
+    """`.bot_status.json` 에 저장된 '마지막으로 디스코드에 안내한 Bot UI 버전' 을 꺼낸다 (Bot UI 15.4 기능)."""
     if not isinstance(record, dict):
         return ""
     value = record.get("announced_version")
