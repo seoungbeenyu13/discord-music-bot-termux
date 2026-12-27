@@ -131,7 +131,7 @@ LYRICS_QQ_HEADERS = {"Referer": "https://y.qq.com/"}
 LYRICS_TRANSLATE_API_URL = "https://translate.googleapis.com/translate_a/single"
 LYRICS_TRANSLATE_MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 LYRICS_TRANSLATE_GEMINI_URL_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-LYRICS_TRANSLATE_GEMINI_DEFAULT_MODEL = "gemini-2.0-flash"
+LYRICS_TRANSLATE_GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
 LYRICS_TRANSLATE_OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 LYRICS_TRANSLATE_OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
 LYRICS_TRANSLATE_DEEPL_FREE_URL = "https://api-free.deepl.com/v2/translate"
@@ -149,6 +149,38 @@ LYRICS_TRANSLATE_LLM_BATCH_LINES = 80
 LYRICS_TRANSLATE_LLM_BATCH_CHARS = 3600
 LYRICS_TRANSLATE_MYMEMORY_MAX_CHARS = 450
 LYRICS_TRANSLATE_USER_AGENT = "Mozilla/5.0 (Bot UI 16.3 lyrics translation)"
+
+# Bot UI 16.6: YouTube 수동 자막(CC) 가사 소스 — 커버·라이브·가사 영상은 0.00초 싱크 원문 + 사람이 만든 한국어 번역
+#   · yt-dlp 로 수동 자막(subtitles)만 확인한다 (자동 생성 자막 automatic_captions 는 쓰지 않는다)
+#   · ko + 원문(ja → en → 기타)을 시간 겹침으로 짝지어 원문 줄 아래에 사람 번역(tr)을 단다 (translation_provider: "youtube-cc")
+#   · 4초 타임아웃 · 영상 ID별 6시간 LRU 캐시 · 없으면 LRCLIB · NetEase · QQ 로 조용히 폴백
+YT_CC_TIMEOUT_SECONDS = 4.0
+YT_CC_SUBTITLE_FETCH_TIMEOUT_SECONDS = 3.0
+YT_CC_CACHE_TTL_SECONDS = 6 * 60 * 60
+YT_CC_NEGATIVE_CACHE_TTL_SECONDS = 30 * 60
+YT_CC_CACHE_MAX_ENTRIES = 40
+YT_CC_MAX_CAPTION_BYTES = 2 * 1024 * 1024
+YT_CC_USER_AGENT = "Mozilla/5.0 (Bot UI 16.6 youtube cc lyrics)"
+YT_CC_FORMAT_PREFERENCE = ("json3", "vtt", "srv3", "srt", "ttml")
+
+# Bot UI 16.6: 썸네일 same-origin 프록시 (GET /api/thumb?url=...)
+#   YouTube 썸네일 CDN 이 CORS 를 막거나 캔버스가 오염(tainted)돼 전체화면 가사 블러·밝기 감지가 조용히
+#   실패하던 문제를 고친다. 엄격한 SSRF 허용 목록 · 5초 타임아웃 · 3MB 상한 · 6시간 LRU 캐시(32개).
+THUMB_PROXY_ALLOWED_HOSTS = frozenset({
+    "i.ytimg.com",
+    "img.youtube.com",
+    "i9.ytimg.com",
+    "lh3.googleusercontent.com",
+    "yt3.ggpht.com",
+})
+THUMB_PROXY_TIMEOUT_SECONDS = 5.0
+THUMB_PROXY_MAX_BYTES = 3 * 1024 * 1024
+THUMB_PROXY_CACHE_MAX_ENTRIES = 32
+THUMB_PROXY_CACHE_TTL_SECONDS = 6 * 60 * 60
+THUMB_PROXY_CACHE_CONTROL = "public, max-age=21600"
+THUMB_PROXY_MAX_URL_LENGTH = 2048
+THUMB_PROXY_MAX_REDIRECTS = 2
+THUMB_PROXY_USER_AGENT = "Mozilla/5.0 (Bot UI 16.6 thumbnail proxy)"
 
 # Bot UI 14.5: 허용 사용자 이름 캐시 — 봇 재시작 직후 Discord 캐시가 비어 있어도
 # 백그라운드 `fetch_user` 조회로 이름(F2X 등)을 되찾아 캐시에 기억한다 (/api/status 는 기다리지 않음)
@@ -1115,8 +1147,37 @@ def _requester_name(track: Any) -> str:
     return ""
 
 
+_YT_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def extract_youtube_video_id(value: Any) -> str:
+    """Bot UI 16.6: 유튜브 영상 ID(11자) 또는 watch·youtu.be·shorts·embed·live 주소에서 영상 ID만 뽑는다."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if _YT_VIDEO_ID_RE.match(raw):
+        return raw
+    try:
+        parsed = urllib.parse.urlsplit(raw if "://" in raw else "https://" + raw)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").strip().lower()
+    if host == "youtu.be" or host.endswith(".youtu.be"):
+        candidate = parsed.path.strip("/").split("/")[0]
+        return candidate if _YT_VIDEO_ID_RE.match(candidate) else ""
+    if host == "youtube.com" or host.endswith(".youtube.com") or host.endswith("youtube-nocookie.com"):
+        query_v = (urllib.parse.parse_qs(parsed.query).get("v") or [""])[0].strip()
+        if _YT_VIDEO_ID_RE.match(query_v):
+            return query_v
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) >= 2 and parts[0] in ("shorts", "embed", "live", "v"):
+            candidate = parts[1]
+            return candidate if _YT_VIDEO_ID_RE.match(candidate) else ""
+    return ""
+
+
 def serialize_track(track: Any) -> Dict[str, Any]:
-    """대시보드에 내려 줄 곡 정보 (제목·채널·길이·썸네일·신청자)."""
+    """대시보드에 내려 줄 곡 정보 (제목·채널·길이·썸네일·신청자·유튜브 영상 ID)."""
     bot_mod = _bot_module()
     title = _safe_title(getattr(track, "title", None) or "이름 없는 곡")
     uploader = _short_text(getattr(track, "uploader", None) or "", 80) or None
@@ -1147,6 +1208,8 @@ def serialize_track(track: Any) -> Dict[str, Any]:
         "thumbnail": _safe_http_url(getattr(track, "thumbnail", None)),
         "requester": _requester_name(track) or None,
         "is_live": is_live,
+        # Bot UI 16.6: YouTube 수동 자막(CC) 가사 소스가 영상을 바로 찾도록 영상 ID를 함께 내려 준다
+        "video_id": extract_youtube_video_id(getattr(track, "webpage_url", None)) or None,
     }
 
 
@@ -4170,6 +4233,9 @@ def parse_lyrics_query(title: Any, artist: Any = "") -> Tuple[str, str]:
         track_name, embedded_artist = cleaned, ""
     artist_name = embedded_artist or clean_lyrics_artist(artist)
     track_name = _LYRICS_FEAT_RE.sub("", track_name).strip()
+    # Bot UI 16.6: 곡명·아티스트 끝에 붙은 유튜브 잡음 낱말(한국어 · 블러 · MV · HD · 4K …)을 걷어 낸다
+    track_name = _lyrics_strip_trailing_noise_tokens(track_name) or track_name
+    artist_name = _lyrics_strip_trailing_noise_tokens(artist_name) or artist_name
     return track_name[:LYRICS_MAX_QUERY_LENGTH], artist_name[:LYRICS_MAX_QUERY_LENGTH]
 
 
@@ -4227,6 +4293,68 @@ def _lyrics_split_artist_song(cleaned: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+# Bot UI 16.6: `아티스트 - 곡명` 처럼 보이지만 실제로는 `곡명(원제) - 업로더·번역 태그` 로 뒤집힌 유튜브 제목
+#   예: `신의 뜻대로 (神のまにまに) - 레루리리 한국어 (가사/발음/해석) 블러 MV` (업로더 우타이노)
+#   → 왼쪽의 일본어 원제 神のまにまに 를 곡명으로, 오른쪽의 잡음 태그를 걷어 낸 레루리리를 아티스트로 우선 검색
+_LYRICS_TRAILING_NOISE_TOKEN_RE = re.compile(
+    r"(?:^|\s+)(?:한국어|블러|mv|m/v|pv|full|hd|fhd|uhd|4k|8k|official|audio|가사|번역|발음|해석|자막|커버|cover|live|라이브|lyrics?)\s*$",
+    re.IGNORECASE,
+)
+_LYRICS_BARE_NOISE_KEYWORDS = ("한국어", "블러", "가사", "발음", "해석", "번역", "자막")
+_LYRICS_BARE_NOISE_TOKENS = frozenset({
+    "mv", "pv", "official", "audio", "4k", "hd", "fhd", "uhd", "8k", "full",
+    "lyrics", "lyric", "cover", "live",
+})
+
+
+def _lyrics_strip_trailing_noise_tokens(text: Any) -> str:
+    """`레루리리 한국어 블러 MV` → `레루리리` — 끝에 붙은 유튜브 잡음 낱말을 반복해서 걷어 낸다."""
+    value = _LYRICS_SPACE_RE.sub(" ", str(text or "")).strip()
+    while value:
+        updated = _LYRICS_TRAILING_NOISE_TOKEN_RE.sub("", value).strip()
+        if updated == value:
+            break
+        value = updated
+    return value
+
+
+def _lyrics_strip_all_brackets(text: str) -> str:
+    pieces: List[str] = []
+    last = 0
+    for start, end, _inner in _lyrics_top_level_brackets(text):
+        pieces.append(text[last:start])
+        pieces.append(" ")
+        last = end
+    pieces.append(text[last:])
+    return "".join(pieces)
+
+
+def _lyrics_side_has_bare_youtube_noise(text: Any) -> bool:
+    """괄호 밖에 붙은 유튜브 잡음 태그(한국어 · 블러 · MV …)가 있는지 — 괄호 속 (가사/Lyrics) 는 제외한다."""
+    lowered = _LYRICS_SPACE_RE.sub(" ", _lyrics_strip_all_brackets(str(text or ""))).strip().lower()
+    if not lowered:
+        return False
+    if any(keyword in lowered for keyword in _LYRICS_BARE_NOISE_KEYWORDS):
+        return True
+    tokens = [token for token in _LYRICS_TOKEN_SPLIT_RE.split(lowered) if token]
+    return any(token in _LYRICS_BARE_NOISE_TOKENS for token in tokens)
+
+
+def _lyrics_artist_song_is_swapped(left: Any, right: Any) -> bool:
+    """`아티스트 - 곡명` 처럼 보이지만 실제로는 `곡명(원제) - 업로더·번역 태그` 로 뒤집힌 제목인지 판별한다.
+
+    - 왼쪽에 일본어 원제(가나·한자)가 들어 있으면 (예: `신의 뜻대로 (神のまにまに) - 레루리리 …`) 왼쪽이 곡명이다
+    - 오른쪽 괄호 밖에 유튜브 잡음 태그(한국어 · 블러 · 가사 · MV …)가 붙어 있으면 오른쪽은 아티스트가 아니다
+    """
+    left_text = str(left or "").strip()
+    right_text = str(right or "").strip()
+    if not left_text or not right_text:
+        return False
+    if _lyrics_has_japanese(left_text):
+        return True
+    return _lyrics_side_has_bare_youtube_noise(right_text)
+
+
 def build_lyrics_query_candidates(title: Any, artist: Any = "") -> List[Tuple[str, str]]:
     """Bot UI 15.5/16.3/16.4: 제목에서 원곡 제목·작곡가를 꺼내 가사 검색 후보를 우선순위대로 만든다.
 
@@ -4265,6 +4393,51 @@ def build_lyrics_query_candidates(title: Any, artist: Any = "") -> List[Tuple[st
     artist_song_form = artist_song_split is not None
     artist_part_text, song_part_text = artist_song_split if artist_song_split else ("", "")
     artist_part_norm = _lyrics_title_norm(artist_part_text) if artist_song_form else ""
+    # Bot UI 16.6: 왼쪽에 일본어 원제가 있거나 오른쪽에 잡음 태그가 붙은 뒤집힌 `곡명 - 업로더` 제목
+    swapped_form = bool(
+        artist_song_form and _lyrics_artist_song_is_swapped(artist_part_text, song_part_text)
+    )
+
+    if swapped_form:
+        swapped_song_text = artist_part_text
+        swapped_artist_text = _lyrics_strip_trailing_noise_tokens(
+            _strip_lyrics_edge_decor(song_part_text)
+        )
+        swapped_jp: List[Tuple[str, str]] = []
+        swapped_paren: List[Tuple[str, str]] = []
+        for inner in _lyrics_parenthetical_texts(swapped_song_text):
+            pair_parts = _LYRICS_PAREN_PAIR_SPLIT_RE.split(inner, maxsplit=1)
+            if len(pair_parts) == 2:
+                pair_title, pair_artist = pair_parts[0].strip(), pair_parts[1].strip()
+                if pair_title and pair_artist and (_lyrics_has_japanese(pair_title) or _lyrics_has_japanese(pair_artist)):
+                    swapped_jp.append((
+                        _lyrics_original_title_form(pair_title) or pair_title,
+                        _lyrics_original_artist_form(pair_artist) or pair_artist,
+                    ))
+                elif pair_title:
+                    swapped_paren.append((pair_title, pair_artist))
+            else:
+                orig_title = _lyrics_original_title_form(inner)
+                if orig_title and _lyrics_has_japanese(orig_title):
+                    swapped_jp.append((orig_title, ""))
+                elif orig_title:
+                    swapped_paren.append((orig_title, ""))
+        swapped_main_title = _lyrics_original_title_form(swapped_song_text) or swapped_song_text
+        # Bot UI 16.6: 神のまにまに 같은 일본어 원제를 Candidate #0 으로 올린다
+        for jp_title, jp_artist in swapped_jp:
+            if swapped_artist_text:
+                _add(jp_title, swapped_artist_text)
+            if jp_artist:
+                _add(jp_title, jp_artist)
+            _add(jp_title, "")
+        if swapped_main_title:
+            if swapped_artist_text:
+                _add(swapped_main_title, swapped_artist_text)
+            _add(swapped_main_title, "")
+        for paren_title, paren_artist in swapped_paren:
+            if swapped_artist_text:
+                _add(paren_title, swapped_artist_text)
+            _add(paren_title, paren_artist)
 
     def _is_artist_name_only(text: Any) -> bool:
         """이 텍스트가 `아티스트 - 곡명` 의 아티스트 부분(그 괄호 속 별칭 포함)뿐인지."""
@@ -4307,9 +4480,11 @@ def build_lyrics_query_candidates(title: Any, artist: Any = "") -> List[Tuple[st
         # Bot UI 16.4: `아티스트 - 곡명` 이면 곡명(song)만 곡명 자리에 둔 후보만 낸다 —
         # `(곡명, 아티스트)` · `(곡명, 아티스트 별칭)` · `(곡명, 업로더)` · `(곡명, '')` 순서
         song_title = _strip_lyrics_edge_decor(_LYRICS_FEAT_RE.sub("", song_part_text).strip())
+        song_title = _lyrics_strip_trailing_noise_tokens(song_title) or song_title
         raw_artist_part = artist_part_text.strip()
         artist_aliases: List[str] = []
         outer_artist = _LYRICS_SPACE_RE.sub(" ", _LYRICS_BRACKET_RE.sub(" ", raw_artist_part)).strip()
+        outer_artist = _lyrics_strip_trailing_noise_tokens(outer_artist) or outer_artist
         if outer_artist:
             artist_aliases.append(outer_artist)
         for inner in re.findall(r"[\[\(\{【]([^\[\]\(\)\{\}【】]*)[\]\)\}】]", raw_artist_part):
@@ -4438,11 +4613,24 @@ class LyricsCache:
 
 _LYRICS_CACHE = LyricsCache()
 
+# Bot UI 16.6: YouTube 수동 자막(CC) 가사 캐시 — 영상 ID별 최대 40개 LRU · 찾음 6시간 · 없음 30분
+_YT_CC_CACHE = LyricsCache(max_entries=YT_CC_CACHE_MAX_ENTRIES)
+
 
 def clear_lyrics_cache() -> None:
     """테스트·재시작용 — 메모리 가사 캐시를 비운다."""
     _LYRICS_CACHE.clear()
     _LYRICS_ALT_CACHE.clear()
+    _YT_CC_CACHE.clear()
+
+
+def clear_youtube_cc_cache() -> None:
+    """테스트·재시작용 — YouTube 수동 자막 가사 캐시를 비운다."""
+    _YT_CC_CACHE.clear()
+
+
+def youtube_cc_cache_size() -> int:
+    return len(_YT_CC_CACHE)
 
 
 def lyrics_cache_size() -> int:
@@ -5338,20 +5526,25 @@ def _lyrics_candidate_fingerprint(payload: Dict[str, Any]) -> str:
 
 
 async def _lookup_all_lyrics_candidates(
-    candidates: Sequence[Tuple[str, str]], duration: Optional[float]
+    candidates: Sequence[Tuple[str, str]], duration: Optional[float], video_id: Any = None
 ) -> List[Dict[str, Any]]:
-    """Bot UI 16.2: LRCLIB → NetEase → QQ × 제목 후보에서 찾은 가사 후보를 전부 모아 순위를 매긴다.
+    """Bot UI 16.2/16.6: LRCLIB → NetEase → QQ × 제목 후보 + YouTube 수동 자막(CC)에서 가사 후보를 전부 모아 순위를 매긴다.
 
-    정렬: 싱크 가사 우선 → 재생 길이 근접 순위(±2.5 · ±6 · ±15 · ±25초 · 그 밖) → 소스 순서(LRCLIB → NetEase → QQ)
+    정렬: 싱크 가사 우선 → 재생 길이 근접 순위(±2.5 · ±6 · ±15 · ±25초 · 그 밖) → 소스 순서(YouTube 자막 → LRCLIB → NetEase → QQ)
     → 제목 후보 순서. 같은 소스에서 같은 가사가 여러 번 나오면 앞 12줄 지문으로 한 번만 남긴다.
+    YouTube 수동 자막은 ANY 유튜브 영상의 '다른 가사' 후보로 포함된다 (영상 ID가 있을 때만).
     """
     usable = [(t, a) for (t, a) in candidates if t][:LYRICS_CANDIDATES_MAX]
     if not usable:
         return []
-    source_order = {"lrclib": 0, "netease": 1, "qq": 2}
+    source_order = {"youtube-cc": 0, "lrclib": 1, "netease": 2, "qq": 3}
     found: List[Dict[str, Any]] = []
     seen: Set[str] = set()
     deadline = time.monotonic() + LYRICS_ALT_ENUM_BUDGET_SECONDS
+    vid = extract_youtube_video_id(video_id)
+    cc_task: Optional[asyncio.Task] = (
+        asyncio.ensure_future(fetch_youtube_cc_lyrics(vid, duration=duration)) if vid else None
+    )
     for lookup in (_lookup_lyrics, _lookup_lyrics_netease, _lookup_lyrics_qq):
         for cand_title, cand_artist in usable:
             if time.monotonic() >= deadline:
@@ -5359,6 +5552,8 @@ async def _lookup_all_lyrics_candidates(
             try:
                 result = await lookup(cand_title, cand_artist, duration)
             except asyncio.CancelledError:
+                if cc_task is not None and not cc_task.done():
+                    cc_task.cancel()
                 raise
             except Exception:
                 logger.debug(
@@ -5372,6 +5567,18 @@ async def _lookup_all_lyrics_candidates(
                 continue
             seen.add(fingerprint)
             found.append(result)
+    if cc_task is not None:
+        try:
+            cc_result = await cc_task
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            cc_result = None
+        if isinstance(cc_result, dict) and cc_result.get("found"):
+            fingerprint = _lyrics_candidate_fingerprint(cc_result)
+            if fingerprint not in seen:
+                seen.add(fingerprint)
+                found.append(cc_result)
     found.sort(
         key=lambda item: (
             0 if item.get("synced") else 1,
@@ -5438,19 +5645,20 @@ def _parse_lyrics_alt(value: Any) -> Optional[int]:
 
 
 async def _fetch_lyrics_alternate(
-    title: Any, artist: Any, duration: Any, alt: int
+    title: Any, artist: Any, duration: Any, alt: int, video_id: Any = None
 ) -> Dict[str, Any]:
-    """Bot UI 16.2: `alt=N` — 모든 소스의 후보를 순위대로 늘어놓고 N번째(순환)를 돌려준다."""
+    """Bot UI 16.2/16.6: `alt=N` — 모든 소스(+YouTube 수동 자막)의 후보를 순위대로 늘어놓고 N번째(순환)를 돌려준다."""
     track_name, artist_name = parse_lyrics_query(title, artist)
     if not track_name:
         return _empty_lyrics_result()
     dur = coerce_lyrics_duration(duration)
-    key = lyrics_cache_key(track_name, artist_name, dur)
+    vid = extract_youtube_video_id(video_id)
+    key = lyrics_cache_key(track_name, artist_name, dur) + (("|yt:" + vid) if vid else "")
     ranked = _LYRICS_ALT_CACHE.get(key)
     if ranked is None:
         candidates = build_lyrics_query_candidates(title, artist)
         try:
-            ranked = await _lookup_all_lyrics_candidates(candidates, dur)
+            ranked = await _lookup_all_lyrics_candidates(candidates, dur, video_id=vid or None)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -5470,13 +5678,15 @@ async def _fetch_lyrics_alternate(
 
 
 async def fetch_lyrics(
-    title: Any, artist: Any = "", duration: Any = None, alt: Any = None
+    title: Any, artist: Any = "", duration: Any = None, alt: Any = None, video_id: Any = None
 ) -> Dict[str, Any]:
-    """Bot UI 15.0/16.2: 곡 제목·아티스트·길이로 싱크 가사(LRC) 또는 일반 가사를 찾는다.
+    """Bot UI 15.0/16.2/16.6: 곡 제목·아티스트·길이(+유튜브 영상 ID)로 싱크 가사(LRC) 또는 일반 가사를 찾는다.
 
     LRCLIB → NetEase Cloud Music → QQ Music 순서의 무료·API 키 없는 멀티소스 폴백이며
     반환 모양은 항상 `{ ok, found, synced, lines: [{time, text}], plain, source }`
-    (`source` 는 실제로 찾은 소스: "lrclib" · "netease" · "qq").
+    (`source` 는 실제로 찾은 소스: "youtube-cc" · "lrclib" · "netease" · "qq"").
+    Bot UI 16.6: 유튜브 영상 ID가 있고 커버·라이브·가사 영상 제목이면 YouTube 수동 자막(CC)을 최우선으로 보고,
+    자막이 없거나 4초 안에 못 받으면 LRCLIB · NetEase · QQ 로 조용히 폴백한다.
     각 요청 4초 타임아웃 · 타임아웃·네트워크 오류에서도 예외를 던지지 않고
     `{ ok: True, found: False }` 를 돌려준다. 결과는 메모리 LRU 캐시(최대 60개 · 찾음 6시간 · 못 찾음 30분)에
     저장해 가사 서버를 반복 호출하지 않는다.
@@ -5484,23 +5694,55 @@ async def fetch_lyrics(
     (응답에 candidate_index · candidate_count · candidate_next_index 포함).
     """
     alt_index = _parse_lyrics_alt(alt)
+    vid = extract_youtube_video_id(video_id)
     if alt_index is not None:
-        return await _fetch_lyrics_alternate(title, artist, duration, alt_index)
+        return await _fetch_lyrics_alternate(title, artist, duration, alt_index, video_id=vid or None)
     track_name, artist_name = parse_lyrics_query(title, artist)
     if not track_name:
         return _empty_lyrics_result()
     dur = coerce_lyrics_duration(duration)
-    key = lyrics_cache_key(track_name, artist_name, dur)
+    key = lyrics_cache_key(track_name, artist_name, dur) + (("|yt:" + vid) if vid else "")
     cached = _LYRICS_CACHE.get(key)
     if cached is not None:
         return cached
     candidates = build_lyrics_query_candidates(title, artist)
+    lookup_task: Optional[asyncio.Task] = None
+    cc_task: Optional[asyncio.Task] = None
     try:
-        result = await _lookup_lyrics_candidates(candidates, dur)
+        if vid and is_youtube_cc_priority_title(title):
+            # Bot UI 16.6: 커버·라이브·가사 영상은 YouTube 수동 자막(0.00초 싱크 + 사람 한국어 번역)을 최우선으로 본다.
+            #   자막 조회(≤4초)와 LRCLIB·NetEase·QQ 조회를 동시에 띄워 두고, 자막이 없으면 돌려 놓은 결과를 그대로 쓴다.
+            cc_task = asyncio.ensure_future(fetch_youtube_cc_lyrics(vid, duration=dur))
+            lookup_task = asyncio.ensure_future(_lookup_lyrics_candidates(candidates, dur))
+            cc_payload = await cc_task
+            if isinstance(cc_payload, dict) and cc_payload.get("found"):
+                lookup_task.cancel()
+                try:
+                    await lookup_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                result = cc_payload
+            else:
+                result = await lookup_task
+        else:
+            result = await _lookup_lyrics_candidates(candidates, dur)
+            if not result.get("found") and vid:
+                # Bot UI 16.6: 커버·라이브 제목이 아니어도 유튜브 영상에 수동 자막이 있으면 마지막 폴백으로 확인한다
+                cc_payload = await fetch_youtube_cc_lyrics(vid, duration=dur)
+                if isinstance(cc_payload, dict) and cc_payload.get("found"):
+                    result = cc_payload
     except asyncio.CancelledError:
+        if lookup_task is not None and not lookup_task.done():
+            lookup_task.cancel()
+        if cc_task is not None and not cc_task.done():
+            cc_task.cancel()
         raise
     except Exception:
         logger.debug("가사 조회 중 오류(무시)", exc_info=True)
+        if lookup_task is not None and not lookup_task.done():
+            lookup_task.cancel()
+        if cc_task is not None and not cc_task.done():
+            cc_task.cancel()
         result = _empty_lyrics_result()
     # Bot UI 16.5: 한국어 곡명으로 세 소스 모두 0건이면 곡명을 영어로 번역해 영문 제목으로 한 번 더 찾는다.
     #   · 곡명에 한글이 있고 괄호에 영문 별칭이 이미 없는 경우만
@@ -5524,6 +5766,516 @@ async def fetch_lyrics(
     ttl = LYRICS_CACHE_TTL_SECONDS if result.get("found") else LYRICS_NEGATIVE_CACHE_TTL_SECONDS
     _LYRICS_CACHE.put(key, result, ttl)
     return _copy_lyrics_payload(result)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 16.6: YouTube 수동 자막(CC) 가사 소스 — 0.00초 싱크 + 사람이 만든 한국어 번역
+#   · 커버·라이브·MV·가사 영상 제목이면 LRCLIB · NetEase · QQ 보다 먼저 YouTube 수동 자막을 확인
+#   · 자동 생성 자막(automatic_captions)은 가사로 쓰지 않는다 — 사람이 올린 subtitles 만
+#   · 원문(ja → en → 기타) + ko 사람 번역이 같이 있으면 시간 겹침으로 짝지어 원문 줄 아래 tr 로 단다
+#     (translation_provider: "youtube-cc" — 기계 번역을 전혀 거치지 않는 사람 번역)
+#   · 모든 유튜브 영상의 '다른 가사'(?alt=N) 후보에도 포함된다
+# ---------------------------------------------------------------------------
+_YT_CC_PRIORITY_LATIN_RE = re.compile(
+    r"(?<![a-z0-9])(?:cover|live|mv|3d|lyrics?|ver\.?|acoustic|remix)(?![a-z0-9])", re.IGNORECASE
+)
+_YT_CC_PRIORITY_SUBSTRINGS = ("커버", "라이브", "가사", "불러보았다", "歌ってみた")
+_YT_CC_TAG_RE = re.compile(r"<[^>]*>")
+_YT_CC_ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
+_YT_CC_TIMESTAMP_RE = re.compile(r"(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[.,](\d{1,3})")
+_YT_CC_CREDIT_RE = re.compile(
+    r"^\s*(?:자막\s*제작|자막\s*번역|자막\s*편집|자막\s*제공|번역\s*[:：\-–]|자막\s*[:：\-–]|제작\s*[:：\-–]|제공\s*[:：\-–]|"
+    r"subtitle[s]?\s+by|translated\s+by|caption[s]?\s+by|translation\s+by|credit[s]?\b)",
+    re.IGNORECASE,
+)
+_YT_CC_NOISE_TEXT_RE = re.compile(
+    r"^[\[\(（【]\s*(?:music|음악|박수|applause|laughter|웃음|silence|박수 소리|환호|cheering)\s*[\]\)）】]$",
+    re.IGNORECASE,
+)
+_YT_CC_WORD_CHAR_RE = re.compile(r"[0-9A-Za-z\uac00-\ud7a3\u3040-\u30ff\u4e00-\u9fff]")
+
+
+def is_youtube_cc_priority_title(title: Any) -> bool:
+    """Bot UI 16.6: 커버·라이브·MV·가사 영상처럼 YouTube 수동 자막(CC)을 먼저 볼 제목인지 판별한다.
+
+    키워드: cover · 커버 · live · 라이브 · 3d · mv · 가사 · lyrics · ver. · acoustic · remix ·
+    불러보았다 · 歌ってみた · 【…】 괄호. 영문 키워드는 단어 경계로만 매칭한다 (discover · deliver 오탐 방지).
+    """
+    text = str(title or "").strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    if "【" in text or "】" in text:
+        return True
+    if any(token in lowered for token in _YT_CC_PRIORITY_SUBSTRINGS):
+        return True
+    return bool(_YT_CC_PRIORITY_LATIN_RE.search(lowered))
+
+
+def _yt_cc_clean_text(raw: Any) -> str:
+    """자막 큐 글자에서 HTML 엔티티 · <c>/<00:00:01.000> 태그 · ASS 태그를 걷어 낸다."""
+    text = html.unescape(str(raw or ""))
+    text = text.replace("\u200b", "").replace("\ufeff", "").replace("\u00a0", " ")
+    text = _YT_CC_TAG_RE.sub("", text)
+    text = _YT_CC_ASS_TAG_RE.sub("", text)
+    return _LYRICS_SPACE_RE.sub(" ", text).strip()
+
+
+def _yt_cc_is_noise_text(text: str) -> bool:
+    """자막 제작·번역 크레딧 줄, 기호만 있는 줄, [Music] 같은 효과음 표시는 가사가 아니므로 버린다."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return True
+    if _YT_CC_CREDIT_RE.match(cleaned) or _LYRICS_CREDIT_LINE_RE.match(cleaned):
+        return True
+    if not _YT_CC_WORD_CHAR_RE.search(cleaned):
+        return True
+    if _YT_CC_NOISE_TEXT_RE.match(cleaned):
+        return True
+    return False
+
+
+def _yt_cc_parse_timestamp(text: str) -> Optional[float]:
+    match = _YT_CC_TIMESTAMP_RE.search(str(text or ""))
+    if not match:
+        return None
+    hours = int(match.group(1) or 0)
+    minutes = int(match.group(2))
+    seconds = int(match.group(3))
+    frac_raw = (match.group(4) or "").ljust(3, "0")[:3]
+    return hours * 3600 + minutes * 60 + seconds + int(frac_raw) / 1000.0
+
+
+def _yt_cc_parse_vtt_or_srt(raw_text: Any) -> List[Dict[str, Any]]:
+    """WebVTT 또는 SRT 자막 원문을 `[{start, end, text}]` 큐 목록으로 바꾼다."""
+    text = str(raw_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip():
+        return []
+    cues: List[Dict[str, Any]] = []
+    for block in re.split(r"\n\s*\n", text):
+        lines = [ln.strip().lstrip("\ufeff") for ln in block.split("\n") if ln.strip() != ""]
+        if not lines:
+            continue
+        timing_idx = -1
+        for i, ln in enumerate(lines):
+            if "-->" in ln:
+                timing_idx = i
+                break
+        if timing_idx < 0:
+            continue
+        left, _, right = lines[timing_idx].partition("-->")
+        start = _yt_cc_parse_timestamp(left)
+        end = _yt_cc_parse_timestamp(right)
+        if start is None:
+            continue
+        if end is None or end < start:
+            end = start
+        body_lines: List[str] = []
+        for ln in lines[timing_idx + 1:]:
+            if "-->" in ln:
+                break
+            cleaned = _yt_cc_clean_text(ln)
+            if cleaned:
+                body_lines.append(cleaned)
+        cue_text = " ".join(body_lines).strip()
+        if _yt_cc_is_noise_text(cue_text):
+            continue
+        cues.append({"start": round(start, 3), "end": round(end, 3), "text": cue_text})
+    return cues
+
+
+def _yt_cc_parse_json3(data: Any) -> List[Dict[str, Any]]:
+    """YouTube timedtext JSON3(`{"events":[{"tStartMs","dDurationMs","segs":[{"utf8"}]}]}`) 파서."""
+    events = data.get("events") if isinstance(data, dict) else None
+    if not isinstance(events, list):
+        return []
+    cues: List[Dict[str, Any]] = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        segs = event.get("segs")
+        if not isinstance(segs, list):
+            continue
+        start_ms = event.get("tStartMs")
+        if not isinstance(start_ms, (int, float)) or isinstance(start_ms, bool):
+            continue
+        dur_ms = event.get("dDurationMs")
+        if not isinstance(dur_ms, (int, float)) or isinstance(dur_ms, bool) or dur_ms < 0:
+            dur_ms = 0
+        parts: List[str] = []
+        for seg in segs:
+            if isinstance(seg, dict) and isinstance(seg.get("utf8"), str):
+                parts.append(seg["utf8"])
+        cleaned = _yt_cc_clean_text("".join(parts).replace("\n", " "))
+        if _yt_cc_is_noise_text(cleaned):
+            continue
+        start = max(0.0, float(start_ms) / 1000.0)
+        end = max(start, float(start_ms + dur_ms) / 1000.0)
+        cues.append({"start": round(start, 3), "end": round(end, 3), "text": cleaned})
+    return cues
+
+
+def _yt_cc_dedupe_cues(cues: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """같은 문장이 겹쳐 반복되는 자막 큐(롤링 캡션·중복 큐)를 하나로 합치고 시작 시각 순으로 정렬한다."""
+    cleaned: List[Dict[str, Any]] = []
+    for cue in cues or []:
+        if not isinstance(cue, dict):
+            continue
+        text = str(cue.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start = max(0.0, float(cue.get("start") or 0.0))
+            end = float(cue.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(start):
+            continue
+        if not math.isfinite(end) or end < start:
+            end = start
+        cleaned.append({"start": round(start, 3), "end": round(end, 3), "text": text})
+    cleaned.sort(key=lambda item: item["start"])
+    result: List[Dict[str, Any]] = []
+    for cue in cleaned:
+        if result and _normalize_lyrics_echo(result[-1]["text"]) == _normalize_lyrics_echo(cue["text"]):
+            result[-1]["end"] = round(max(result[-1]["end"], cue["end"]), 3)
+            continue
+        result.append(cue)
+    return result
+
+
+def parse_youtube_captions(raw: Any, fmt: str = "") -> List[Dict[str, Any]]:
+    """Bot UI 16.6: YouTube 수동 자막 원문(JSON3 · WebVTT · SRT)을 `[{start, end, text}]` 큐 목록으로 파싱한다.
+
+    - HTML/포맷 태그(`<c>`, `<00:00:01.000>`, `{\\an8}`)를 걷어 내고 HTML 엔티티를 풀어 준다
+    - `자막 제작:` 같은 크레딧 줄 · 기호만 있는 줄 · [Music] 표시는 버린다
+    - 시간 순 정렬 후 연속으로 같은 문장이 반복되는 겹침 큐는 하나로 합친다
+    """
+    cues: List[Dict[str, Any]] = []
+    fmt_hint = str(fmt or "").strip().lower()
+    if isinstance(raw, (dict, list)):
+        cues = _yt_cc_parse_json3(raw)
+    else:
+        text = str(raw or "").strip()
+        if not text:
+            return []
+        if fmt_hint == "json3" or text.startswith("{") or text.startswith("["):
+            try:
+                data = json.loads(text)
+            except (ValueError, TypeError):
+                data = None
+            if data is not None:
+                cues = _yt_cc_parse_json3(data)
+        if not cues:
+            cues = _yt_cc_parse_vtt_or_srt(text)
+    return _yt_cc_dedupe_cues(cues)
+
+
+def pair_youtube_captions(
+    original_cues: Sequence[Dict[str, Any]], korean_cues: Sequence[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Bot UI 16.6: 원문(ja/en) 자막 큐와 한국어 사람 번역(ko) 큐를 시간 겹침으로 1:1 짝지어 `tr` 을 단다.
+
+    먼저 시간 겹침이 가장 큰 쌍부터 선택하고, 겹침이 없어도 시작 시각 차이가 1.5초 이내면 짝으로 본다.
+    번역문이 원문과 똑같은 에코면 tr 을 달지 않는다.
+    """
+    orig = _yt_cc_dedupe_cues(original_cues)
+    ko = _yt_cc_dedupe_cues(korean_cues)
+    lines: List[Dict[str, Any]] = [{"time": cue["start"], "text": cue["text"]} for cue in orig]
+    if not lines or not ko:
+        return lines
+    overlap_pairs: List[Tuple[float, int, int]] = []
+    for i, oc in enumerate(orig):
+        for j, kc in enumerate(ko):
+            overlap = min(oc["end"], kc["end"]) - max(oc["start"], kc["start"])
+            if overlap > 0.05:
+                overlap_pairs.append((overlap, i, j))
+    overlap_pairs.sort(key=lambda item: (-item[0], item[1], item[2]))
+    used_orig: Set[int] = set()
+    used_ko: Set[int] = set()
+    for _overlap, i, j in overlap_pairs:
+        if i in used_orig or j in used_ko:
+            continue
+        used_orig.add(i)
+        used_ko.add(j)
+        tr_text = str(ko[j]["text"]).strip()
+        if tr_text and _normalize_lyrics_echo(tr_text) != _normalize_lyrics_echo(lines[i]["text"]):
+            lines[i]["tr"] = tr_text
+    for i, oc in enumerate(orig):
+        if i in used_orig:
+            continue
+        best_j = -1
+        best_diff = 1.5
+        for j, kc in enumerate(ko):
+            if j in used_ko:
+                continue
+            diff = abs(float(kc["start"]) - float(oc["start"]))
+            if diff <= best_diff:
+                best_diff = diff
+                best_j = j
+        if best_j >= 0:
+            used_orig.add(i)
+            used_ko.add(best_j)
+            tr_text = str(ko[best_j]["text"]).strip()
+            if tr_text and _normalize_lyrics_echo(tr_text) != _normalize_lyrics_echo(lines[i]["text"]):
+                lines[i]["tr"] = tr_text
+    return lines
+
+
+def _yt_cc_base_lang(lang: Any) -> str:
+    code = str(lang or "").strip().lower().replace("_", "-")
+    if not code:
+        return ""
+    if code.startswith("ja"):
+        return "ja"
+    if code.startswith("en"):
+        return "en"
+    if code.startswith("zh"):
+        return "zh-CN"
+    if code.startswith("ko"):
+        return "ko"
+    return ""
+
+
+def build_youtube_cc_payload(
+    original_cues: Sequence[Dict[str, Any]],
+    korean_cues: Sequence[Dict[str, Any]],
+    *,
+    original_lang: str = "",
+    ko_lang: str = "",
+    duration: Any = None,
+) -> Dict[str, Any]:
+    """Bot UI 16.6: 원문·한국어 사람 자막 큐를 가사 응답 `{ok, found, synced, lines, plain, source: "youtube-cc"}` 로 만든다.
+
+    - 원문 + ko 둘 다 → 원문 줄 아래 사람 번역 tr · translation_provider: "youtube-cc"
+    - ko 만 → 한국어 싱크 가사만 (이미 한국어라 번역 불필요)
+    - 원문만 → 원문 싱크 가사만 (기계 번역은 사용자가 [번역] 을 켤 때만 attach_lyrics_translation 이 단다)
+    """
+    orig = _yt_cc_dedupe_cues(original_cues)
+    ko = _yt_cc_dedupe_cues(korean_cues)
+    dur = coerce_lyrics_duration(duration)
+    if orig and ko:
+        lines = pair_youtube_captions(orig, ko)
+        plain = "\n".join(line["text"] for line in lines)
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "found": True,
+            "synced": bool(lines),
+            "lines": lines,
+            "plain": plain,
+            "source": "youtube-cc",
+            "duration": dur,
+            "cc_lang": original_lang or "original",
+            "detected_lang": _yt_cc_base_lang(original_lang) or detect_lyrics_language(plain),
+        }
+        has_tr = any(str(line.get("tr") or "").strip() for line in lines)
+        if has_tr:
+            payload["translated"] = True
+            payload["target_lang"] = LYRICS_TRANSLATE_TARGET
+            payload["translation_provider"] = "youtube-cc"
+        return payload
+    if ko:
+        lines = [{"time": cue["start"], "text": cue["text"]} for cue in ko]
+        return {
+            "ok": True,
+            "found": True,
+            "synced": bool(lines),
+            "lines": lines,
+            "plain": "\n".join(line["text"] for line in lines),
+            "source": "youtube-cc",
+            "duration": dur,
+            "cc_lang": ko_lang or "ko",
+            "detected_lang": "ko",
+        }
+    if orig:
+        lines = [{"time": cue["start"], "text": cue["text"]} for cue in orig]
+        plain = "\n".join(line["text"] for line in lines)
+        return {
+            "ok": True,
+            "found": True,
+            "synced": bool(lines),
+            "lines": lines,
+            "plain": plain,
+            "source": "youtube-cc",
+            "duration": dur,
+            "cc_lang": original_lang or "",
+            "detected_lang": _yt_cc_base_lang(original_lang) or detect_lyrics_language(plain),
+        }
+    return _empty_lyrics_result("youtube-cc")
+
+
+def _yt_cc_pick_subtitle_format(subtitles: Any, lang: str) -> Dict[str, str]:
+    """yt-dlp `subtitles[lang]` 형식 목록에서 가장 읽기 좋은 형식(json3 > vtt > srv3 > srt > ttml) 하나를 고른다."""
+    formats = subtitles.get(lang) if isinstance(subtitles, dict) else None
+    if not isinstance(formats, list):
+        return {}
+    by_ext: Dict[str, Dict[str, str]] = {}
+    for item in formats:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        ext = str(item.get("ext") or "").strip().lower()
+        if url and ext not in by_ext:
+            by_ext[ext] = {"url": url, "ext": ext}
+    for ext in YT_CC_FORMAT_PREFERENCE:
+        if ext in by_ext:
+            return by_ext[ext]
+    if by_ext:
+        return by_ext[next(iter(by_ext))]
+    return {}
+
+
+def _youtube_cc_probe_subtitles(video_id: str) -> Dict[str, Dict[str, str]]:
+    """Bot UI 16.6: yt-dlp 로 영상의 **수동 자막(subtitles)** URL 목록만 읽는다 (블로킹 · asyncio.to_thread 에서 호출).
+
+    자동 생성 자막(automatic_captions)은 음성 인식이라 가사로 쓰지 않는다. 실패하면 빈 dict.
+    """
+    try:
+        import yt_dlp
+    except Exception:
+        return {}
+    options = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "ignoreconfig": True,
+        "nocheckcertificate": True,
+        "socket_timeout": 3,
+    }
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info("https://www.youtube.com/watch?v=" + video_id, download=False)
+    except Exception:
+        logger.debug("YouTube 자막 목록 조회 실패(무시): %s", video_id, exc_info=True)
+        return {}
+    if not isinstance(info, dict):
+        return {}
+    subtitles = info.get("subtitles")
+    if not isinstance(subtitles, dict):
+        return {}
+    picked: Dict[str, Dict[str, str]] = {}
+    for lang in subtitles.keys():
+        lang_text = str(lang or "").strip()
+        if not lang_text or lang_text.lower() in ("live_chat", "live_chat_replay"):
+            continue
+        chosen = _yt_cc_pick_subtitle_format(subtitles, lang_text)
+        if chosen:
+            picked[lang_text] = chosen
+    return picked
+
+
+def _yt_cc_find_lang(subtitles: Dict[str, Any], base: str) -> str:
+    """`ko` · `ko-KR` · `ko_KR` 처럼 기본 언어 코드가 같은 키를 찾는다."""
+    low = {str(key).lower(): str(key) for key in subtitles}
+    if base in low:
+        return low[base]
+    for key, original in low.items():
+        if key == base or key.startswith(base + "-") or key.startswith(base + "_"):
+            return original
+    return ""
+
+
+def _yt_cc_select_languages(subtitles: Dict[str, Any]) -> Dict[str, str]:
+    """수동 자막 중 한국어(ko) + 원문(ja → en → 기타 비한국어) 언어 코드를 고른다."""
+    ko_lang = _yt_cc_find_lang(subtitles, "ko")
+    original_lang = ""
+    for base in ("ja", "en"):
+        cand = _yt_cc_find_lang(subtitles, base)
+        if cand and cand != ko_lang:
+            original_lang = cand
+            break
+    if not original_lang:
+        for code in sorted((str(key) for key in subtitles.keys()), key=lambda s: s.lower()):
+            low = code.lower()
+            if code == ko_lang or low == "ko" or low.startswith("ko-") or low.startswith("ko_"):
+                continue
+            if low in ("live_chat", "live_chat_replay"):
+                continue
+            original_lang = code
+            break
+    return {"ko": ko_lang, "original": original_lang}
+
+
+async def _yt_cc_http_get_text(url: str) -> str:
+    timeout = aiohttp.ClientTimeout(total=YT_CC_SUBTITLE_FETCH_TIMEOUT_SECONDS)
+    headers = {"Accept": "*/*", "User-Agent": YT_CC_USER_AGENT}
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, headers=headers, allow_redirects=True) as response:
+                if response.status != 200:
+                    return ""
+                raw = await response.content.read(YT_CC_MAX_CAPTION_BYTES + 1)
+                if len(raw) > YT_CC_MAX_CAPTION_BYTES:
+                    return ""
+                return raw.decode("utf-8", errors="replace")
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("YouTube 자막 다운로드 실패(무시)", exc_info=True)
+        return ""
+
+
+async def fetch_youtube_cc_lyrics(video_id: Any, *, duration: Any = None) -> Dict[str, Any]:
+    """Bot UI 16.6: YouTube 수동 자막(CC)으로 싱크 가사를 찾는다 — 사람이 올린 원문 + 한국어 번역.
+
+    1) yt-dlp 로 수동 자막(subtitles) 목록만 확인한다 (자동 생성 자막 automatic_captions 는 쓰지 않는다).
+    2) ko 와 원문(ja 우선 → en → 기타)을 함께 받아 시간 겹침으로 짝지으면 원문 줄 아래에 사람 번역(tr)을 단다
+       (`translation_provider: "youtube-cc"` — 기계 번역을 거치지 않는다).
+    3) ko 만 있으면 ko 자막만, 원문만 있으면 원문 자막만 싱크 가사로 돌려준다 (번역은 [번역] 토글 때만).
+    실패·자막 없음·타임아웃(≤4초)은 예외 없이 `{ok: True, found: False, source: "youtube-cc"}` 로 끝난다.
+    결과는 영상 ID별 LRU 캐시(최대 40개 · 찾음 6시간 · 없음 30분)에 기억한다.
+    """
+    vid = extract_youtube_video_id(video_id)
+    if not vid:
+        return _empty_lyrics_result("youtube-cc")
+    cached = _YT_CC_CACHE.get(vid)
+    if cached is not None:
+        return cached
+    dur = coerce_lyrics_duration(duration)
+    payload: Dict[str, Any] = _empty_lyrics_result("youtube-cc")
+
+    async def _work() -> Dict[str, Any]:
+        subtitles = await asyncio.to_thread(_youtube_cc_probe_subtitles, vid)
+        if not subtitles:
+            return _empty_lyrics_result("youtube-cc")
+        langs = _yt_cc_select_languages(subtitles)
+        tasks: "OrderedDict[str, Any]" = OrderedDict()
+        if langs["original"] and subtitles.get(langs["original"], {}).get("url"):
+            tasks["original"] = _yt_cc_http_get_text(subtitles[langs["original"]]["url"])
+        if langs["ko"] and subtitles.get(langs["ko"], {}).get("url"):
+            tasks["ko"] = _yt_cc_http_get_text(subtitles[langs["ko"]]["url"])
+        if not tasks:
+            return _empty_lyrics_result("youtube-cc")
+        texts = await asyncio.gather(*tasks.values(), return_exceptions=True)
+        files: Dict[str, str] = {}
+        for key, value in zip(tasks.keys(), texts):
+            files[key] = value if isinstance(value, str) else ""
+        original_fmt = subtitles.get(langs["original"], {}).get("ext", "") if langs["original"] else ""
+        ko_fmt = subtitles.get(langs["ko"], {}).get("ext", "") if langs["ko"] else ""
+        original_cues = parse_youtube_captions(files.get("original", ""), original_fmt) if files.get("original") else []
+        ko_cues = parse_youtube_captions(files.get("ko", ""), ko_fmt) if files.get("ko") else []
+        return build_youtube_cc_payload(
+            original_cues,
+            ko_cues,
+            original_lang=langs["original"],
+            ko_lang=langs["ko"],
+            duration=dur,
+        )
+
+    try:
+        payload = await asyncio.wait_for(_work(), timeout=YT_CC_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    except asyncio.TimeoutError:
+        logger.debug("YouTube 자막 가사 시간 초과(무시): %s", vid)
+        payload = _empty_lyrics_result("youtube-cc")
+    except Exception:
+        logger.debug("YouTube 자막 가사 조회 실패(무시): %s", vid, exc_info=True)
+        payload = _empty_lyrics_result("youtube-cc")
+    ttl = YT_CC_CACHE_TTL_SECONDS if payload.get("found") else YT_CC_NEGATIVE_CACHE_TTL_SECONDS
+    _YT_CC_CACHE.put(vid, payload, ttl)
+    return _copy_lyrics_payload(payload)
 
 
 # ---------------------------------------------------------------------------
@@ -6429,6 +7181,15 @@ async def attach_lyrics_translation(payload: Dict[str, Any], target: str = LYRIC
     if not payload.get("found"):
         payload["translated"] = False
         return payload
+    # Bot UI 16.6: YouTube 수동 자막의 사람 한국어 번역(원문 + ko 짝)이 이미 줄마다 붙어 있으면
+    #   기계 번역(Google·Gemini 등)으로 덮어쓰지 않고 그대로 돌려준다.
+    if payload.get("translation_provider") == "youtube-cc" and any(
+        isinstance(line, dict) and str(line.get("tr") or "").strip()
+        for line in (payload.get("lines") or [])
+    ):
+        payload.setdefault("translated", True)
+        payload.setdefault("target_lang", target)
+        return payload
     lines = payload.get("lines") if isinstance(payload.get("lines"), list) else []
     plain = payload.get("plain") if isinstance(payload.get("plain"), str) else ""
     synced_texts = [str(line.get("text") or "").strip() for line in lines if isinstance(line, dict)]
@@ -6568,6 +7329,147 @@ def json_response(payload: Dict[str, Any], *, status: int = 200) -> web.Response
 
 def _error_response(message: str, status: int) -> web.Response:
     return json_response({"ok": False, "error": message}, status=status)
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 16.6: 썸네일 same-origin 프록시 — SSRF 허용 목록 · 6시간 LRU 캐시
+# ---------------------------------------------------------------------------
+def validate_thumb_proxy_url(raw_url: Any) -> Optional[str]:
+    """`GET /api/thumb?url=` 로 받을 수 있는 주소인지 검증한다 — https + 허용된 썸네일 호스트만.
+
+    `http://` · 다른 호스트 · 포트(443 외) · 사용자 정보(`user@host`) · 2048자를 넘는 주소는 모두 거부한다.
+    """
+    if not isinstance(raw_url, str):
+        return None
+    candidate = raw_url.strip()
+    if not candidate or len(candidate) > THUMB_PROXY_MAX_URL_LENGTH:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(candidate)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https":
+        return None
+    if parsed.username or parsed.password:
+        return None
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if host not in THUMB_PROXY_ALLOWED_HOSTS:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port not in (None, 443):
+        return None
+    return candidate
+
+
+def is_allowed_thumb_content_type(content_type: Any) -> bool:
+    """업스트림 응답 Content-Type 이 이미지(`image/…`)인지 확인한다."""
+    ctype = str(content_type or "").split(";", 1)[0].strip().lower()
+    return ctype.startswith("image/")
+
+
+class ThumbProxyCache:
+    """Bot UI 16.6: 썸네일 프록시 메모리 LRU 캐시 — 최대 32개 · 6시간 TTL."""
+
+    def __init__(self, max_entries: int = THUMB_PROXY_CACHE_MAX_ENTRIES):
+        self.max_entries = max(1, int(max_entries))
+        self._entries: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: str, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = self._entries.get(key)
+            if item is None:
+                return None
+            stored_at, entry = item
+            current = time.time() if now is None else now
+            if current - stored_at >= THUMB_PROXY_CACHE_TTL_SECONDS:
+                self._entries.pop(key, None)
+                return None
+            self._entries.move_to_end(key)
+            return dict(entry)
+
+    def put(
+        self, key: str, content_type: str, body: bytes, now: Optional[float] = None
+    ) -> None:
+        with self._lock:
+            current = time.time() if now is None else now
+            self._entries[key] = (
+                current,
+                {"content_type": str(content_type), "body": bytes(body)},
+            )
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+_THUMB_PROXY_CACHE = ThumbProxyCache()
+
+
+def clear_thumb_proxy_cache() -> None:
+    """테스트·재시작용 — 썸네일 프록시 메모리 캐시를 비운다."""
+    _THUMB_PROXY_CACHE.clear()
+
+
+def thumb_proxy_cache_size() -> int:
+    return len(_THUMB_PROXY_CACHE)
+
+
+async def _thumb_proxy_fetch_bytes(url: str) -> Optional[Tuple[str, bytes]]:
+    """허용된 썸네일 URL 에서 이미지를 받아 `(Content-Type, 바이트)` 로 돌려준다. 실패하면 None.
+
+    5초 타임아웃 · 3MB 상한 · `image/…` Content-Type 검사 · 리다이렉트는 최대 2번까지
+    매번 같은 SSRF 허용 목록으로 다시 검증한다.
+    """
+    timeout = aiohttp.ClientTimeout(total=THUMB_PROXY_TIMEOUT_SECONDS)
+    headers = {"Accept": "image/*,*/*;q=0.8", "User-Agent": THUMB_PROXY_USER_AGENT}
+    current = url
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for _ in range(THUMB_PROXY_MAX_REDIRECTS + 1):
+                async with session.get(current, headers=headers, allow_redirects=False) as response:
+                    if response.status in (301, 302, 303, 307, 308):
+                        location = response.headers.get("Location") or ""
+                        next_url = validate_thumb_proxy_url(urllib.parse.urljoin(current, location))
+                        if not next_url:
+                            return None
+                        current = next_url
+                        continue
+                    if response.status != 200:
+                        return None
+                    content_type = (response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                    if not is_allowed_thumb_content_type(content_type):
+                        return None
+                    declared = (response.headers.get("Content-Length") or "").strip()
+                    if declared.isdigit() and int(declared) > THUMB_PROXY_MAX_BYTES:
+                        return None
+                    chunks: List[bytes] = []
+                    total = 0
+                    async for chunk in response.content.iter_chunked(65536):
+                        total += len(chunk)
+                        if total > THUMB_PROXY_MAX_BYTES:
+                            return None
+                        chunks.append(chunk)
+                    body = b"".join(chunks)
+                    if not body:
+                        return None
+                    return content_type, body
+            return None
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("썸네일 프록시 가져오기 실패(무시): %s", current, exc_info=True)
+        return None
 
 
 class DashboardServer:
@@ -6852,6 +7754,8 @@ class DashboardServer:
         app.router.add_get("/api/lyrics", self.handle_lyrics)
         # Bot UI 16.0: 가사 한국어 번역 (일본어·영어 가사 뜻) — 같은 핸들러의 translate=1 강제 버전
         app.router.add_get("/api/lyrics/translate", self.handle_lyrics_translate)
+        # Bot UI 16.6: 썸네일 same-origin 프록시 (SSRF 허용 목록 · 6시간 캐시 · CORS 오염으로 가사 블러가 사라지던 문제 픽스)
+        app.router.add_get("/api/thumb", self.handle_thumb)
         app.router.add_get("/api/search", self.handle_search_get)
         app.router.add_post("/api/search", self.handle_search_post)
         app.router.add_post("/api/action", self.handle_action)
@@ -7026,6 +7930,36 @@ class DashboardServer:
             load_changelog_entries(self.changelog_path),
             load_notices(self.notices_path),
         )
+
+    async def handle_thumb(self, request: web.Request) -> web.Response:
+        """Bot UI 16.6: `GET /api/thumb?url=<encoded>` — 허용된 YouTube/Google 썸네일만 같은 출처로 대신 받아 온다."""
+        raw_url = request.query.get("url") or ""
+        url = validate_thumb_proxy_url(raw_url)
+        if url is None:
+            return _error_response("허용되지 않은 이미지 주소예요.", 400)
+        cached = _THUMB_PROXY_CACHE.get(url)
+        if cached is None:
+            try:
+                fetched = await _thumb_proxy_fetch_bytes(url)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug("썸네일 프록시 처리 실패(무시)", exc_info=True)
+                fetched = None
+            if not fetched:
+                return _error_response("이미지를 불러오지 못했어요.", 502)
+            content_type, body = fetched
+            if not is_allowed_thumb_content_type(content_type) or not body or len(body) > THUMB_PROXY_MAX_BYTES:
+                return _error_response("이미지가 아니에요.", 502)
+            _THUMB_PROXY_CACHE.put(url, content_type, body)
+            cached = _THUMB_PROXY_CACHE.get(url)
+        if cached is None:
+            return _error_response("이미지를 불러오지 못했어요.", 502)
+        response = web.Response(body=cached["body"], content_type=cached["content_type"])
+        # Bot UI 16.6: 같은 출처에서 한 번 받은 썸네일은 브라우저도 6시간 캐시한다 (Cache-Control: public, max-age=21600)
+        response.headers["Cache-Control"] = THUMB_PROXY_CACHE_CONTROL
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        return response
 
     async def handle_changelog(self, request: web.Request) -> web.Response:
         """공개 소식 목록 (누구나 · 로그인 불필요)."""
@@ -7838,12 +8772,21 @@ class DashboardServer:
         )
         if not title:
             return _error_response("곡 제목(title)이 필요해요.", 400)
+        # Bot UI 16.6: YouTube 수동 자막(CC) 가사 소스 — 영상 ID(또는 유튜브 주소)를 넘기면 먼저 확인한다
+        video_id = (
+            request.query.get("video_id")
+            or request.query.get("videoId")
+            or request.query.get("url")
+            or request.query.get("webpage_url")
+            or ""
+        ).strip()
         alt = _parse_lyrics_alt(request.query.get("alt"))
         payload = await fetch_lyrics(
             title[:LYRICS_MAX_QUERY_LENGTH],
             artist[:LYRICS_MAX_QUERY_LENGTH],
             duration,
             alt=alt,
+            video_id=video_id or None,
         )
         wants_translate = force_translate or str(
             request.query.get("translate") or ""
@@ -10697,6 +11640,9 @@ html[data-lyrics-tr="0"] .lyric-tr { display: none !important; }
 .lyrics-bg-pop[hidden] { display: none !important; }
 [data-theme="light"] .lyrics-bg-pop { background: rgba(255, 255, 255, 0.94); border-color: rgba(15,23,42,0.14); box-shadow: 0 14px 36px rgba(15,23,42,0.18), inset 0 1px 0 rgba(255,255,255,0.9); }
 .lyrics-bg-pop-row { display: flex; flex-direction: column; gap: 6px; }
+/* Bot UI 16.6: 저사양 모드(lite)에서는 블러가 꺼져 있다는 작은 안내 — 슬라이더 바로 아래 */
+.lyrics-bg-pop-hint { margin: 0; font-size: 11px; font-weight: 600; line-height: 1.35; color: var(--muted); }
+.lyrics-bg-pop-hint[hidden] { display: none !important; }
 .lyrics-bg-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 700; line-height: 1.3; }
 .lyrics-bg-pop-val { font-size: 12px; font-weight: 800; color: var(--muted); font-variant-numeric: tabular-nums; }
 .lyrics-bg-pop-range { width: 100%; height: 32px; margin: 0; accent-color: #ffffff; cursor: pointer; }
@@ -11060,6 +12006,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
             <div class="lyrics-bg-pop-row">
               <div class="lyrics-bg-pop-head"><label for="lyrics-fs-blur-slider">가사 배경 블러</label><span class="lyrics-bg-pop-val" id="lyrics-fs-blur-value">52%</span></div>
               <input type="range" class="lyrics-bg-pop-range" id="lyrics-fs-blur-slider" min="0" max="100" step="1" value="52" aria-label="가사 배경 블러">
+              <p class="lyrics-bg-pop-hint" id="lyrics-fs-lite-hint" hidden>저사양 모드에서는 블러가 꺼져 있어요</p>
             </div>
             <div class="lyrics-bg-pop-row">
               <div class="lyrics-bg-pop-head"><label for="lyrics-fs-dim-slider">가사 배경 진하기</label><span class="lyrics-bg-pop-val" id="lyrics-fs-dim-value">45%</span></div>
@@ -12018,6 +12965,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (on && typeof revokeAllAmbientBlobs === "function") { revokeAllAmbientBlobs(); }
     if (typeof scheduleAmbientRepaint === "function") { scheduleAmbientRepaint(0); }
     if (typeof syncLyricsFsBackdrop === "function") { syncLyricsFsBackdrop(); }
+    // Bot UI 16.6: 저사양 모드면 가사 배경 블러 슬라이더 아래 안내 문구를 보여 준다
+    if (typeof updateLyricsFsLiteHint === "function") { updateLyricsFsLiteHint(); }
   }
   if (perfToggle) {
     perfToggle.addEventListener("change", function () { applyPerfMode(perfToggle.checked, true); });
@@ -12307,6 +13256,14 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   var lyricsPopBlurValue = $("lyrics-fs-blur-value");
   var lyricsPopDimSlider = $("lyrics-fs-dim-slider");
   var lyricsPopDimValue = $("lyrics-fs-dim-value");
+  // Bot UI 16.6: 저사양 모드(lite)에서는 캔버스 블러를 굽지 않는다 — 슬라이더 아래 작은 안내를 보여 준다
+  var lyricsFsLiteHint = $("lyrics-fs-lite-hint");
+  function updateLyricsFsLiteHint() {
+    if (!lyricsFsLiteHint) { return; }
+    var lite = typeof isAmbientLite === "function" && isAmbientLite();
+    setLyricsBool(lyricsFsLiteHint, lite);
+  }
+  updateLyricsFsLiteHint();
   function clampLyricsBgPercent(raw, fallback) {
     var n = Number(raw);
     if (!isFinite(n)) { return fallback; }
@@ -15107,6 +16064,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   function setLyricsBgPop(open) {
     open = !!open && !!lyricsBgPop;
     lyrics.bgPopOpen = open;
+    if (open) { updateLyricsFsLiteHint(); }
     if (lyricsBgPop) {
       if (open) { lyricsBgPop.removeAttribute("hidden"); lyricsBgPop.hidden = false; lyricsBgPop.classList.add("open"); }
       else { lyricsBgPop.classList.remove("open"); lyricsBgPop.hidden = true; lyricsBgPop.setAttribute("hidden", ""); }
@@ -15195,12 +16153,16 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     var params = "title=" + encodeURIComponent(String((cur && cur.title) || "")) + "&artist=" + encodeURIComponent(String((cur && cur.uploader) || ""));
     var duration = Number(cur && cur.duration_seconds);
     if (isFinite(duration) && duration > 0) { params += "&duration=" + encodeURIComponent(String(Math.round(duration))); }
+    // Bot UI 16.6: YouTube 영상 ID — 수동 자막(CC) 가사 소스를 먼저 확인하는 데 쓴다
+    var videoId = String((cur && cur.video_id) || "");
+    if (videoId) { params += "&video_id=" + encodeURIComponent(videoId); }
     if (lyricsTranslateOn) { params += "&translate=1"; }
     if (alt !== undefined && alt !== null && alt !== "" && Number(alt) > 0) { params += "&alt=" + encodeURIComponent(String(Math.round(Number(alt)))); }
     return params;
   }
   function lyricsSourceLabel(source) {
     var s = String(source || "").toLowerCase();
+    if (s === "youtube-cc") { return "YouTube 자막"; }
     if (s === "netease") { return "NetEase"; }
     if (s === "qq") { return "QQ Music"; }
     if (s === "lrclib") { return "LRCLIB"; }
@@ -16105,6 +17067,28 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     var m = /^https?:\\/\\/i\\.ytimg\\.com\\/vi\\/([A-Za-z0-9_-]{6,})\\/[^/?#]+/i.exec(String(url || ""));
     return m ? m[1] : "";
   }
+  // Bot UI 16.6: YouTube/Google 썸네일은 same-origin 프록시(/api/thumb)를 거쳐 캔버스에 그린다.
+  //   i.ytimg.com 이 CORS 를 막거나 캔버스가 오염(tainted)돼 블러·밝기 측정이 조용히 실패하던 문제 픽스 —
+  //   프록시가 실패하면 원래 외부 주소로 그대로 폴백한다.
+  var THUMB_PROXY_HOSTS = {
+    "i.ytimg.com": 1, "img.youtube.com": 1, "i9.ytimg.com": 1,
+    "lh3.googleusercontent.com": 1, "yt3.ggpht.com": 1
+  };
+  function isThumbProxyAllowedUrl(url) {
+    var m = /^https:\\/\\/([a-z0-9.-]+)(?::443)?(?:[\\/?#]|$)/i.exec(String(url || ""));
+    if (!m) { return false; }
+    return Object.prototype.hasOwnProperty.call(THUMB_PROXY_HOSTS, m[1].toLowerCase());
+  }
+  function thumbProxyUrl(url) {
+    return "/api/thumb?url=" + encodeURIComponent(String(url || ""));
+  }
+  function thumbProxySources(url) {
+    var list = [];
+    var raw = String(url || "");
+    if (isThumbProxyAllowedUrl(raw)) { list.push(thumbProxyUrl(raw)); }
+    if (raw && list.indexOf(raw) < 0) { list.push(raw); }
+    return list;
+  }
   function probeAmbientImage(url, onOk, onFail) {
     var img = new Image();
     var done = false;
@@ -16221,63 +17205,82 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     var ctx = null;
     try { ctx = canvas.getContext("2d"); } catch (err) { ctx = null; }
     if (!ctx || typeof ctx.filter !== "string") { cb(null); return; }
-    var img = new Image();
-    img.crossOrigin = "anonymous";   // i.ytimg.com 은 ACAO:* — 캔버스가 오염되지 않아 toBlob·toDataURL 가능
+    // Bot UI 16.6: 허용된 YouTube/Google 썸네일은 same-origin /api/thumb 프록시로 먼저 시도하고,
+    //   프록시가 실패하면 원래 외부 주소로 폴백한다 (CORS 오염으로 블러가 조용히 사라지던 문제 픽스).
+    var sources = thumbProxySources(url);
+    var sourceIndex = 0;
     var done = false;
     var timer = setTimeout(function () { if (done) { return; } done = true; cb(null); }, 5000);
     // Chromium 이 캔버스 백킹 버퍼를 즉시 회수하도록 굽고 나면 크기를 0 으로 비운다
     function releaseCanvas() {
       try { canvas.width = 0; canvas.height = 0; } catch (err) {}
     }
-    img.onload = function () {
+    function finish(result) {
       if (done) { return; }
       done = true;
       clearTimeout(timer);
-      try {
-        var sw = img.naturalWidth || img.width || cw;
-        var sh = img.naturalHeight || img.height || ch;
-        var pad = Math.ceil(blurPx * 2) + 2;
-        var scale = Math.max((cw + pad * 2) / sw, (ch + pad * 2) / sh);
-        var dw = sw * scale;
-        var dh = sh * scale;
-        ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.65)";
-        ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
-        ctx.filter = "none";
-      } catch (err) {
-        releaseCanvas();
-        cb(null);
-        return;
-      }
-      if (typeof canvas.toBlob === "function") {
+      cb(result || null);
+    }
+    function trySource() {
+      if (done) { return; }
+      if (sourceIndex >= sources.length) { releaseCanvas(); finish(null); return; }
+      var src = sources[sourceIndex++];
+      var img = new Image();
+      img.crossOrigin = "anonymous";   // /api/thumb 은 same-origin, i.ytimg.com 은 ACAO:* — 둘 다 캔버스가 오염되지 않는다
+      img.onload = function () {
+        if (done) { return; }
         try {
-          canvas.toBlob(function (blob) {
-            var result = null;
-            try {
-              if (blob && typeof URL.createObjectURL === "function") { result = URL.createObjectURL(blob); }
-              if (!result) { result = canvas.toDataURL("image/jpeg", tier.quality); }   // toBlob 실패 시에만 data: URL 폴백
-            } catch (err) { result = null; }   // 오염(tainted) 캔버스면 여기서 SecurityError
-            releaseCanvas();
-            cb(result || null);
-          }, "image/jpeg", tier.quality);
-          return;
+          var sw = img.naturalWidth || img.width || cw;
+          var sh = img.naturalHeight || img.height || ch;
+          var pad = Math.ceil(blurPx * 2) + 2;
+          var scale = Math.max((cw + pad * 2) / sw, (ch + pad * 2) / sh);
+          var dw = sw * scale;
+          var dh = sh * scale;
+          ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.65)";
+          ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+          ctx.filter = "none";
         } catch (err) {
           releaseCanvas();
-          cb(null);
+          finish(null);
           return;
         }
-      }
-      // 구형 브라우저 폴백: canvas.toBlob 이 없을 때만 data: URL 로 굽는다
-      try {
-        var dataUrl = canvas.toDataURL("image/jpeg", tier.quality);  // 오염(tainted) 캔버스면 여기서 SecurityError
+        if (typeof canvas.toBlob === "function") {
+          try {
+            canvas.toBlob(function (blob) {
+              var result = null;
+              try {
+                if (blob && typeof URL.createObjectURL === "function") { result = URL.createObjectURL(blob); }
+                if (!result) { result = canvas.toDataURL("image/jpeg", tier.quality); }   // toBlob 실패 시에만 data: URL 폴백
+              } catch (err) { result = null; }   // 오염(tainted) 캔버스면 여기서 SecurityError
+              releaseCanvas();
+              finish(result || null);
+            }, "image/jpeg", tier.quality);
+            return;
+          } catch (err) {
+            releaseCanvas();
+            finish(null);
+            return;
+          }
+        }
+        // 구형 브라우저 폴백: canvas.toBlob 이 없을 때만 data: URL 로 굽는다
+        try {
+          var dataUrl = canvas.toDataURL("image/jpeg", tier.quality);  // 오염(tainted) 캔버스면 여기서 SecurityError
+          releaseCanvas();
+          finish(dataUrl || null);
+        } catch (err) {
+          releaseCanvas();
+          finish(null);
+        }
+      };
+      img.onerror = function () {
+        if (done) { return; }
+        if (sourceIndex < sources.length) { trySource(); return; }   // 프록시 실패 → 원본 직접 주소로 폴백
         releaseCanvas();
-        cb(dataUrl || null);
-      } catch (err) {
-        releaseCanvas();
-        cb(null);
-      }
-    };
-    img.onerror = function () { if (done) { return; } done = true; clearTimeout(timer); releaseCanvas(); cb(null); };
-    img.src = url;
+        finish(null);
+      };
+      img.src = src;
+    }
+    trySource();
   }
   // Bot UI 15.1/16.4: 전체화면 가사 전용 초강력 프리블러 배경 — 대시보드 '블러 강도' 슬라이더와 무관하게
   // 블러가 셉수록 더 작은 캔버스(240×135 → 160×90 → 120×68)에 굽고 화면에 크게 늘려 크리미하게 뭉갠다.
@@ -16401,64 +17404,83 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     try { ctx = canvas.getContext("2d"); } catch (err) { ctx = null; }
     // ctx.filter 미지원 브라우저는 cb(null) → 호출부가 원본 썸네일로 깔끔하게 폴백한다
     if (!ctx || typeof ctx.filter !== "string") { cb(null, null); return; }
-    var img = new Image();
-    img.crossOrigin = "anonymous";
+    // Bot UI 16.6: CORS 로 캔버스가 오염되면 블러가 통째로 무시되던 문제 — same-origin /api/thumb 프록시를
+    //   먼저 시도하고, 프록시가 실패하면 원래 외부 주소로 폴백한다. 둘 다 실패하면 cb(null, null) → 원본 썸네일 폴백.
+    var sources = thumbProxySources(url);
+    var sourceIndex = 0;
     var done = false;
     var timer = setTimeout(function () { if (done) { return; } done = true; cb(null, null); }, 5000);
     function releaseCanvas() {
       try { canvas.width = 0; canvas.height = 0; } catch (err) {}
     }
-    img.onload = function () {
+    function finish(result, lum) {
       if (done) { return; }
       done = true;
       clearTimeout(timer);
-      var avgLum = null;
-      try {
-        var sw = img.naturalWidth || img.width || cw;
-        var sh = img.naturalHeight || img.height || ch;
-        var pad = Math.ceil(blurPx * 2) + 4;
-        var scale = Math.max((cw + pad * 2) / sw, (ch + pad * 2) / sh);
-        var dw = sw * scale;
-        var dh = sh * scale;
-        if (blurPx > 0) { ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.4)"; }
-        else { ctx.filter = "saturate(1.4)"; }
-        ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
-        ctx.filter = "none";
-        avgLum = measureLyricsFsLuminance(canvas);
-      } catch (err) {
-        releaseCanvas();
-        cb(null, null);
-        return;
-      }
-      if (typeof canvas.toBlob === "function") {
+      cb(result || null, (typeof lum === "number" && isFinite(lum)) ? lum : null);
+    }
+    function trySource() {
+      if (done) { return; }
+      if (sourceIndex >= sources.length) { releaseCanvas(); finish(null, null); return; }
+      var src = sources[sourceIndex++];
+      var img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = function () {
+        if (done) { return; }
+        var avgLum = null;
         try {
-          canvas.toBlob(function (blob) {
-            var result = null;
-            try {
-              if (blob && typeof URL.createObjectURL === "function") { result = URL.createObjectURL(blob); }
-              if (!result) { result = canvas.toDataURL("image/jpeg", LYRICS_FS_BG_QUALITY); }
-            } catch (err) { result = null; }
-            releaseCanvas();
-            cb(result || null, avgLum);
-          }, "image/jpeg", LYRICS_FS_BG_QUALITY);
-          return;
+          var sw = img.naturalWidth || img.width || cw;
+          var sh = img.naturalHeight || img.height || ch;
+          var pad = Math.ceil(blurPx * 2) + 4;
+          var scale = Math.max((cw + pad * 2) / sw, (ch + pad * 2) / sh);
+          var dw = sw * scale;
+          var dh = sh * scale;
+          if (blurPx > 0) { ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.4)"; }
+          else { ctx.filter = "saturate(1.4)"; }
+          ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+          ctx.filter = "none";
+          avgLum = measureLyricsFsLuminance(canvas);
         } catch (err) {
           releaseCanvas();
-          cb(null, null);
+          finish(null, null);
           return;
         }
-      }
-      try {
-        var dataUrl = canvas.toDataURL("image/jpeg", LYRICS_FS_BG_QUALITY);
+        if (typeof canvas.toBlob === "function") {
+          try {
+            canvas.toBlob(function (blob) {
+              var result = null;
+              try {
+                if (blob && typeof URL.createObjectURL === "function") { result = URL.createObjectURL(blob); }
+                if (!result) { result = canvas.toDataURL("image/jpeg", LYRICS_FS_BG_QUALITY); }
+              } catch (err) { result = null; }
+              releaseCanvas();
+              finish(result, avgLum);
+            }, "image/jpeg", LYRICS_FS_BG_QUALITY);
+            return;
+          } catch (err) {
+            releaseCanvas();
+            finish(null, null);
+            return;
+          }
+        }
+        try {
+          var dataUrl = canvas.toDataURL("image/jpeg", LYRICS_FS_BG_QUALITY);
+          releaseCanvas();
+          finish(dataUrl, avgLum);
+        } catch (err) {
+          releaseCanvas();
+          finish(null, null);
+        }
+      };
+      img.onerror = function () {
+        if (done) { return; }
+        if (sourceIndex < sources.length) { trySource(); return; }   // 프록시 실패 → 원본 직접 주소로 폴백
         releaseCanvas();
-        cb(dataUrl || null, avgLum);
-      } catch (err) {
-        releaseCanvas();
-        cb(null, null);
-      }
-    };
-    img.onerror = function () { if (done) { return; } done = true; clearTimeout(timer); releaseCanvas(); cb(null, null); };
-    img.src = url;
+        finish(null, null);
+      };
+      img.src = src;
+    }
+    trySource();
   }
   // Bot UI 16.0/16.4: 가사 배경 블러 슬라이더가 움직이면 현재 곡의 전체화면 프리블러 비트맵을 새 설정으로 다시 굽는다
   function refreshLyricsFsBackdrop() {
