@@ -120,20 +120,31 @@ LYRICS_DURATION_FAR_DIFF_SECONDS = 25.0
 LYRICS_NETEASE_HEADERS = {"Referer": "https://music.163.com/"}
 LYRICS_QQ_HEADERS = {"Referer": "https://y.qq.com/"}
 
-# Bot UI 16.0: 가사 한국어 번역 — 무료 · API 키 없음 (Google Translate gtx → MyMemory 폴백)
-#   일본어(가나)·한자·영어 가사처럼 한국어가 아닌 가사에만 한국어 뜻을 붙인다.
-#   한국어 가사는 감지 단계에서 바로 건너뛰어 외부 요청 0회, 번역 결과는 (원문, 목표 언어) 해시 키로 캐시.
+# Bot UI 16.0/16.2: 가사 한국어 번역 — 유료/무료 LLM 우선순위 체인 + 무료 폴백
+#   GEMINI_API_KEY → OPENAI_API_KEY → DEEPL_API_KEY → Google Translate(gtx) → MyMemory
+#   일본어(가나)·한자·영어 가사처럼 한국어가 아닌 줄에만 한국어 뜻을 붙인다 (줄별 감지 · sl=auto 금지).
+#   한국어 줄은 감지 단계에서 바로 건너뛰어 외부 요청 0회 · 에코 0, 번역 결과는 (원문, 제공자 태그, 목표 언어) 해시 키로 캐시.
 LYRICS_TRANSLATE_API_URL = "https://translate.googleapis.com/translate_a/single"
 LYRICS_TRANSLATE_MYMEMORY_URL = "https://api.mymemory.translated.net/get"
+LYRICS_TRANSLATE_GEMINI_URL_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+LYRICS_TRANSLATE_GEMINI_DEFAULT_MODEL = "gemini-2.0-flash"
+LYRICS_TRANSLATE_OPENAI_URL = "https://api.openai.com/v1/chat/completions"
+LYRICS_TRANSLATE_OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
+LYRICS_TRANSLATE_DEEPL_FREE_URL = "https://api-free.deepl.com/v2/translate"
+LYRICS_TRANSLATE_DEEPL_PRO_URL = "https://api.deepl.com/v2/translate"
 LYRICS_TRANSLATE_TARGET = "ko"
 LYRICS_TRANSLATE_TIMEOUT_SECONDS = 5.0
+LYRICS_TRANSLATE_LLM_TIMEOUT_SECONDS = 20.0
+LYRICS_TRANSLATE_DEEPL_TIMEOUT_SECONDS = 10.0
 LYRICS_TRANSLATE_CACHE_MAX_ENTRIES = 80
 LYRICS_TRANSLATE_CACHE_TTL_SECONDS = 24 * 60 * 60
 LYRICS_TRANSLATE_MAX_LINES = 240
 LYRICS_TRANSLATE_BATCH_LINES = 40
 LYRICS_TRANSLATE_BATCH_CHARS = 1200
+LYRICS_TRANSLATE_LLM_BATCH_LINES = 80
+LYRICS_TRANSLATE_LLM_BATCH_CHARS = 3600
 LYRICS_TRANSLATE_MYMEMORY_MAX_CHARS = 450
-LYRICS_TRANSLATE_USER_AGENT = "Mozilla/5.0 (Bot UI 16.0 lyrics translation)"
+LYRICS_TRANSLATE_USER_AGENT = "Mozilla/5.0 (Bot UI 16.2 lyrics translation)"
 
 # Bot UI 14.5: 허용 사용자 이름 캐시 — 봇 재시작 직후 Discord 캐시가 비어 있어도
 # 백그라운드 `fetch_user` 조회로 이름(F2X 등)을 되찾아 캐시에 기억한다 (/api/status 는 기다리지 않음)
@@ -4082,6 +4093,10 @@ _LYRICS_PAREN_PAIR_SPLIT_RE = re.compile(r"\s*(?:\||｜|/|／)\s*|\s+[-–—]\s
 _LYRICS_MAIN_SPLIT_RE = re.compile(r"[/｜|]|[({\[【]")
 LYRICS_CANDIDATES_MAX = 4
 LYRICS_CANDIDATES_BUDGET_SECONDS = 9.0
+# Bot UI 16.2: 다른 가사 후보(alt=N) — 모든 소스·제목 후보를 모아 순위를 매기고 한 번에 기억한다
+LYRICS_ALT_CACHE_MAX_ENTRIES = 24
+LYRICS_ALT_CACHE_TTL_SECONDS = 6 * 60 * 60
+LYRICS_ALT_ENUM_BUDGET_SECONDS = 12.0
 
 
 def _lyrics_parenthetical_texts(cleaned_title: str) -> List[str]:
@@ -4245,6 +4260,7 @@ _LYRICS_CACHE = LyricsCache()
 def clear_lyrics_cache() -> None:
     """테스트·재시작용 — 메모리 가사 캐시를 비운다."""
     _LYRICS_CACHE.clear()
+    _LYRICS_ALT_CACHE.clear()
 
 
 def lyrics_cache_size() -> int:
@@ -4961,8 +4977,152 @@ async def _lookup_lyrics_candidates(
     return _empty_lyrics_result()
 
 
-async def fetch_lyrics(title: Any, artist: Any = "", duration: Any = None) -> Dict[str, Any]:
-    """Bot UI 15.0: 곡 제목·아티스트·길이로 싱크 가사(LRC) 또는 일반 가사를 찾는다.
+def _lyrics_candidate_fingerprint(payload: Dict[str, Any]) -> str:
+    """같은 소스에서 중복 후보를 거르기 위한 지문 — 앞 12줄 원문 + 싱크 여부."""
+    lines = payload.get("lines") if isinstance(payload.get("lines"), list) else []
+    if lines:
+        joined = "\n".join(str(line.get("text") or "") for line in lines[:12] if isinstance(line, dict))
+    else:
+        joined = "\n".join(str(payload.get("plain") or "").split("\n")[:12])
+    body = str(payload.get("source") or "") + "|" + ("s" if payload.get("synced") else "p") + "|" + joined
+    return hashlib.sha1(body.encode("utf-8")).hexdigest()[:16]
+
+
+async def _lookup_all_lyrics_candidates(
+    candidates: Sequence[Tuple[str, str]], duration: Optional[float]
+) -> List[Dict[str, Any]]:
+    """Bot UI 16.2: LRCLIB → NetEase → QQ × 제목 후보에서 찾은 가사 후보를 전부 모아 순위를 매긴다.
+
+    정렬: 싱크 가사 우선 → 재생 길이 근접 순위(±2.5 · ±6 · ±15 · ±25초 · 그 밖) → 소스 순서(LRCLIB → NetEase → QQ)
+    → 제목 후보 순서. 같은 소스에서 같은 가사가 여러 번 나오면 앞 12줄 지문으로 한 번만 남긴다.
+    """
+    usable = [(t, a) for (t, a) in candidates if t][:LYRICS_CANDIDATES_MAX]
+    if not usable:
+        return []
+    source_order = {"lrclib": 0, "netease": 1, "qq": 2}
+    found: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    deadline = time.monotonic() + LYRICS_ALT_ENUM_BUDGET_SECONDS
+    for lookup in (_lookup_lyrics, _lookup_lyrics_netease, _lookup_lyrics_qq):
+        for cand_title, cand_artist in usable:
+            if time.monotonic() >= deadline:
+                break
+            try:
+                result = await lookup(cand_title, cand_artist, duration)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug(
+                    "가사 후보 조회 실패(무시): %s", getattr(lookup, "__name__", lookup), exc_info=True
+                )
+                continue
+            if not (isinstance(result, dict) and result.get("found")):
+                continue
+            fingerprint = _lyrics_candidate_fingerprint(result)
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
+            found.append(result)
+    found.sort(
+        key=lambda item: (
+            0 if item.get("synced") else 1,
+            lyrics_duration_rank_key(item, duration),
+            source_order.get(str(item.get("source") or ""), 9),
+        )
+    )
+    return found
+
+
+class _LyricsAltCache:
+    """Bot UI 16.2: 곡별 전체 가사 후보 목록 LRU 캐시 — (키) → 후보 목록 · 6시간 TTL."""
+
+    def __init__(self, max_entries: int = LYRICS_ALT_CACHE_MAX_ENTRIES):
+        self.max_entries = max(1, int(max_entries))
+        self._entries: "OrderedDict[str, Tuple[float, List[Dict[str, Any]]]]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: str, now: Optional[float] = None) -> Optional[List[Dict[str, Any]]]:
+        with self._lock:
+            item = self._entries.get(key)
+            if item is None:
+                return None
+            stored_at, payloads = item
+            current = time.time() if now is None else now
+            if current - stored_at >= LYRICS_ALT_CACHE_TTL_SECONDS:
+                self._entries.pop(key, None)
+                return None
+            self._entries.move_to_end(key)
+            return [_copy_lyrics_payload(p) for p in payloads]
+
+    def put(self, key: str, payloads: List[Dict[str, Any]], now: Optional[float] = None) -> None:
+        with self._lock:
+            current = time.time() if now is None else now
+            self._entries[key] = (current, [_copy_lyrics_payload(p) for p in payloads])
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+_LYRICS_ALT_CACHE = _LyricsAltCache()
+
+
+def _parse_lyrics_alt(value: Any) -> Optional[int]:
+    """`alt` 쿼리 값을 0 이상 정수로 — 없거나 빈 값이면 None (기본 최적 후보)."""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if raw == "":
+        return None
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _fetch_lyrics_alternate(
+    title: Any, artist: Any, duration: Any, alt: int
+) -> Dict[str, Any]:
+    """Bot UI 16.2: `alt=N` — 모든 소스의 후보를 순위대로 늘어놓고 N번째(순환)를 돌려준다."""
+    track_name, artist_name = parse_lyrics_query(title, artist)
+    if not track_name:
+        return _empty_lyrics_result()
+    dur = coerce_lyrics_duration(duration)
+    key = lyrics_cache_key(track_name, artist_name, dur)
+    ranked = _LYRICS_ALT_CACHE.get(key)
+    if ranked is None:
+        candidates = build_lyrics_query_candidates(title, artist)
+        try:
+            ranked = await _lookup_all_lyrics_candidates(candidates, dur)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("가사 후보 목록 조회 중 오류(무시)", exc_info=True)
+            ranked = []
+        if ranked:
+            _LYRICS_ALT_CACHE.put(key, ranked)
+    if not ranked:
+        return _empty_lyrics_result()
+    total = len(ranked)
+    index = alt % total
+    payload = _copy_lyrics_payload(ranked[index])
+    payload["candidate_index"] = index
+    payload["candidate_count"] = total
+    payload["candidate_next_index"] = (index + 1) % total
+    return payload
+
+
+async def fetch_lyrics(
+    title: Any, artist: Any = "", duration: Any = None, alt: Any = None
+) -> Dict[str, Any]:
+    """Bot UI 15.0/16.2: 곡 제목·아티스트·길이로 싱크 가사(LRC) 또는 일반 가사를 찾는다.
 
     LRCLIB → NetEase Cloud Music → QQ Music 순서의 무료·API 키 없는 멀티소스 폴백이며
     반환 모양은 항상 `{ ok, found, synced, lines: [{time, text}], plain, source }`
@@ -4970,7 +5130,12 @@ async def fetch_lyrics(title: Any, artist: Any = "", duration: Any = None) -> Di
     각 요청 4초 타임아웃 · 타임아웃·네트워크 오류에서도 예외를 던지지 않고
     `{ ok: True, found: False }` 를 돌려준다. 결과는 메모리 LRU 캐시(최대 60개 · 찾음 6시간 · 못 찾음 30분)에
     저장해 가사 서버를 반복 호출하지 않는다.
+    `alt`(0, 1, 2 …)를 주면 모든 소스의 순위 후보를 늘어놓고 그 번호를 순환하며 돌려준다
+    (응답에 candidate_index · candidate_count · candidate_next_index 포함).
     """
+    alt_index = _parse_lyrics_alt(alt)
+    if alt_index is not None:
+        return await _fetch_lyrics_alternate(title, artist, duration, alt_index)
     track_name, artist_name = parse_lyrics_query(title, artist)
     if not track_name:
         return _empty_lyrics_result()
@@ -4993,13 +5158,32 @@ async def fetch_lyrics(title: Any, artist: Any = "", duration: Any = None) -> Di
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 16.0: 가사 한국어 번역 — 무료 · API 키 없음 · 캐시 · 한국어 가사는 건너뜀
+# Bot UI 16.0/16.2: 가사 한국어 번역 — 줄별 언어 감지 · 다중 제공자 우선순위 체인 · 캐시
+#   우선순위: GEMINI_API_KEY → OPENAI_API_KEY → DEEPL_API_KEY → Google Translate(gtx) → MyMemory
+#   · API 키는 환경변수(.env)에서만 읽는다 — 코드에 하드코딩하지 않는다.
+#   · 줄마다 언어를 따로 감지한다: 한글 줄은 번역하지 않고 빈 tr 로 두며(외부 요청 0 · 에코 금지),
+#     외국어 줄만 ja / en / zh-CN 으로 묶어 각각 명시적 원문 언어(sl=ja · sl=en · sl=zh-CN)로 번역한다.
+#     (혼합 곡에서 sl=auto 가 곡 전체를 한국어로 오인하던 21853.jpg 버그 픽스 — sl=auto 를 쓰지 않는다)
+#   · 번역 캐시 키는 (원문 sha1, 제공자 태그, 목표 언어) — 키를 나중에 넣어도 옛 무료 번역 캐시를 쓰지 않고
+#     바로 새 제공자의 시적인 번역으로 바뀐다.
 # ---------------------------------------------------------------------------
 _LYRICS_HANGUL_RE = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
 _LYRICS_KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u31f0-\u31ff\uff66-\uff9f]")
 _LYRICS_HAN_RE = re.compile(r"[\u4e00-\u9fff]")
 _LYRICS_LATIN_RE = re.compile(r"[A-Za-z]")
 _LYRICS_ENGLISH_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+_LYRICS_FOREIGN_LANGS = ("ja", "en", "zh-CN")
+_LYRICS_DEEPL_SOURCE_CODES = {"ja": "JA", "en": "EN", "zh-CN": "ZH"}
+_LYRICS_TRANSLATE_LLM_SYSTEM_PROMPT = (
+    "You are a professional Korean lyric translator. "
+    "Translate each numbered lyric line into natural, poetic Korean that keeps the song's emotion, imagery and tone.\n"
+    "Rules:\n"
+    "- Keep one consistent voice across every line: use either casual Korean (banmal) or polite Korean (jondaetmal), never mixing the two.\n"
+    "- Translate the meaning poetically. Do not romanize, do not explain, and do not add notes or extra punctuation.\n"
+    "- Return EXACTLY the same number of lines as the input, in the same order — one Korean translation per input line.\n"
+    "- If an input line is already Korean, return it unchanged.\n"
+    "- Answer with ONLY a JSON array of strings, for example [\"첫째 줄\", \"둘째 줄\"], or a numbered list with the same line count."
+)
 
 
 def lyrics_text_for_translation(lines: Any = None, plain: Any = "") -> str:
@@ -5040,6 +5224,37 @@ def detect_lyrics_language(text: Any) -> str:
     return "unknown"
 
 
+def classify_lyrics_line(text: Any) -> str:
+    """가사 한 줄의 번역 언어를 판별한다 — 'ko'(번역 안 함) · 'ja' · 'en' · 'zh-CN' · ''(번역할 글자 없음).
+
+    - 한국어와 외국어가 섞인 곡(예: 한국어 본문 + 영어 후렴)을 줄 단위로 나눠 처리한다.
+    - 한글이 있는 줄은 '주로 외국어'(한글이 전체 글자의 절반 미만)일 때만 번역하고,
+      한국어 줄은 'ko' 로 두어 빈 tr · 외부 요청 0 · 에코 0 으로 만든다.
+    - 가나가 있으면 일본어, 가나 없이 한자만 있으면 중국어 간체, 라틴 글자가 있으면 영어.
+    """
+    value = str(text or "").strip()
+    if not value:
+        return ""
+    hangul = len(_LYRICS_HANGUL_RE.findall(value))
+    kana = len(_LYRICS_KANA_RE.findall(value))
+    han = len(_LYRICS_HAN_RE.findall(value))
+    latin = len(_LYRICS_LATIN_RE.findall(value))
+    total = hangul + kana + han + latin
+    if total == 0:
+        return ""
+    if hangul > 0 and hangul >= total * 0.5:
+        return "ko"
+    if kana >= 1:
+        return "ja"
+    if han > 0 and han >= latin:
+        return "zh-CN"
+    if latin >= 2:
+        return "en"
+    if hangul > 0:
+        return "ko"
+    return ""
+
+
 def lyrics_needs_korean_translation(text: Any) -> bool:
     """한국어로 뜻을 달아야 할 가사인지 판별한다.
 
@@ -5072,6 +5287,11 @@ def lyrics_needs_korean_translation(text: Any) -> bool:
     return False
 
 
+def _normalize_lyrics_echo(text: Any) -> str:
+    """번역문이 원문을 그대로 되풀이한 '에코'인지 비교하기 위한 정규화 (대소문자 · 공백 무시)."""
+    return re.sub(r"\s+", " ", str(text or "").strip()).casefold()
+
+
 def _copy_translation_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     copied = dict(payload)
     copied["lines"] = [str(text) for text in payload.get("lines", [])]
@@ -5079,7 +5299,7 @@ def _copy_translation_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class LyricsTranslationCache:
-    """Bot UI 16.0: 번역 결과 메모리 캐시 — (원문 해시, 목표 언어) LRU · 24시간 TTL."""
+    """Bot UI 16.0: 번역 결과 메모리 캐시 — (원문 해시, 제공자 태그, 목표 언어) LRU · 24시간 TTL."""
 
     def __init__(self, max_entries: int = LYRICS_TRANSLATE_CACHE_MAX_ENTRIES):
         self.max_entries = max(1, int(max_entries))
@@ -5130,12 +5350,45 @@ def lyrics_translation_cache_size() -> int:
     return len(_LYRICS_TRANSLATE_CACHE)
 
 
+def resolve_lyrics_translate_config(environ=None) -> Dict[str, str]:
+    """`.env` 의 번역 API 키 — GEMINI_API_KEY · OPENAI_API_KEY · DEEPL_API_KEY (선택 · 없으면 무료 폴백)."""
+    env = os.environ if environ is None else environ
+    return {
+        "gemini_key": str(env.get("GEMINI_API_KEY") or "").strip(),
+        "gemini_model": str(env.get("GEMINI_MODEL") or "").strip() or LYRICS_TRANSLATE_GEMINI_DEFAULT_MODEL,
+        "openai_key": str(env.get("OPENAI_API_KEY") or "").strip(),
+        "openai_model": str(env.get("OPENAI_MODEL") or "").strip() or LYRICS_TRANSLATE_OPENAI_DEFAULT_MODEL,
+        "deepl_key": str(env.get("DEEPL_API_KEY") or "").strip(),
+    }
+
+
+def lyrics_translate_deepl_endpoint(api_key: str) -> str:
+    """DeepL 우선순위 체인 끝점 — `:fx` 로 끝나는 무료 키는 api-free, 그 밖은 api(프로)."""
+    key = str(api_key or "").strip()
+    return LYRICS_TRANSLATE_DEEPL_FREE_URL if key.endswith(":fx") else LYRICS_TRANSLATE_DEEPL_PRO_URL
+
+
+def lyrics_translate_provider_tag(environ=None) -> str:
+    """번역 캐시를 제공자별로 분리하는 태그 — 우선순위 체인에서 먼저 쓰는 제공자."""
+    cfg = resolve_lyrics_translate_config(environ)
+    if cfg["gemini_key"]:
+        return "gemini:" + cfg["gemini_model"]
+    if cfg["openai_key"]:
+        return "openai:" + cfg["openai_model"]
+    if cfg["deepl_key"]:
+        return "deepl-free" if cfg["deepl_key"].endswith(":fx") else "deepl-pro"
+    return "free"
+
+
 def lyrics_translation_cache_key(
-    lines: Sequence[str], target: str = LYRICS_TRANSLATE_TARGET
+    lines: Sequence[str],
+    target: str = LYRICS_TRANSLATE_TARGET,
+    provider_tag: Optional[str] = None,
 ) -> str:
     joined = "\n".join(str(line) for line in lines)
     digest = hashlib.sha1(joined.encode("utf-8")).hexdigest()
-    return digest + "|" + target
+    tag = str(provider_tag or "").strip() or lyrics_translate_provider_tag()
+    return digest + "|" + tag + "|" + target
 
 
 async def _lyrics_translate_http_get_json(
@@ -5148,6 +5401,38 @@ async def _lyrics_translate_http_get_json(
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, params=params, headers=headers) as response:
                 if response.status != 200:
+                    return None
+                try:
+                    return await response.json(content_type=None)
+                except Exception:
+                    return None
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("가사 번역 요청 실패(무시): %s", url, exc_info=True)
+        return None
+
+
+async def _lyrics_translate_http_post_json(
+    url: str,
+    payload: Any,
+    headers: Optional[Dict[str, str]] = None,
+    timeout_seconds: float = LYRICS_TRANSLATE_TIMEOUT_SECONDS,
+) -> Any:
+    """번역 엔드포인트 공통 POST JSON (Gemini · OpenAI · DeepL) — 실패해도 예외를 던지지 않는다."""
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    merged = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": LYRICS_TRANSLATE_USER_AGENT,
+    }
+    if headers:
+        merged.update(headers)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(url, json=payload, headers=merged) as response:
+                if response.status != 200:
+                    logger.debug("가사 번역 POST 응답 %s (무시): %s", response.status, url)
                     return None
                 try:
                     return await response.json(content_type=None)
@@ -5177,12 +5462,15 @@ def _parse_google_translate_response(data: Any) -> List[str]:
     return [line.strip() for line in text.split("\n")]
 
 
-async def _google_translate_lines_batch(lines: Sequence[str], target: str) -> Optional[List[str]]:
-    """여러 줄을 줄바꿈으로 이어 한 번에 번역한다 — 줄 수가 그대로 맞을 때만 돌려준다."""
+async def _google_translate_lines_batch(
+    lines: Sequence[str], target: str, source_lang: str = "en"
+) -> Optional[List[str]]:
+    """여러 줄을 줄바꿈으로 이어 한 번에 번역한다 — sl 은 반드시 명시적 언어 코드(ja · en · zh-CN)."""
     joined = "\n".join(lines)
+    sl = source_lang if source_lang in _LYRICS_FOREIGN_LANGS else "en"
     data = await _lyrics_translate_http_get_json(
         LYRICS_TRANSLATE_API_URL,
-        {"client": "gtx", "sl": "auto", "tl": target, "dt": "t", "q": joined},
+        {"client": "gtx", "sl": sl, "tl": target, "dt": "t", "q": joined},
     )
     out = _parse_google_translate_response(data)
     if len(out) != len(lines):
@@ -5195,7 +5483,7 @@ async def _mymemory_translate_lines_batch(lines: Sequence[str], source_lang: str
     joined = "\n".join(lines)
     if len(joined) > LYRICS_TRANSLATE_MYMEMORY_MAX_CHARS:
         return None
-    lang = source_lang if source_lang in ("ja", "zh-CN", "en") else "en"
+    lang = source_lang if source_lang in _LYRICS_FOREIGN_LANGS else "en"
     data = await _lyrics_translate_http_get_json(
         LYRICS_TRANSLATE_MYMEMORY_URL,
         {"q": joined, "langpair": lang + "|" + target},
@@ -5214,31 +5502,277 @@ async def _mymemory_translate_lines_batch(lines: Sequence[str], source_lang: str
     return out
 
 
-async def translate_lyrics_lines(texts: Sequence[str], target: str = LYRICS_TRANSLATE_TARGET) -> Dict[str, Any]:
-    """가사 줄 목록을 한국어로 번역한다 — 1~2번의 묶음 요청 · 0.9초 안팎 · 실패해도 예외 없음.
+def _build_lyrics_llm_user_prompt(lines: Sequence[str], source_lang: str) -> str:
+    numbered = "\n".join(f"{i + 1}. {str(line).strip()}" for i, line in enumerate(lines))
+    return (
+        f"Source language: {source_lang}. Target language: Korean.\n"
+        f"Translate these {len(lines)} numbered lyric lines into natural, poetic Korean:\n{numbered}"
+    )
 
-    반환: `{ ok, translated, lines: [번역문 ...] (원문과 같은 길이), failed: int }`.
-    Google Translate(gtx)로 긴 묶음을 먼저 보내고, 줄 수가 안 맞으면 작은 묶음으로 나눠 재시도,
-    그래도 안 되면 MyMemory 폴백. 실패한 줄은 빈 문자열로 둔다.
-    """
-    original = [str(text) for text in texts]
-    count = len(original)
-    if count == 0:
-        return {"ok": True, "translated": False, "lines": [], "failed": 0}
-    # 빈 줄은 번역하지 않는다 — 원문 위치는 유지
-    indices = [i for i, text in enumerate(original) if text.strip()]
-    if not indices:
-        return {"ok": True, "translated": False, "lines": [""] * count, "failed": 0}
-    result_lines = [""] * count
-    source_text = "\n".join(original[i] for i in indices)
-    source_lang = detect_lyrics_language(source_text)
-    # 1) 큰 묶음 (최대 40줄 · 1200자)
+
+def _parse_llm_translation_text(raw: Any, expected_count: int) -> Optional[List[str]]:
+    """LLM 응답에서 번역문 목록을 꺼낸다 — JSON 배열 · 번호 매긴 줄 · 줄 목록 순.
+    줄 수가 정확히 expected_count 와 같을 때만 돌려주고, 다르면 None (상위에서 다음 제공자로 폴백)."""
+    if expected_count <= 0:
+        return []
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    fenced = re.search(r"```(?:json|JSON)?\s*(.*?)```", text, re.S)
+    if fenced:
+        text = fenced.group(1).strip()
+
+    def _clean(values: Sequence[Any]) -> Optional[List[str]]:
+        if len(values) != expected_count:
+            return None
+        cleaned = [str(v).strip() for v in values]
+        if not any(cleaned):
+            return None
+        return cleaned
+
+    # 1) JSON 배열 — 또는 translations · lines 같은 배열 필드를 가진 객체
+    json_candidates = [text]
+    first_bracket = text.find("[")
+    last_bracket = text.rfind("]")
+    if 0 <= first_bracket < last_bracket:
+        json_candidates.append(text[first_bracket:last_bracket + 1])
+    for candidate in json_candidates:
+        try:
+            data = json.loads(candidate)
+        except Exception:
+            continue
+        if isinstance(data, list):
+            if all(isinstance(v, str) for v in data):
+                cleaned = _clean(data)
+                if cleaned is not None:
+                    return cleaned
+        elif isinstance(data, dict):
+            for key in ("translations", "lines", "result", "results", "lyrics"):
+                value = data.get(key)
+                if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                    cleaned = _clean(value)
+                    if cleaned is not None:
+                        return cleaned
+
+    # 2) 번호 매긴 줄 ("1. ..." · "1) ..." · "[1] ..." · "1: ...") — 번호가 정확히 1..expected_count 로 다 있어야 한다
+    numbered: Dict[int, str] = {}
+    numbered_invalid = False
+    for line in text.splitlines():
+        match = re.match(r"^\s*(?:\[(\d+)\]|(\d+)\s*[.)\]:-])\s*(.+?)\s*$", line)
+        if not match:
+            continue
+        idx = int(match.group(1) or match.group(2))
+        value = match.group(3).strip().strip('"').strip("'").strip()
+        if not (1 <= idx <= expected_count) or idx in numbered or not value:
+            numbered_invalid = True
+            break
+        numbered[idx] = value
+    if not numbered_invalid and len(numbered) == expected_count:
+        return [numbered[i] for i in range(1, expected_count + 1)]
+
+    # 3) 줄바꿈만으로 나눈 번역 목록 — 줄 수가 정확히 같을 때만
+    plain_lines = [ln.strip().strip('"').strip("'").strip() for ln in text.splitlines() if ln.strip()]
+    return _clean(plain_lines)
+
+
+def _extract_gemini_text(data: Any) -> str:
+    """Gemini generateContent 응답 `candidates[0].content.parts[*].text` 합치기."""
+    if not isinstance(data, dict):
+        return ""
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        return ""
+    parts_out: List[str] = []
+    first = candidates[0]
+    if isinstance(first, dict):
+        content = first.get("content")
+        if isinstance(content, dict):
+            parts = content.get("parts")
+            if isinstance(parts, list):
+                for part in parts:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        parts_out.append(part["text"])
+    return "".join(parts_out)
+
+
+def _extract_openai_text(data: Any) -> str:
+    """OpenAI chat/completions 응답 `choices[0].message.content`."""
+    if not isinstance(data, dict):
+        return ""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    if isinstance(first, dict):
+        message = first.get("message")
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            return message["content"]
+    return ""
+
+
+async def _gemini_translate_lines_batch(
+    lines: Sequence[str], source_lang: str, target: str, config: Dict[str, str]
+) -> Optional[List[str]]:
+    """Google Gemini (Google AI Studio 무료 등급) — REST generateContent · 시적인 한국어 번역."""
+    key = str(config.get("gemini_key") or "").strip()
+    if not key:
+        return None
+    model = str(config.get("gemini_model") or LYRICS_TRANSLATE_GEMINI_DEFAULT_MODEL).strip()
+    url = LYRICS_TRANSLATE_GEMINI_URL_TEMPLATE.format(model=model)
+    payload = {
+        "systemInstruction": {"parts": [{"text": _LYRICS_TRANSLATE_LLM_SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": _build_lyrics_llm_user_prompt(lines, source_lang)}]}],
+        "generationConfig": {"temperature": 0.35, "maxOutputTokens": 4096},
+    }
+    data = await _lyrics_translate_http_post_json(
+        url, payload, {"x-goog-api-key": key}, LYRICS_TRANSLATE_LLM_TIMEOUT_SECONDS
+    )
+    out = _parse_llm_translation_text(_extract_gemini_text(data), len(lines))
+    if out is None or len(out) != len(lines):
+        return None
+    return out
+
+
+async def _openai_translate_lines_batch(
+    lines: Sequence[str], source_lang: str, target: str, config: Dict[str, str]
+) -> Optional[List[str]]:
+    """OpenAI 챗 완성 (기본 gpt-4o-mini) — REST /v1/chat/completions · 시적인 한국어 번역."""
+    key = str(config.get("openai_key") or "").strip()
+    if not key:
+        return None
+    model = str(config.get("openai_model") or LYRICS_TRANSLATE_OPENAI_DEFAULT_MODEL).strip()
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _LYRICS_TRANSLATE_LLM_SYSTEM_PROMPT},
+            {"role": "user", "content": _build_lyrics_llm_user_prompt(lines, source_lang)},
+        ],
+        "temperature": 0.35,
+    }
+    data = await _lyrics_translate_http_post_json(
+        LYRICS_TRANSLATE_OPENAI_URL, payload, {"Authorization": "Bearer " + key},
+        LYRICS_TRANSLATE_LLM_TIMEOUT_SECONDS,
+    )
+    out = _parse_llm_translation_text(_extract_openai_text(data), len(lines))
+    if out is None or len(out) != len(lines):
+        return None
+    return out
+
+
+async def _deepl_translate_lines_batch(
+    lines: Sequence[str], source_lang: str, target: str, config: Dict[str, str]
+) -> Optional[List[str]]:
+    """DeepL 번역 — 무료 키(:fx)는 api-free.deepl.com, 프로 키는 api.deepl.com · 줄 배열을 그대로 보낸다."""
+    key = str(config.get("deepl_key") or "").strip()
+    if not key:
+        return None
+    url = lyrics_translate_deepl_endpoint(key)
+    source_code = _LYRICS_DEEPL_SOURCE_CODES.get(source_lang, "EN")
+    target_code = "KO" if str(target).lower().startswith("ko") else str(target).upper()
+    payload = {
+        "text": [str(line) for line in lines],
+        "source_lang": source_code,
+        "target_lang": target_code,
+        "preserve_formatting": True,
+    }
+    data = await _lyrics_translate_http_post_json(
+        url, payload, {"Authorization": "DeepL-Auth-Key " + key}, LYRICS_TRANSLATE_DEEPL_TIMEOUT_SECONDS
+    )
+    if not isinstance(data, dict):
+        return None
+    translations = data.get("translations")
+    if not isinstance(translations, list) or len(translations) != len(lines):
+        return None
+    out: List[str] = []
+    for item in translations:
+        if not isinstance(item, dict):
+            return None
+        text = item.get("text")
+        if not isinstance(text, str):
+            return None
+        out.append(text.strip())
+    if not any(out):
+        return None
+    return out
+
+
+async def _premium_translate_lines_batch(
+    lines: Sequence[str], source_lang: str, target: str, config: Dict[str, str]
+) -> Tuple[Optional[List[str]], str]:
+    """우선순위 체인 — Gemini → OpenAI → DeepL. 줄 수가 안 맞거나 실패하면 다음 제공자로 넘어간다."""
+    expected = len(lines)
+    chain = (
+        ("gemini", _gemini_translate_lines_batch),
+        ("openai", _openai_translate_lines_batch),
+        ("deepl", _deepl_translate_lines_batch),
+    )
+    for name, func in chain:
+        if name == "gemini" and not config.get("gemini_key"):
+            continue
+        if name == "openai" and not config.get("openai_key"):
+            continue
+        if name == "deepl" and not config.get("deepl_key"):
+            continue
+        try:
+            translated = await func(lines, source_lang, target, config)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("가사 번역 제공자 실패(무시): %s", name, exc_info=True)
+            translated = None
+        if isinstance(translated, list) and len(translated) == expected and any(str(t).strip() for t in translated):
+            return [str(t).strip() for t in translated], name
+    return None, ""
+
+
+async def _free_translate_lines_batch(
+    lines: Sequence[str], source_lang: str, target: str
+) -> Tuple[Optional[List[str]], str]:
+    """무료 폴백 — Google Translate gtx(명시적 sl) → MyMemory. 실패해도 예외 없음."""
+    batch_texts = [str(line) for line in lines]
+    translated = await _google_translate_lines_batch(batch_texts, target, source_lang)
+    if translated is None and len(batch_texts) > 1:
+        # 줄 정렬이 어긋났으면 10줄씩 잘라 재시도 (줄바꿈 보존 확률을 높인다)
+        translated = []
+        ok_all = True
+        for start in range(0, len(batch_texts), 10):
+            chunk = batch_texts[start:start + 10]
+            piece = await _google_translate_lines_batch(chunk, target, source_lang)
+            if piece is None or len(piece) != len(chunk):
+                ok_all = False
+                break
+            translated.extend(piece)
+        if not ok_all or len(translated) != len(batch_texts):
+            translated = None
+    if translated is not None and len(translated) == len(batch_texts):
+        return translated, "google"
+    # MyMemory 폴백 — 450자 이하 소묶음으로
+    translated = []
+    ok_all = True
+    for start in range(0, len(batch_texts), 10):
+        chunk = batch_texts[start:start + 10]
+        if len("\n".join(chunk)) > LYRICS_TRANSLATE_MYMEMORY_MAX_CHARS:
+            chunk = chunk[:1]
+        piece = await _mymemory_translate_lines_batch(chunk, source_lang, target)
+        if piece is None or len(piece) != len(chunk):
+            ok_all = False
+            break
+        translated.extend(piece)
+    if not ok_all or len(translated) != len(batch_texts):
+        return None, ""
+    return translated, "mymemory"
+
+
+def _lyrics_translate_batches(
+    indices: Sequence[int], original: Sequence[str], max_lines: int, max_chars: int
+) -> List[List[int]]:
+    """줄 인덱스를 (줄 수 · 글자 수) 한도 안에서 묶음으로 나눈다."""
     batches: List[List[int]] = []
     current: List[int] = []
     current_chars = 0
     for i in indices:
         text = original[i]
-        if current and (len(current) >= LYRICS_TRANSLATE_BATCH_LINES or current_chars + len(text) + 1 > LYRICS_TRANSLATE_BATCH_CHARS):
+        if current and (len(current) >= max_lines or current_chars + len(text) + 1 > max_chars):
             batches.append(current)
             current = []
             current_chars = 0
@@ -5246,64 +5780,93 @@ async def translate_lyrics_lines(texts: Sequence[str], target: str = LYRICS_TRAN
         current_chars += len(text) + 1
     if current:
         batches.append(current)
+    return batches
+
+
+async def translate_lyrics_lines(texts: Sequence[str], target: str = LYRICS_TRANSLATE_TARGET) -> Dict[str, Any]:
+    """가사 줄 목록을 한국어로 번역한다 — 줄별 언어 감지 → 언어별 묶음 → 제공자 우선순위 체인.
+
+    반환: `{ ok, translated, lines: [번역문 ...] (원문과 같은 길이), source_lang, provider, failed }`.
+    - 한국어 줄 · 빈 줄은 번역하지 않고 빈 문자열로 둔다 (외부 요청 0 · 에코 금지).
+    - 외국어 줄은 ja / en / zh-CN 으로 묶어 각각 명시적 원문 언어로 번역한다 (sl=auto 금지).
+    - 제공자가 원문을 그대로 돌려준 에코 줄도 빈 문자열로 지운다.
+    """
+    original = [str(text) for text in texts]
+    count = len(original)
+    if count == 0:
+        return {"ok": True, "translated": False, "lines": [], "source_lang": "unknown", "provider": "", "failed": 0}
+    result_lines = [""] * count
+    line_langs = [classify_lyrics_line(text) for text in original]
+    groups: Dict[str, List[int]] = {}
+    for idx, lang in enumerate(line_langs):
+        if lang in _LYRICS_FOREIGN_LANGS:
+            groups.setdefault(lang, []).append(idx)
+    if not groups:
+        source_lang = "ko" if any(lang == "ko" for lang in line_langs) else "unknown"
+        return {"ok": True, "translated": False, "lines": result_lines, "source_lang": source_lang, "provider": "", "failed": 0}
+
+    config = resolve_lyrics_translate_config()
+    has_premium = bool(config.get("gemini_key") or config.get("openai_key") or config.get("deepl_key"))
+    providers_used: List[str] = []
     failed = 0
-    for batch in batches:
-        batch_texts = [original[i] for i in batch]
-        translated = None
-        try:
-            if len(batch) == 1:
-                translated = await _google_translate_lines_batch(batch_texts, target)
-            else:
-                translated = await _google_translate_lines_batch(batch_texts, target)
-            if translated is None and len(batch) > 1:
-                # 줄 정렬이 어긋났으면 10줄씩 잘라 재시도 (줄바꿈 보존 확률을 높인다)
-                translated = []
-                ok_all = True
-                for start in range(0, len(batch_texts), 10):
-                    chunk = batch_texts[start:start + 10]
-                    piece = await _google_translate_lines_batch(chunk, target)
-                    if piece is None or len(piece) != len(chunk):
-                        ok_all = False
-                        break
-                    translated.extend(piece)
-                if not ok_all or len(translated) != len(batch_texts):
-                    translated = None
-            if translated is None:
-                # MyMemory 폴백 — 450자 이하 소묶음으로
-                translated = []
-                ok_all = True
-                for start in range(0, len(batch_texts), 10):
-                    chunk = batch_texts[start:start + 10]
-                    if len("\n".join(chunk)) > LYRICS_TRANSLATE_MYMEMORY_MAX_CHARS:
-                        chunk = chunk[:1]
-                    piece = await _mymemory_translate_lines_batch(chunk, source_lang, target)
-                    if piece is None or len(piece) != len(chunk):
-                        ok_all = False
-                        break
-                    translated.extend(piece)
-                if not ok_all or len(translated) != len(batch_texts):
-                    translated = None
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            translated = None
-        if translated is None:
-            failed += len(batch)
+    for source_lang in _LYRICS_FOREIGN_LANGS:
+        indices = groups.get(source_lang)
+        if not indices:
             continue
-        for pos, i in enumerate(batch):
-            result_lines[i] = str(translated[pos] or "").strip()
+        chunks = _lyrics_translate_batches(
+            indices, original, LYRICS_TRANSLATE_LLM_BATCH_LINES, LYRICS_TRANSLATE_LLM_BATCH_CHARS
+        )
+        for chunk in chunks:
+            chunk_texts = [original[i] for i in chunk]
+            translated: Optional[List[str]] = None
+            provider = ""
+            if has_premium:
+                translated, provider = await _premium_translate_lines_batch(chunk_texts, source_lang, target, config)
+            if translated is None:
+                # 무료 폴백은 더 작은 묶음(40줄 · 1200자)으로 나눠 요청한다
+                free_chunks = _lyrics_translate_batches(
+                    chunk, original, LYRICS_TRANSLATE_BATCH_LINES, LYRICS_TRANSLATE_BATCH_CHARS
+                )
+                collected: List[str] = []
+                ok_all = True
+                for free_chunk in free_chunks:
+                    piece, used = await _free_translate_lines_batch(
+                        [original[i] for i in free_chunk], source_lang, target
+                    )
+                    if piece is None or len(piece) != len(free_chunk):
+                        ok_all = False
+                        break
+                    collected.extend(piece)
+                    if used and not provider:
+                        provider = used
+                if ok_all and len(collected) == len(chunk):
+                    translated = collected
+            if translated is None or len(translated) != len(chunk):
+                failed += len(chunk)
+                continue
+            if provider:
+                providers_used.append(provider)
+            for pos, i in enumerate(chunk):
+                value = str(translated[pos] or "").strip()
+                # 에코 금지 — 번역문이 원문과 같으면(대소문자 · 공백 무시) tr 을 비운다
+                if value and _normalize_lyrics_echo(value) != _normalize_lyrics_echo(original[i]):
+                    result_lines[i] = value
     translated_count = sum(1 for line in result_lines if line)
+    source_lang = max(
+        groups.keys(), key=lambda lang: (len(groups[lang]), -_LYRICS_FOREIGN_LANGS.index(lang))
+    )
     return {
         "ok": True,
         "translated": translated_count > 0,
         "lines": result_lines,
         "source_lang": source_lang,
+        "provider": ",".join(dict.fromkeys(providers_used)),
         "failed": failed,
     }
 
 
 async def attach_lyrics_translation(payload: Dict[str, Any], target: str = LYRICS_TRANSLATE_TARGET) -> Dict[str, Any]:
-    """가사 응답에 한국어 번역을 붙인다 — 한국어 가사는 건너뛰고(translated: False) 캐시는 0ms."""
+    """가사 응답에 한국어 번역을 붙인다 — 한국어 줄은 건너뛰고(에코 0 · 외부 요청 0), 제공자별 캐시."""
     if not isinstance(payload, dict):
         return payload
     if not payload.get("found"):
@@ -5318,12 +5881,22 @@ async def attach_lyrics_translation(payload: Dict[str, Any], target: str = LYRIC
         texts = [line.strip() for line in plain.split("\n")]
     texts = texts[:LYRICS_TRANSLATE_MAX_LINES]
     combined = "\n".join(text for text in texts if text)
-    if not combined.strip() or not lyrics_needs_korean_translation(combined):
+    if not combined.strip():
         payload["translated"] = False
-        payload["translation_skipped"] = "korean" if combined.strip() else "empty"
+        payload["translation_skipped"] = "empty"
         return payload
-    source_lang = detect_lyrics_language(combined)
-    cache_key = lyrics_translation_cache_key(texts, target)
+    line_langs = [classify_lyrics_line(text) for text in texts]
+    foreign_langs = [lang for lang in line_langs if lang in _LYRICS_FOREIGN_LANGS]
+    if not foreign_langs:
+        payload["translated"] = False
+        payload["translation_skipped"] = "korean"
+        return payload
+    source_lang = max(
+        _LYRICS_FOREIGN_LANGS,
+        key=lambda lang: (foreign_langs.count(lang), -_LYRICS_FOREIGN_LANGS.index(lang)),
+    )
+    provider_tag = lyrics_translate_provider_tag()
+    cache_key = lyrics_translation_cache_key(texts, target, provider_tag=provider_tag)
     cached = _LYRICS_TRANSLATE_CACHE.get(cache_key)
     if cached is None:
         try:
@@ -5338,6 +5911,7 @@ async def attach_lyrics_translation(payload: Dict[str, Any], target: str = LYRIC
             "translated": bool(outcome.get("translated")),
             "lines": list(outcome.get("lines") or [""] * len(texts)),
             "source_lang": outcome.get("source_lang") or source_lang,
+            "provider": outcome.get("provider") or provider_tag,
             "failed": int(outcome.get("failed") or 0),
         }
         if cached["translated"]:
@@ -5345,16 +5919,29 @@ async def attach_lyrics_translation(payload: Dict[str, Any], target: str = LYRIC
     payload["translated"] = bool(cached.get("translated"))
     payload["target_lang"] = target
     payload["detected_lang"] = cached.get("source_lang") or source_lang
+    payload["translation_provider"] = cached.get("provider") or provider_tag
     translated_lines = cached.get("lines") or []
     if synced_texts:
         for idx, line in enumerate(lines):
             if not isinstance(line, dict):
                 continue
+            original_text = str(line.get("text") or "").strip()
             text = str(translated_lines[idx]).strip() if idx < len(translated_lines) else ""
-            if text:
+            if text and _normalize_lyrics_echo(text) != _normalize_lyrics_echo(original_text):
                 line["tr"] = text
     elif payload.get("translated"):
-        payload["plain_tr"] = "\n".join(str(text) for text in translated_lines)
+        plain_pairs: List[str] = []
+        for idx, line in enumerate(texts):
+            text = str(translated_lines[idx]).strip() if idx < len(translated_lines) else ""
+            if text and _normalize_lyrics_echo(text) != _normalize_lyrics_echo(line):
+                plain_pairs.append(text)
+            else:
+                plain_pairs.append("")
+        joined = "\n".join(plain_pairs).strip("\n")
+        if joined.strip():
+            payload["plain_tr"] = joined
+        else:
+            payload["translated"] = False
     return payload
 
 
@@ -6674,7 +7261,7 @@ class DashboardServer:
         )
 
     async def _lyrics_response(self, request: web.Request, *, force_translate: bool = False) -> web.Response:
-        """Bot UI 14.5/16.0: `GET /api/lyrics?title=...&artist=...&duration=...(&translate=1)` — 가사 + 선택 번역."""
+        """Bot UI 14.5/16.0/16.2: `GET /api/lyrics?title=...&artist=...&duration=...(&translate=1)(&alt=N)` — 가사 + 선택 번역 + 다른 후보."""
         title = (
             request.query.get("title")
             or request.query.get("track_name")
@@ -6694,10 +7281,12 @@ class DashboardServer:
         )
         if not title:
             return _error_response("곡 제목(title)이 필요해요.", 400)
+        alt = _parse_lyrics_alt(request.query.get("alt"))
         payload = await fetch_lyrics(
             title[:LYRICS_MAX_QUERY_LENGTH],
             artist[:LYRICS_MAX_QUERY_LENGTH],
             duration,
+            alt=alt,
         )
         wants_translate = force_translate or str(
             request.query.get("translate") or ""
@@ -7585,7 +8174,7 @@ h2, h3, p { margin: 0; }
   background: linear-gradient(180deg, rgba(11,11,12,0.58) 0%, rgba(11,11,12,0.80) 55%, rgba(11,11,12,0.94) 100%);
 }
 .ambient-scrim {
-  position: absolute; inset: 0; pointer-events: none;
+  position: absolute; inset: 0; z-index: 2; pointer-events: none;
   background: var(--scrim);
 }
 .app { position: relative; z-index: 1; min-height: 100vh; display: flex; }
@@ -7782,8 +8371,8 @@ html[data-idle="1"] .now-pill.loading::before {
 .btn-text:disabled { opacity: 0.35; cursor: default; }
 .empty { color: var(--muted); font-size: 0.82rem; padding: 4px 2px; }
 
-.track-list { display: flex; flex-direction: column; gap: 2px; max-height: 360px; overflow-y: auto; }
-.track-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 9px; }
+.track-list { display: flex; flex-direction: column; gap: 2px; max-height: 360px; overflow-y: auto; contain: layout paint; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+.track-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 9px; contain: layout style; }
 /* Bot UI 12.5: 대기열·검색 결과 행이 부드럽게 페이드·슬라이드로 들어온다 */
 .track-row { animation: rowIn var(--motion-dur, 300ms) var(--ease-spring) both; }
 @keyframes rowIn {
@@ -8267,6 +8856,11 @@ __ADMIN_STYLE__
   .topbar {
     position: static; display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap;
     gap: 8px; padding: 12px 16px 2px; background: transparent; border-bottom: 0; box-shadow: none;
+    /* Bot UI 16.2: .topbar 는 .main-col(flex)의 자식이라 기본 규칙의 z-index: 25 가 겹침 문맥을 만든다 —
+       그러면 안의 .search-shell(z 45)이 .topbar(z 25) 안에 갇혀 드로어(z 40) · 딤 배경(z 30) 뒤에
+       깔려 흐릿하고 누를 수 없다 (21862.jpg). z-index: auto 로 문맥을 없애 검색 위젯이 .app 의
+       같은 문맥에서 드로어 위(45 > 40)에 제대로 그려지고 탭도 닿는다. */
+    z-index: auto;
   }
   .voice-controls { flex: 0 0 auto; gap: 6px; margin-left: auto; min-width: 0; }
   .voice-controls .select {
@@ -8283,6 +8877,7 @@ __ADMIN_STYLE__
   .topbar .search-shell {
     position: fixed; left: 14px; bottom: calc(var(--player-h, 72px) + 14px);
     width: calc(var(--side-w) - 28px); z-index: 45;
+    opacity: 1; pointer-events: auto;
     transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   /* Bot UI 16.1: 접힌 64px 레일에서는 44px 원형 🔍 버튼을 64px 기둥 한가운데(좌우 10px)에 고정한다 */
@@ -8966,7 +9561,7 @@ __ADMIN_STYLE__
 .news-head h2 { font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em; }
 .news-head .news-count { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
 .news-list { display: flex; flex-direction: column; background: var(--surface-card); border: 1px solid var(--glass-edge); border-radius: 18px; overflow: hidden; box-shadow: var(--glass-rim), 0 12px 32px rgba(0,0,0,0.24); }
-.news-row { appearance: none; border: 0; background: transparent; color: var(--text); text-align: left; width: 100%; padding: 17px 20px 15px; cursor: pointer; display: flex; flex-direction: column; gap: 5px; border-bottom: 1px solid var(--border); transition: background 0.15s ease; }
+.news-row { appearance: none; border: 0; background: transparent; color: var(--text); text-align: left; width: 100%; padding: 17px 20px 15px; cursor: pointer; display: flex; flex-direction: column; gap: 5px; border-bottom: 1px solid var(--border); transition: background 0.15s ease; contain: layout style; }
 .news-row:last-child { border-bottom: 0; }
 .news-row:hover { background: var(--surface-hover); }
 .news-row-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -9475,13 +10070,17 @@ html[data-lyrics-tr="0"] .lyric-tr { display: none !important; }
   flex: 1 1 auto; min-height: 200px; max-height: clamp(300px, 48vh, 560px);
   overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin;
   padding: 6px 8px; padding-block: 18px 40px;
+  /* Bot UI 16.2: 가사 목록을 독립 페인트 컨테이너로 격리해 스크롤 때 페이지 전체 재배치를 막는다 */
+  contain: layout paint; touch-action: pan-y; -webkit-overflow-scrolling: touch;
 }
 .lyrics-line {
   appearance: none; display: block; width: 100%; border: 0; background: transparent; color: var(--text);
   font-family: inherit; font-size: calc(1.04rem * var(--lyric-size-scale, 1)); font-weight: 500; line-height: 1.5; text-align: left;
   opacity: 0.36; padding: 8px 16px; border-radius: 10px; cursor: pointer; word-break: keep-all; overflow-wrap: anywhere;
   transform-origin: left center;
-  transition: color 0.18s ease, opacity 0.18s ease, background-color 0.18s ease, transform 0.18s ease, font-size 0.18s ease;
+  /* Bot UI 16.2: 줄마다 레이아웃 격리 · 배경색/글자 크기 전환을 빼 가사 스크롤 프레임을 가볍게 */
+  contain: layout style;
+  transition: color 0.18s ease, opacity 0.18s ease, transform 0.18s ease;
 }
 .lyrics-line:hover { opacity: 0.72; background: var(--surface-hover); }
 .lyrics-line.is-active {
@@ -9490,7 +10089,7 @@ html[data-lyrics-tr="0"] .lyric-tr { display: none !important; }
   transform: scale(1.03); transform-origin: left center;
   text-shadow: 0 0 18px rgba(255,255,255,0.22);
 }
-.lyrics-plain { white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; font-size: calc(0.92rem * var(--lyric-size-scale, 1)); line-height: 1.7; color: var(--text); padding: 6px 10px 10px; max-height: clamp(300px, 48vh, 560px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.lyrics-plain { white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; font-size: calc(0.92rem * var(--lyric-size-scale, 1)); line-height: 1.7; color: var(--text); padding: 6px 10px 10px; max-height: clamp(300px, 48vh, 560px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; contain: layout paint; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
 [data-theme="light"] .lyrics-line { color: #0f172a; }
 [data-theme="light"] .lyrics-line:hover { background: rgba(15,23,42,0.05); }
 [data-theme="light"] .lyrics-line.is-active { color: var(--lyric-active-color, #0f172a); background: rgba(15,23,42,0.07); box-shadow: none; text-shadow: none; }
@@ -9532,6 +10131,12 @@ html[data-lyrics-tr="0"] .lyric-tr { display: none !important; }
 .lyrics-bg-pop-range { width: 100%; height: 32px; margin: 0; accent-color: #ffffff; cursor: pointer; }
 [data-theme="light"] .lyrics-bg-pop-range { accent-color: #0f172a; }
 .lyrics-bg-pop-sync { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 2px; }
+/* Bot UI 16.2: 다른 가사 후보 — 팝오버 안 후보 표시 + 다음 후보 버튼 */
+.lyrics-bg-pop-alt { gap: 8px; }
+.lyrics-alt-status { font-size: 11px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lyrics-alt-next { appearance: none; flex: 0 0 auto; height: 28px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-tint); color: var(--text); font-size: 0.72rem; font-weight: 800; cursor: pointer; white-space: nowrap; }
+.lyrics-alt-next:hover:not(:disabled) { background: var(--surface-hover-2); }
+.lyrics-alt-next:disabled { opacity: 0.5; cursor: default; }
 .lyrics-bg-pop .lyrics-offset-ctl { height: 32px; padding: 3px; }
 .lyrics-bg-pop .lyrics-offset-btn { width: 28px; height: 26px; font-size: 0.95rem; }
 .lyrics-bg-pop .lyrics-offset-readout { height: 26px; min-width: 48px; font-size: 0.74rem; }
@@ -9569,7 +10174,10 @@ html[data-perf="lite"] .lyrics-offset-btn, html[data-perf="lite"] .lyrics-offset
   position: fixed; inset: 0; z-index: 80;
   width: 100vw; height: 100vh; height: 100dvh; max-height: none;
   margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; overflow: hidden;
-  background: transparent; background-color: transparent;
+  background: transparent; background-color: transparent; background-image: none;
+  /* Bot UI 16.2: 폴드 .content .card 의 backdrop-filter 가 전체화면 패널에도 남아 있었다 —
+     전체 화면 크기 블러는 앰비언트 레이어를 가리거나 검게 만들고 스크롤을 끊는다. 전체화면은 항상 투명. */
+  -webkit-backdrop-filter: none; backdrop-filter: none;
   gap: 0;
 }
 #lyrics-panel.lyrics-card.is-fullscreen .lyrics-head { display: none; }
@@ -9602,7 +10210,7 @@ html[data-lyrics-fs="1"] #panel-music { display: flex !important; animation: non
 /* Bot UI 15.1: 전체화면 가사 전용 초강력 프리블러 레이어 — 대시보드 '블러 강도' 슬라이더와 무관하게
    가사 영상 썸네일에 박힌 글씨까지 색감만 남기고 뭉개 버린다. 일반 앰비언트 원본 레이어는 숨긴다. */
 .ambient-lyrics-layer {
-  position: fixed; inset: 0; background-size: cover; background-position: center; background-repeat: no-repeat;
+  position: fixed; inset: 0; z-index: 1; background-size: cover; background-position: center; background-repeat: no-repeat;
   contain: strict; transform: none; animation: none; opacity: 0; visibility: hidden;
   transition: opacity 0.5s ease; pointer-events: none;
 }
@@ -9813,6 +10421,10 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
             <div class="lyrics-bg-pop-row lyrics-bg-pop-sync">
               <span class="lyrics-bg-pop-head">싱크 조절</span>
               <div class="lyrics-offset-ctl" role="group" aria-label="가사 싱크 조절"><button type="button" class="lyrics-offset-btn" data-lyrics-offset="-1" aria-label="가사 싱크 0.5초 늦추기" title="가사를 0.5초 늦게">−</button><button type="button" class="lyrics-offset-readout" data-lyrics-offset="0" aria-label="가사 싱크 초기화" title="탭해서 0초로 되돌리기">0.0s</button><button type="button" class="lyrics-offset-btn" data-lyrics-offset="1" aria-label="가사 싱크 0.5초 앞당기기" title="가사를 0.5초 빠르게">+</button></div>
+            </div>
+            <div class="lyrics-bg-pop-row lyrics-bg-pop-sync lyrics-bg-pop-alt">
+              <span class="lyrics-bg-pop-head">다른 가사 <span class="lyrics-alt-status" id="lyrics-alt-status">가사 후보</span></span>
+              <button type="button" class="lyrics-alt-next" id="lyrics-alt-next-btn" aria-label="다음 가사 후보로 바꾸기">🔄 다음</button>
             </div>
           </div>
         </article>
@@ -11070,6 +11682,11 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (lyricsPopDimSlider) { lyricsPopDimSlider.value = String(value); }
     if (lyricsPopDimValue) { lyricsPopDimValue.textContent = value + "%"; }
     if (persist) { storeValue(LYRICS_DIM_KEY, String(value)); }
+    // Bot UI 16.2: 진하기 슬라이더를 움직였는데 배경 이미지 레이어가 비어 있으면 다시 깔아 준다
+    if (typeof isLyricsFsActive === "function" && isLyricsFsActive() && typeof syncLyricsFsBackdrop === "function"
+        && lyricsFsBg && !lyricsFsBg.objectUrl) {
+      syncLyricsFsBackdrop();
+    }
   }
   function normalizeLyricColor(raw) {
     var value = String(raw || "").trim().toLowerCase();
@@ -13195,6 +13812,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   // 가운데로 부드럽게 스크롤한다. 줄을 누르면 그 시각으로 탐색(seek)한다.
   var LYRICS_TICK_MS = 250;
   var LYRICS_SCROLL_PAUSE_MS = 4000;
+  var LYRICS_USER_SCROLL_GRACE_MS = 2600;
   var LYRICS_CACHE_LIMIT = 20;
   var LYRICS_PHONE_MAX_WIDTH = 640;
   var lyrics = {
@@ -13213,6 +13831,14 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     bgPopOpen: false,
     lastUserScrollAt: 0,
     programmaticUntil: 0,
+    userScrollUntil: 0,
+    lastLyricIdx: -1,
+    unchangedTicks: 0,
+    tickCount: 0,
+    candidateAlt: 0,
+    candidateIndex: 0,
+    candidateCount: 0,
+    candidateSource: "",
     elNodes: [],
     clientCache: {},
     clientCacheOrder: []
@@ -13230,9 +13856,11 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   var lyricsPlainEl = $("lyrics-plain");
   var lyricsEmptyEl = $("lyrics-empty");
   var lyricsBadgeEl = $("lyrics-badge");
-  // Bot UI 16.1: 전체화면 가사 헤더 [배경] 팝오버(가사 배경 블러 · 진하기 · 싱크 조절)
+  // Bot UI 16.2: 전체화면 가사 [배경] 팝오버(가사 배경 블러 · 진하기 · 싱크 조절 · 다른 가사 후보)
   var lyricsFsBgBtn = $("lyrics-fs-bg-btn");
   var lyricsBgPop = $("lyrics-bg-pop");
+  var lyricsAltStatusEl = $("lyrics-alt-status");
+  var lyricsAltNextBtn = $("lyrics-alt-next-btn");
 
   // Bot UI 16.0: 가사 한국어 번역 — 일본어·영어 가사 아래에 한국어 뜻(.lyric-tr)을 붙인다 (기본 켜짐)
   var LYRICS_TRANSLATE_KEY = "botui_lyrics_translate";
@@ -13260,12 +13888,12 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   });
   applyLyricsTranslateState(false);
 
-  // Bot UI 16.1: 가사 싱크 조절 — 커버·MV 마다 다른 인트로 길이를 0.5초씩 ±15초 보정, 곡별 localStorage 저장(최대 80곡)
+  // Bot UI 16.1/16.2: 가사 싱크 조절 — 커버·MV 마다 다른 인트로 길이를 0.5초씩 ±60초 보정, 곡별 localStorage 저장(최대 80곡)
   //   활성 줄 선택은 elapsed + offset, 줄 클릭 탐색은 target = Math.max(0, line.time - offset)
   var LYRICS_OFFSET_KEY = "botui_lyrics_offset";
   var LYRICS_OFFSET_STEP = 0.5;
-  var LYRICS_OFFSET_MIN = -15;
-  var LYRICS_OFFSET_MAX = 15;
+  var LYRICS_OFFSET_MIN = -60;
+  var LYRICS_OFFSET_MAX = 60;
   var LYRICS_OFFSET_MAX_ENTRIES = 80;
   var lyricsOffsetButtons = Array.prototype.slice.call(document.querySelectorAll("[data-lyrics-offset]"));
   var lyricsOffsetReadouts = Array.prototype.slice.call(document.querySelectorAll(".lyrics-offset-readout"));
@@ -13472,24 +14100,31 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (!isFinite(n) || n < 0 || n >= lyrics.elNodes.length) { n = -1; }
     clearActiveLyricLines();
     lyrics.activeIndex = n;
+    lyrics.lastLyricIdx = n;
+    lyrics.unchangedTicks = 0;
     var nextEl = n >= 0 ? lyrics.elNodes[n] : null;
     if (nextEl && nextEl.classList) { nextEl.classList.add("is-active"); }
     if (n >= 0 && nextEl && (lyrics.open || lyrics.fullscreen)) { centerLyricsLine(nextEl); }
     return n;
   }
 
-  function updateActiveLyric(forceScroll) {
+  function updateActiveLyric(forceScroll, precomputedIdx) {
     if (!lyrics.synced || !lyrics.lines.length) { return; }
-    var idx = currentLyricIndex(lyricsElapsedSeconds());
+    var idx = (precomputedIdx === undefined || precomputedIdx === null) ? currentLyricIndex(lyricsElapsedSeconds()) : precomputedIdx;
     if (idx === lyrics.activeIndex && !forceScroll) { return; }   // 바뀐 게 없으면 DOM·스크롤 0
     // Bot UI 15.1: 이전 인덱스가 어긋났어도 활성 줄은 언제나 하나만 — 모든 줄에서 지우고 새 줄만 켠다
     clearActiveLyricLines();
     lyrics.activeIndex = idx;
+    lyrics.lastLyricIdx = idx;
+    lyrics.unchangedTicks = 0;
     var nextEl = idx >= 0 ? lyrics.elNodes[idx] : null;
     if (nextEl && nextEl.classList) { nextEl.classList.add("is-active"); }
     if ((lyrics.open || lyrics.fullscreen) && idx >= 0 && nextEl) {
-      var recentManual = (Date.now() - lyrics.lastUserScrollAt) < LYRICS_SCROLL_PAUSE_MS;
-      if (forceScroll || !recentManual) { centerLyricsLine(nextEl); }
+      var now = Date.now();
+      var recentManual = (now - lyrics.lastUserScrollAt) < LYRICS_SCROLL_PAUSE_MS;
+      // Bot UI 16.2: 손가락·휠 스크롤 직후 2.6초는 자동 가운데 스크롤(scrollTo smooth)로 방해하지 않는다
+      var inUserGrace = now < lyrics.userScrollUntil;
+      if (forceScroll || (!recentManual && !inUserGrace)) { centerLyricsLine(nextEl); }
     }
   }
 
@@ -13501,15 +14136,53 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (activeTab !== "music" && !lyrics.fullscreen) { return; }
     if (document.documentElement.getAttribute("data-idle") === "1") { return; }
     if (!progress.playing) { return; }
-    updateActiveLyric(false);
+    // Bot UI 16.2: 활성 줄이 그대로면 DOM·스타일 쓰기 0 — 10초 넘게 같은 줄이면 격틱(500ms)으로 쉬어 간다
+    lyrics.tickCount = (lyrics.tickCount || 0) + 1;
+    if (lyrics.unchangedTicks > 40 && (lyrics.tickCount % 2) === 1) { return; }
+    var nextIdx = currentLyricIndex(lyricsElapsedSeconds());
+    if (nextIdx === lyrics.lastLyricIdx) {
+      lyrics.unchangedTicks += 1;
+      return;
+    }
+    lyrics.unchangedTicks = 0;
+    updateActiveLyric(false, nextIdx);
   }
   var lyricsTimer = setInterval(lyricsTick, LYRICS_TICK_MS);
+
+  // Bot UI 16.2: 번역문이 없거나 원문과 똑같은 '에코' 줄은 그리지 않는다 (혼합 곡에서 한국어 줄이 두 번 찍히던 버그)
+  function lyricsTranslationDiffers(original, translated) {
+    var tr = String(translated === undefined || translated === null ? "" : translated).trim();
+    if (!tr) { return false; }
+    var orig = String(original === undefined || original === null ? "" : original).trim();
+    return tr.toLowerCase() !== orig.toLowerCase();
+  }
+
+  function sanitizePlainTranslation(plain, plainTr) {
+    var tr = String(plainTr === undefined || plainTr === null ? "" : plainTr).trim();
+    if (!tr) { return ""; }
+    var orig = String(plain === undefined || plain === null ? "" : plain).trim();
+    if (tr.toLowerCase() === orig.toLowerCase()) { return ""; }
+    var origLines = String(plain || "").split("\\n");
+    var trLines = tr.split("\\n");
+    if (origLines.length === trLines.length) {
+      var out = [];
+      var any = false;
+      for (var i = 0; i < trLines.length; i++) {
+        if (lyricsTranslationDiffers(origLines[i], trLines[i])) { out.push(trLines[i].trim()); any = true; }
+        else { out.push(""); }
+      }
+      return any ? out.join("\\n") : "";
+    }
+    return tr;
+  }
 
   function renderSyncedLyrics(lines) {
     lyrics.synced = true;
     lyrics.lines = lines;
     lyrics.elNodes = [];
     lyrics.activeIndex = -1;
+    lyrics.lastLyricIdx = -1;
+    lyrics.unchangedTicks = 0;
     lyrics.hasTranslation = false;
     if (lyricsListEl) { clearLyricsNode(lyricsListEl); }
     for (var i = 0; i < lines.length; i++) {
@@ -13525,7 +14198,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       textSpan.textContent = String(line.text === undefined || line.text === null ? "" : line.text);
       btn.appendChild(textSpan);
       var trText = String(line.tr === undefined || line.tr === null ? "" : line.tr).trim();
-      if (trText) {
+      // Bot UI 16.2: 빈 번역 · 원문과 같은 에코는 .lyric-tr 을 아예 만들지 않는다
+      if (lyricsTranslationDiffers(textSpan.textContent, trText)) {
         var trSpan = document.createElement("span");
         trSpan.className = "lyric-tr";
         trSpan.textContent = trText;
@@ -13549,14 +14223,17 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     lyrics.lines = [];
     lyrics.elNodes = [];
     lyrics.activeIndex = -1;
+    lyrics.lastLyricIdx = -1;
+    lyrics.unchangedTicks = 0;
     lyrics.hasTranslation = false;
     if (lyricsPlainEl) {
       clearLyricsNode(lyricsPlainEl);
       lyricsPlainEl.textContent = lyrics.plain;
-      if (plainTr) {
+      var cleanTr = sanitizePlainTranslation(lyrics.plain, plainTr);
+      if (cleanTr) {
         var trBox = document.createElement("div");
         trBox.className = "lyric-tr lyric-plain-tr";
-        trBox.textContent = String(plainTr);
+        trBox.textContent = String(cleanTr);
         lyricsPlainEl.appendChild(trBox);
         lyrics.hasTranslation = true;
       }
@@ -13571,6 +14248,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     lyrics.lines = [];
     lyrics.elNodes = [];
     lyrics.activeIndex = -1;
+    lyrics.lastLyricIdx = -1;
+    lyrics.unchangedTicks = 0;
     lyrics.plain = "";
     if (lyricsListEl) { clearLyricsNode(lyricsListEl); }
     if (lyricsPlainEl) { clearLyricsNode(lyricsPlainEl); lyricsPlainEl.textContent = ""; }
@@ -13589,17 +14268,29 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       setLyricsMode("empty", "이 곡의 가사를 찾지 못했어요.");
       return;
     }
+    // Bot UI 16.2: 다른 가사 후보 상태 — 후보 번호 / 전체 후보 수 / 출처 (팝오버 '후보 1/4 · NetEase')
+    if (typeof result.candidate_index === "number" && isFinite(result.candidate_index)) {
+      lyrics.candidateIndex = Math.max(0, Math.floor(result.candidate_index));
+    } else {
+      lyrics.candidateIndex = 0;
+    }
+    if (typeof result.candidate_count === "number" && isFinite(result.candidate_count) && result.candidate_count > 0) {
+      lyrics.candidateCount = Math.floor(result.candidate_count);
+    } else {
+      lyrics.candidateCount = 0;
+    }
+    lyrics.candidateSource = String(result.source || lyrics.candidateSource || "");
+    updateLyricsAltUi();
     var lines = [];
     if (result.synced && result.lines && result.lines.length) {
       for (var i = 0; i < result.lines.length; i++) {
         var item = result.lines[i] || {};
         var stamp = Number(item.time);
         if (!isFinite(stamp)) { continue; }
-        lines.push({
-          time: stamp,
-          text: String(item.text === undefined || item.text === null ? "" : item.text),
-          tr: String(item.tr === undefined || item.tr === null ? "" : item.tr)
-        });
+        var lineText = String(item.text === undefined || item.text === null ? "" : item.text);
+        var lineTr = String(item.tr === undefined || item.tr === null ? "" : item.tr);
+        if (!lyricsTranslationDiffers(lineText, lineTr)) { lineTr = ""; }
+        lines.push({ time: stamp, text: lineText, tr: lineTr });
       }
     }
     if (lines.length) { renderSyncedLyrics(lines); return; }
@@ -13635,20 +14326,25 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (!force && key === lyrics.key && (lyrics.mode === "synced" || lyrics.mode === "plain")) {
       return;
     }
+    if (key !== lyrics.key) {
+      lyrics.candidateAlt = 0;
+      lyrics.candidateIndex = 0;
+      lyrics.candidateCount = 0;
+      lyrics.candidateSource = "";
+      updateLyricsAltUi();
+    }
     lyrics.key = key;
     lyrics.fetchSeq += 1;
     var seq = lyrics.fetchSeq;
     lyrics.loading = true;
     resetLyricsContent();
+    updateLyricsAltUi();
     // Bot UI 16.0: 번역 켜짐/꺼짐에 따라 클라이언트 캐시도 따로 — 번역 켜면 translate=1 로 요청
     var cacheKey = key + "|" + (lyricsTranslateOn ? "tr" : "raw");
     var cached = Object.prototype.hasOwnProperty.call(lyrics.clientCache, cacheKey) ? lyrics.clientCache[cacheKey] : null;
     if (cached) { applyLyricsResult(cached, key); return; }
     setLyricsMode("loading", "가사를 불러오는 중…");
-    var params = "title=" + encodeURIComponent(String(cur.title || "")) + "&artist=" + encodeURIComponent(String(cur.uploader || ""));
-    var duration = Number(cur.duration_seconds);
-    if (isFinite(duration) && duration > 0) { params += "&duration=" + encodeURIComponent(String(Math.round(duration))); }
-    if (lyricsTranslateOn) { params += "&translate=1"; }
+    var params = buildLyricsQueryParams(cur, 0);
     var res = null;
     var body = null;
     try {
@@ -13729,6 +14425,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (lyricsToggleBtn) { lyricsToggleBtn.setAttribute("aria-expanded", lyrics.open ? "true" : "false"); }
     if (lyrics.open) {
       lyrics.lastUserScrollAt = 0;
+      lyrics.userScrollUntil = 0;
       loadLyricsForCurrentTrack(false);
       if (lyrics.mode === "synced") { lyrics.activeIndex = -1; updateActiveLyric(true); }
     } else {
@@ -13825,6 +14522,82 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       setLyricsBgPop(!lyrics.bgPopOpen);
     });
   }
+  // Bot UI 16.2: 다른 가사 후보 — 곡별 요청 파라미터(제목 · 아티스트 · 길이 · 번역 · alt) + 후보 표시/전환
+  function buildLyricsQueryParams(cur, alt) {
+    var params = "title=" + encodeURIComponent(String((cur && cur.title) || "")) + "&artist=" + encodeURIComponent(String((cur && cur.uploader) || ""));
+    var duration = Number(cur && cur.duration_seconds);
+    if (isFinite(duration) && duration > 0) { params += "&duration=" + encodeURIComponent(String(Math.round(duration))); }
+    if (lyricsTranslateOn) { params += "&translate=1"; }
+    if (alt !== undefined && alt !== null && alt !== "" && Number(alt) > 0) { params += "&alt=" + encodeURIComponent(String(Math.round(Number(alt)))); }
+    return params;
+  }
+  function lyricsSourceLabel(source) {
+    var s = String(source || "").toLowerCase();
+    if (s === "netease") { return "NetEase"; }
+    if (s === "qq") { return "QQ Music"; }
+    if (s === "lrclib") { return "LRCLIB"; }
+    return source ? String(source) : "가사";
+  }
+  function updateLyricsAltUi() {
+    if (lyricsAltStatusEl) {
+      var src = lyricsSourceLabel(lyrics.candidateSource);
+      if (lyrics.candidateCount > 1) {
+        lyricsAltStatusEl.textContent = "후보 " + (lyrics.candidateIndex + 1) + "/" + lyrics.candidateCount + " · " + src;
+      } else if (lyrics.candidateCount === 1) {
+        lyricsAltStatusEl.textContent = "후보 1/1 · " + src;
+      } else {
+        lyricsAltStatusEl.textContent = "후보 · " + src;
+      }
+    }
+    if (lyricsAltNextBtn) {
+      lyricsAltNextBtn.disabled = !lyrics.key || lyrics.loading || lyrics.candidateCount === 1;
+      lyricsAltNextBtn.setAttribute("aria-label", lyrics.candidateCount > 1
+        ? ("다음 가사 후보 (" + (((lyrics.candidateIndex + 1) % lyrics.candidateCount) + 1) + "/" + lyrics.candidateCount + ")")
+        : "다음 가사 후보로 바꾸기");
+    }
+  }
+  async function switchLyricsCandidate() {
+    var cur = currentLyricsTrack();
+    if (!cur || !cur.title) { return; }
+    if (lyrics.loading) { return; }
+    if (lyrics.candidateCount === 1) {
+      showToast("다른 가사 후보가 없어요.", "ok");
+      return;
+    }
+    var nextAlt = lyrics.candidateCount > 1
+      ? ((lyrics.candidateIndex + 1) % lyrics.candidateCount)
+      : (lyrics.candidateAlt + 1);
+    lyrics.candidateAlt = nextAlt;
+    lyrics.fetchSeq += 1;
+    var seq = lyrics.fetchSeq;
+    var key = lyrics.key;
+    lyrics.loading = true;
+    updateLyricsAltUi();
+    var res = null;
+    var body = null;
+    try {
+      res = await fetch("/api/lyrics?" + buildLyricsQueryParams(cur, nextAlt), {
+        credentials: "same-origin", headers: { "Accept": "application/json" }
+      });
+      try { body = await res.json(); } catch (err) { body = null; }
+    } catch (err) {
+      res = null;
+      body = null;
+    }
+    if (seq !== lyrics.fetchSeq || key !== lyrics.key) { return; }
+    lyrics.loading = false;
+    if (!res || !res.ok || !body || body.ok === false || !body.found) {
+      updateLyricsAltUi();
+      showToast("다른 가사를 불러오지 못했어요.", "error");
+      return;
+    }
+    applyLyricsResult(body, key);
+    showToast("가사 후보 " + (lyrics.candidateIndex + 1) + "/" + Math.max(1, lyrics.candidateCount) + " · " + lyricsSourceLabel(lyrics.candidateSource), "ok");
+  }
+  if (lyricsAltNextBtn) {
+    lyricsAltNextBtn.addEventListener("click", function () { switchLyricsCandidate(); });
+  }
+  updateLyricsAltUi();
   // 팝오버 바깥을 톡 치면 닫힌다 (버튼 · 팝오버 안쪽 탭은 제외)
   document.addEventListener("click", function (ev) {
     if (!lyrics.bgPopOpen) { return; }
@@ -13840,12 +14613,25 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       setLyricsFullscreen(true);
     });
   }
-  if (lyricsListEl) {
-    lyricsListEl.addEventListener("scroll", function () {
+  // Bot UI 16.2: 가사 영역을 손가락 · 휠 · 포인터로 만지면 2.6초 유예 — 그동안은 자동 가운데 스크롤(smooth)이
+  // 손가락 스크롤과 싸우지 않는다 (전체화면 가사 스크롤 끊김 21861.mp4 픽스). 인라인·전체화면 공용 컨테이너.
+  function markLyricsUserScroll() {
+    var now = Date.now();
+    lyrics.userScrollUntil = now + LYRICS_USER_SCROLL_GRACE_MS;
+    lyrics.lastUserScrollAt = now;
+    lyrics.programmaticUntil = 0;
+  }
+  [lyricsListEl, lyricsPlainEl].forEach(function (box) {
+    if (!box || !box.addEventListener) { return; }
+    ["touchstart", "touchmove", "wheel", "pointerdown"].forEach(function (evt) {
+      box.addEventListener(evt, markLyricsUserScroll, { passive: true });
+    });
+    box.addEventListener("scroll", function () {
       if (Date.now() < lyrics.programmaticUntil) { return; }
       lyrics.lastUserScrollAt = Date.now();
+      lyrics.userScrollUntil = Date.now() + LYRICS_USER_SCROLL_GRACE_MS;
     }, { passive: true });
-  }
+  });
   window.addEventListener("resize", function () {
     var cur = currentLyricsTrack();
     syncLyricsForTrack(cur);
@@ -14893,7 +15679,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
         var scale = Math.max((cw + pad * 2) / sw, (ch + pad * 2) / sh);
         var dw = sw * scale;
         var dh = sh * scale;
-        ctx.filter = "blur(" + blurPx + "px) saturate(1.35)";
+        if (blurPx > 0) { ctx.filter = "blur(" + blurPx + "px) saturate(1.35)"; }
+        else { ctx.filter = "saturate(1.35)"; }
         ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
         ctx.filter = "none";
       } catch (err) {
@@ -14942,7 +15729,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       if (lyricsFsBg.renderKey === source) { lyricsFsBg.renderKey = ""; }
       if (seq !== lyricsFsBg.seq || source !== lyricsFsBg.sourceUrl) { tryRevokeAmbientUrl(objectUrl); return; }
       if (!isLyricsFsActive()) { tryRevokeAmbientUrl(objectUrl); return; }
-      if (!objectUrl) { hideLyricsFsLayer(); return; }
+      // Bot UI 16.2: 프리블러 비트맵을 못 구워도 원본 썸네일을 그대로 깔아 배경이 검게 비지 않게 한다
+      if (!objectUrl) { applyLyricsFsLayer(source); return; }
       applyLyricsFsLayer(objectUrl);
     });
   }
@@ -14975,7 +15763,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       if (lyricsFsBg.renderKey === source) { lyricsFsBg.renderKey = ""; }
       if (seq !== lyricsFsBg.seq || source !== lyricsFsBg.sourceUrl) { tryRevokeAmbientUrl(objectUrl); return; }
       if (!isLyricsFsActive()) { tryRevokeAmbientUrl(objectUrl); return; }
-      if (!objectUrl) { hideLyricsFsLayer(); return; }
+      // Bot UI 16.2: 비트맵 실패 시 원본 썸네일 폴백 (검은 배경 방지)
+      if (!objectUrl) { applyLyricsFsLayer(source); return; }
       applyLyricsFsLayer(objectUrl);
     });
   }
@@ -15505,6 +16294,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       refreshStatus(true);
       renderProgress();
       renderUptime();
+      // Bot UI 16.2: 유휴 절전에서 깨어나면 전체화면 가사 배경 레이어를 다시 확인해 깐다
+      if (typeof syncLyricsFsBackdrop === "function") { syncLyricsFsBackdrop(); }
     }
     idleTimer = setTimeout(enterIdleSleep, IDLE_SLEEP_MS);
     return wasSleeping;
