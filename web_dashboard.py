@@ -4712,6 +4712,18 @@ def lyrics_cache_key(track_name: str, artist_name: str, duration: Optional[float
     return "|".join((track_name.strip().lower(), artist_name.strip().lower(), duration_key))
 
 
+def lyrics_lookup_cache_key(
+    track_name: str, artist_name: str, duration: Optional[float], video_id: Any = None
+) -> str:
+    """Bot UI 17.3: 가사 조회 캐시 키 — 1단계(원문)와 2단계(translate=1 번역)가 **똑같은 키**를 쓰도록 한 곳에서 만든다.
+
+    두 요청이 같은 키를 공유해야 translate=1 이 Phase 1 이 돌려준 바로 그 줄들만 번역한다
+    (다시 Piped·yt-dlp·NetEase 를 경쟁시켜 다른 출처로 엇갈리는 일이 없다).
+    """
+    vid = extract_youtube_video_id(video_id)
+    return lyrics_cache_key(track_name, artist_name, duration) + (("|yt:" + vid) if vid else "")
+
+
 def _lyrics_artist_matches(expected: str, actual: str) -> bool:
     if not expected or not actual:
         return True
@@ -5091,8 +5103,41 @@ def _filter_plain_credit_lines(plain: str) -> str:
 
 
 
+# Bot UI 17.3: NetEase · QQ 가 연주곡(가사 없음)에 넣는 한 줄짜리 안내 문구 — 가사로 쓰지 않는다
+_LYRICS_INSTRUMENTAL_PLACEHOLDER_RE = re.compile(
+    r"^\s*(?:纯音乐(?:\s*[，,。.、\s]\s*请?欣赏?)?|純音樂(?:\s*[，,。.、\s]\s*請?欣賞?)?|"
+    r"此歌曲为?没有填词的?纯音乐.*|没有填词|沒有填詞|暂无歌词|instrumental(?:\s*music)?|"
+    r"this\s+(?:song|track)\s+is\s+(?:an?\s+)?instrumental|♪+|\.\.\.)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_instrumental_placeholder_lyrics(lines: Any = None, plain: Any = "") -> bool:
+    """Bot UI 17.3: 한 줄짜리 '纯音乐，请欣赏' · '没有填词' · 'instrumental' 같은 연주곡 안내 문구뿐인지."""
+    texts: List[str] = []
+    if isinstance(lines, (list, tuple)):
+        for line in lines:
+            if isinstance(line, dict):
+                text = str(line.get("text") or "").strip()
+            elif isinstance(line, str):
+                text = line.strip()
+            else:
+                text = ""
+            if text:
+                texts.append(text)
+    if not texts and plain:
+        texts = [ln.strip() for ln in str(plain).split("\n") if ln.strip()]
+    if len(texts) != 1:
+        return False
+    return bool(_LYRICS_INSTRUMENTAL_PLACEHOLDER_RE.match(texts[0]))
+
+
 def _build_external_lyrics_payload(lyric_raw: Any, source: str, matched_duration: Any = None) -> Dict[str, Any]:
-    """LRC 문자열(또는 dict.lrc.lyric)을 공통 `{ok, found, synced, lines, plain, source}` 로 바꾼다."""
+    """LRC 문자열(또는 dict.lrc.lyric)을 공통 `{ok, found, synced, lines, plain, source}` 로 바꾼다.
+
+    Bot UI 17.3: NetEase · QQ 가 연주곡에 넣는 한 줄짜리 안내 문구(`纯音乐，请欣赏` · `没有填词` · `instrumental`)뿐이면
+    가사가 없는 곡(`found: False`, `instrumental: True`)으로 돌려준다 — 중국어 안내 문구를 번역해 보여 주지 않는다.
+    """
     lrc_text = ""
     if isinstance(lyric_raw, str):
         lrc_text = lyric_raw
@@ -5112,6 +5157,10 @@ def _build_external_lyrics_payload(lyric_raw: Any, source: str, matched_duration
     plain = _filter_plain_credit_lines("\n".join(line["text"] for line in lines).strip()) if lines else ""
     if not lines and not plain:
         return _empty_lyrics_result(source)
+    if _is_instrumental_placeholder_lyrics(lines, plain):
+        payload = _empty_lyrics_result(source)
+        payload["instrumental"] = True
+        return payload
     payload = {
         "ok": True,
         "found": True,
@@ -5471,6 +5520,7 @@ async def _lookup_lyrics_source_candidates(
     호출부가 소스 순서(LRCLIB → NetEase → QQ)까지 따져서 고른다.
     """
     found: List[Dict[str, Any]] = []
+    instrumental_source = ""
     for cand_title, cand_artist in usable:
         if time.monotonic() >= deadline:
             break
@@ -5484,6 +5534,9 @@ async def _lookup_lyrics_source_candidates(
             )
             continue
         if not (isinstance(result, dict) and result.get("found")):
+            # Bot UI 17.3: 연주곡 안내 문구(纯音乐，请欣赏 등)뿐이면 가사 없음으로 기록해 둔다
+            if isinstance(result, dict) and result.get("instrumental"):
+                instrumental_source = str(result.get("source") or "")
             continue
         if max_duration_tier is not None:
             # Bot UI 16.5: 영문 제목 자동 폴백은 재생 길이 ±6초 이내(순위 0~1)만 인정한다 — 길이를 확인할 수 없으면 거절
@@ -5501,6 +5554,11 @@ async def _lookup_lyrics_source_candidates(
         rank = _lyrics_result_priority(result, duration)
         if result.get("synced") and rank[0] == 0 and rank[1] <= 1:
             break
+    if not found and instrumental_source:
+        # Bot UI 17.3: 실제 가사는 없고 연주곡 안내 문구만 있는 곡 — found False + instrumental 을 그대로 전달
+        empty = _empty_lyrics_result(instrumental_source or "netease")
+        empty["instrumental"] = True
+        return [empty]
     return found
 
 
@@ -5734,7 +5792,7 @@ async def _fetch_lyrics_alternate(
         return _empty_lyrics_result()
     dur = coerce_lyrics_duration(duration)
     vid = extract_youtube_video_id(video_id)
-    key = lyrics_cache_key(track_name, artist_name, dur) + (("|yt:" + vid) if vid else "")
+    key = lyrics_lookup_cache_key(track_name, artist_name, dur, vid or None)
     ranked = _LYRICS_ALT_CACHE.get(key)
     if ranked is None:
         candidates = build_lyrics_query_candidates(title, artist)
@@ -5792,7 +5850,7 @@ async def fetch_lyrics(
     if not track_name:
         return _empty_lyrics_result()
     dur = coerce_lyrics_duration(duration)
-    key = lyrics_cache_key(track_name, artist_name, dur) + (("|yt:" + vid) if vid else "")
+    key = lyrics_lookup_cache_key(track_name, artist_name, dur, vid or None)
     cached = _LYRICS_CACHE.get(key)
     if cached is not None:
         return cached
@@ -5871,7 +5929,19 @@ async def fetch_lyrics(
                 #   원문 자막이 함께 있거나 이미 사람 번역 짝이 있으면 일반 가사 조회는 바로 취소한다.
                 if _is_youtube_cc_ko_only_payload(cc_payload) and lookup_task is not None:
                     try:
-                        lookup_result = await lookup_task
+                        # Bot UI 17.3: 병렬 원문 조회(lookup_task)를 asyncio.shield 로 끝까지 기다린다
+                        #   — 첫 응답부터 일본어·외국어 원문(큰 글씨) + ko 수동 자막(아래 사람 번역 · 0.00초 싱크)
+                        #   하이브리드를 돌려줘 1단계·2단계 가사가 처음부터 같도록 한다.
+                        lookup_result = await asyncio.wait_for(
+                            asyncio.shield(lookup_task),
+                            timeout=max(0.5, float(LYRICS_CANDIDATES_BUDGET_SECONDS) + 1.0),
+                        )
+                    except asyncio.TimeoutError:
+                        cc_degraded = True
+                        logger.warning(
+                            "YouTube 자막 ko 단독 — 병렬 원문 가사 대기 시간 초과(무시) (%s)", vid
+                        )
+                        lookup_result = None
                     except asyncio.CancelledError:
                         raise
                     except Exception:
@@ -6835,8 +6905,41 @@ def _yt_cc_pick_subtitles_from_info(info: Any) -> Dict[str, Dict[str, str]]:
     return picked
 
 
+# Bot UI 17.3: yt-dlp 수동 자막 프로브가 왜 비었는지 호출부가 읽을 수 있게 영상별로 잠깐 기록한다
+#   (예외·타임아웃으로 실패한 경우는 degraded=True → 30분 "수동 자막 없음" 캐시로 굳히지 않는다)
+_YT_CC_PROBE_DIAG_MAX = 32
+_YT_CC_PROBE_DIAG: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+_YT_CC_PROBE_DIAG_LOCK = threading.Lock()
+
+
+def _yt_cc_record_probe_diag(video_id: str, *, degraded: bool, reason: str = "") -> None:
+    vid = str(video_id or "").strip()
+    if not vid:
+        return
+    with _YT_CC_PROBE_DIAG_LOCK:
+        if not degraded and not str(reason or "").strip():
+            # 성공은 따로 남기지 않는다 — 이전에 남은 실패 기록만 지운다
+            _YT_CC_PROBE_DIAG.pop(vid, None)
+            return
+        _YT_CC_PROBE_DIAG[vid] = {
+            "degraded": bool(degraded),
+            "reason": str(reason or "").strip()[:240],
+        }
+        _YT_CC_PROBE_DIAG.move_to_end(vid)
+        while len(_YT_CC_PROBE_DIAG) > _YT_CC_PROBE_DIAG_MAX:
+            _YT_CC_PROBE_DIAG.popitem(last=False)
+
+
+def _yt_cc_take_probe_diag(video_id: str) -> Optional[Dict[str, Any]]:
+    vid = str(video_id or "").strip()
+    if not vid:
+        return None
+    with _YT_CC_PROBE_DIAG_LOCK:
+        return _YT_CC_PROBE_DIAG.pop(vid, None)
+
+
 def _youtube_cc_probe_subtitles(video_id: str) -> Dict[str, Dict[str, str]]:
-    """Bot UI 16.6/16.8/17.1: yt-dlp 로 영상의 **수동 자막(subtitles)** URL 목록만 읽는다 (블로킹 · asyncio.to_thread 에서 호출).
+    """Bot UI 16.6/16.8/17.1/17.3: yt-dlp 로 영상의 **수동 자막(subtitles)** URL 목록만 읽는다 (블로킹 · asyncio.to_thread 에서 호출).
 
     Bot UI 16.8: Piped API 가 실패했을 때 쓰는 2차 폴백이다. 자동 생성 자막(automatic_captions)은
     음성 인식이라 가사로 쓰지 않는다.
@@ -6844,12 +6947,13 @@ def _youtube_cc_probe_subtitles(video_id: str) -> Dict[str, Dict[str, str]]:
     기본 클라이언트가 실패하거나 막히면(예외 · 빈 자막) `--extractor-args youtube:player_client=visionos` 로
     한 번 더 시도한다 (성빈 님 S22+ Termux 에서 visionos player API JSON 이 정상 추출되는 것을 확인).
     Bot UI 17.2: 호출부 상한을 14.0초로 늘려 S22+ Termux 실측 9~12초 추출도 놓치지 않는다.
-    실패하면 한 줄 경고를 남기고 빈 dict.
+    Bot UI 17.3: 실패하면 예외 메시지·수동/자동 자막 개수를 한 줄로 남기고, 실패 이유를 `_yt_cc_take_probe_diag()` 로 넘긴다.
     """
     try:
         import yt_dlp
     except Exception as exc:
         logger.warning("YouTube 자막 yt-dlp 조회 실패(%s): yt_dlp 모듈 없음 (%s)", video_id, type(exc).__name__)
+        _yt_cc_record_probe_diag(video_id, degraded=True, reason="yt_dlp 모듈 없음 (" + type(exc).__name__ + ")")
         return {}
     base_options = {
         "quiet": True,
@@ -6860,6 +6964,8 @@ def _youtube_cc_probe_subtitles(video_id: str) -> Dict[str, Dict[str, str]]:
         "nocheckcertificate": True,
         "socket_timeout": 3,
     }
+    last_error = ""
+    last_info: Any = None
     for player_client in (None, YT_CC_YTDLP_PLAYER_CLIENT_FALLBACK):
         options = dict(base_options)
         if player_client:
@@ -6868,14 +6974,17 @@ def _youtube_cc_probe_subtitles(video_id: str) -> Dict[str, Dict[str, str]]:
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info("https://www.youtube.com/watch?v=" + video_id, download=False)
         except Exception as exc:
+            last_error = type(exc).__name__ + ": " + str(exc).replace("\n", " ")[:140]
             logger.warning(
-                "YouTube 자막 yt-dlp 조회 실패(%s): %s%s",
+                "YouTube 자막 yt-dlp 조회 실패(%s): %s%s — %s",
                 video_id,
                 type(exc).__name__,
                 "" if player_client else " → visionos 로 재시도",
+                str(exc).replace("\n", " ")[:140],
             )
             logger.debug("YouTube 자막 목록 조회 실패 상세", exc_info=True)
             continue
+        last_info = info
         picked = _yt_cc_pick_subtitles_from_info(info)
         if picked:
             if player_client:
@@ -6884,9 +6993,33 @@ def _youtube_cc_probe_subtitles(video_id: str) -> Dict[str, Dict[str, str]]:
                     video_id,
                     ", ".join(sorted(picked)),
                 )
+            _yt_cc_record_probe_diag(video_id, degraded=False)
             return picked
         if not player_client:
             logger.warning("YouTube 자막 yt-dlp 기본 조회에 수동 자막 없음(%s) → visionos 로 재시도", video_id)
+    # Bot UI 17.3: 두 클라이언트 모두 실패·빈 자막 — 이유를 한 줄로 남긴다 (전부 예외면 degraded=True → 부정 캐시 금지)
+    auto_count = 0
+    manual_keys: List[str] = []
+    if isinstance(last_info, dict):
+        auto = last_info.get("automatic_captions")
+        if isinstance(auto, dict):
+            auto_count = len(auto)
+        manual = last_info.get("subtitles")
+        if isinstance(manual, dict):
+            manual_keys = sorted(str(k) for k in manual.keys())
+    if last_error and not isinstance(last_info, dict):
+        reason = last_error
+        degraded = True
+    elif manual_keys:
+        reason = "수동 자막 키 [" + ",".join(manual_keys[:4]) + "] 에 URL·형식 없음"
+        degraded = True
+    else:
+        reason = "수동 자막 없음 (자동 생성 자막 %d개만 있음)" % auto_count
+        if last_error:
+            reason += " · 다른 클라이언트 오류: " + last_error
+        degraded = False
+    logger.warning("YouTube 자막 yt-dlp 수동 자막 없음(%s): %s", video_id, reason)
+    _yt_cc_record_probe_diag(video_id, degraded=degraded, reason=reason)
     return {}
 
 
@@ -7090,19 +7223,33 @@ async def fetch_youtube_cc_lyrics(
             subtitles = {}
         if not subtitles and ytdlp_fallback:
             via = "yt-dlp"
+            _yt_cc_take_probe_diag(vid)   # Bot UI 17.3: 이전 호출이 남긴 진단 기록 정리
+            timed_out = False
             try:
                 subtitles = await asyncio.wait_for(
                     asyncio.to_thread(_youtube_cc_probe_subtitles, vid),
                     timeout=YT_CC_YTDLP_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:
+                timed_out = True
                 cc_degraded = True
                 logger.warning("YouTube 자막 yt-dlp 폴백 시간 초과(%s): %.1f초", vid, YT_CC_YTDLP_TIMEOUT_SECONDS)
                 subtitles = {}
             except Exception as exc:
                 cc_degraded = True
-                logger.warning("YouTube 자막 yt-dlp 폴백 실패(%s): %s", vid, type(exc).__name__)
+                logger.warning(
+                    "YouTube 자막 yt-dlp 폴백 실패(%s): %s — %s",
+                    vid,
+                    type(exc).__name__,
+                    str(exc).replace("\n", " ")[:140],
+                )
                 subtitles = {}
+            if not timed_out and not subtitles:
+                # Bot UI 17.3: 예외·오류로 비었으면 degraded=True — 30분 "수동 자막 없음" 캐시로 굳히지 않고
+                #   다음 요청에서 yt-dlp 를 다시 시도한다 (실패 이유는 프로브가 한 줄 경고로 이미 남김).
+                diag = _yt_cc_take_probe_diag(vid)
+                if diag and diag.get("degraded"):
+                    cc_degraded = True
         if not subtitles:
             return _empty_lyrics_result("youtube-cc")
         langs = _yt_cc_select_languages(subtitles)
@@ -17252,7 +17399,8 @@ html[data-lyrics-fs="1"] .toast { z-index: 85; }
     }
     if (!result.found) {
       resetLyricsContent();
-      setLyricsMode("empty", "이 곡의 가사를 찾지 못했어요.");
+      // Bot UI 17.3: 연주곡(NetEase·QQ 연주곡 안내 문구뿐 · instrumental)이면 연주곡이라고 알려 준다
+      setLyricsMode("empty", result.instrumental ? "가사가 없는 연주곡이에요." : "이 곡의 가사를 찾지 못했어요.");
       return;
     }
     // Bot UI 16.2: 다른 가사 후보 상태 — 후보 번호 / 전체 후보 수 / 출처 (팝오버 '후보 1/4 · NetEase')
@@ -17312,63 +17460,144 @@ html[data-lyrics-fs="1"] .toast { z-index: 85; }
     return null;
   }
 
-  // Bot UI 17.0: 두 단계 로딩 ② — 원문 가사가 이미 화면에 뜬 뒤 번역만 기존 줄(.lyric-tr) 위에 덧붙인다 (다시 그리지 않음)
-  function overlayLyricsTranslation(result, key) {
-    if (key !== lyrics.key || !result || result.found === false) { return 0; }
-    var applied = 0;
-    if (lyrics.mode === "synced" && lyrics.synced && Array.isArray(result.lines)) {
-      var count = Math.min(lyrics.lines.length, result.lines.length);
-      for (var i = 0; i < count; i++) {
-        var item = result.lines[i] || {};
-        var line = lyrics.lines[i];
-        if (!line) { continue; }
-        var tr = String(item.tr === undefined || item.tr === null ? "" : item.tr).trim();
-        if (!lyricsTranslationDiffers(line.text, tr)) { continue; }
-        line.tr = tr;
-        var node = lyrics.elNodes[i];
-        if (!node) { continue; }
-        var trSpan = findLyricTrChild(node);
-        if (!trSpan) {
-          trSpan = document.createElement("span");
-          trSpan.className = "lyric-tr";
-          node.appendChild(trSpan);
-        }
-        if (trSpan.textContent !== tr) { trSpan.textContent = tr; }
-        lyrics.hasTranslation = true;
-        applied += 1;
-      }
-    } else if (lyrics.mode === "plain" && typeof result.plain_tr === "string" && result.plain_tr.trim()) {
-      var cleanTr = sanitizePlainTranslation(lyrics.plain, result.plain_tr);
-      if (cleanTr && lyricsPlainEl) {
-        var trBox = findLyricTrChild(lyricsPlainEl);
-        if (!trBox) {
-          trBox = document.createElement("div");
-          trBox.className = "lyric-tr lyric-plain-tr";
-          lyricsPlainEl.appendChild(trBox);
-        }
-        if (trBox.textContent !== cleanTr) { trBox.textContent = cleanTr; }
-        lyrics.hasTranslation = true;
-        applied += 1;
-      }
-    }
-    if (applied > 0 && (lyrics.open || lyrics.fullscreen)) {
-      // 번역 줄이 붙어 줄 높이가 커졌으니 활성 줄을 다시 가운데로 맞춘다
-      lyrics.activeIndex = -1;
-      updateActiveLyric(true);
-    }
-    return applied;
+  // Bot UI 17.3: 가사 출처 우선순위 — youtube-cc(사람 수동 자막 · 0.00초 싱크)가 언제나 1순위, 그 다음 LRCLIB → NetEase → QQ
+  function lyricsSourcePriority(source) {
+    var s = String(source || "").toLowerCase();
+    if (s === "youtube-cc") { return 0; }
+    if (s === "lrclib") { return 1; }
+    if (s === "netease") { return 2; }
+    if (s === "qq") { return 3; }
+    return 4;
   }
 
-  // Bot UI 17.0: 두 단계 로딩 ② — [번역] 이 켜져 있을 때 원문을 먼저 그린 뒤 번역(translate=1)만 따로 받아 덧붙인다
+  // Bot UI 17.3: 2단계 번역 응답이 1단계 가사와 **같은 가사**인지 — 출처 · 줄 수 · 줄마다 원문 텍스트가 모두 같아야 한다.
+  //   다를 때 인덱스만으로 tr 을 옮기면 엉뚱한 줄에 다른 가사 번역(예: '춤추는 인형들')이 붙는다.
+  function lyricsTranslationMatchesBase(result) {
+    if (!result || result.found === false || !Array.isArray(result.lines)) { return false; }
+    if (String(result.source || "") !== String(lyrics.candidateSource || "")) { return false; }
+    if (!Array.isArray(lyrics.lines) || result.lines.length !== lyrics.lines.length) { return false; }
+    for (var i = 0; i < lyrics.lines.length; i++) {
+      var item = result.lines[i] || {};
+      var base = lyrics.lines[i] || {};
+      var nextText = String(item.text === undefined || item.text === null ? "" : item.text).trim();
+      var baseText = String(base.text === undefined || base.text === null ? "" : base.text).trim();
+      if (nextText !== baseText) { return false; }
+    }
+    return true;
+  }
+
+  // Bot UI 17.3: 2단계 결과가 1단계보다 **더 좋은 가사**인지 — 더 높은 우선순위 출처(youtube-cc > LRCLIB > NetEase > QQ)이면서
+  //   번역이 붙어 있거나, 같은 youtube-cc 가 0.00초 사람 번역 하이브리드(일본어 원문 크게 + 한국어 번역 작게)로 바뀐 경우.
+  function lyricsTranslationCanReplaceBase(result) {
+    if (!result || result.found === false) { return false; }
+    if (!lyricsResultHasTranslation(result)) { return false; }
+    var baseSource = String(lyrics.candidateSource || "");
+    var nextSource = String(result.source || "");
+    if (lyricsSourcePriority(nextSource) < lyricsSourcePriority(baseSource)) { return true; }
+    if (nextSource === "youtube-cc" && baseSource === "youtube-cc" && result.translation_provider === "youtube-cc") { return true; }
+    return false;
+  }
+
+  // Bot UI 17.0/17.3: 두 단계 로딩 ② — 원문 가사가 이미 화면에 뜬 뒤 번역만 기존 줄(.lyric-tr) 위에 덧붙인다 (다시 그리지 않음)
+  //   ★ 1단계와 2단계가 같은 가사(출처 · 줄 수 · 줄마다 원문 일치)일 때만 제자리 덧붙인다.
+  //   ★ 다르면 인덱스로 섞지 않는다 — 더 좋은 출처(YouTube 자막 하이브리드)일 때만 가사 전체를 깨끗하게 다시 그리고, 아니면 버린다.
+  //   반환: { applied, accepted, replaced }
+  function overlayLyricsTranslation(result, key) {
+    var outcome = { applied: 0, accepted: false, replaced: false };
+    if (key !== lyrics.key || !result || result.found === false) { return outcome; }
+    if (lyrics.mode === "synced" && lyrics.synced && Array.isArray(result.lines)) {
+      if (lyricsTranslationMatchesBase(result)) {
+        outcome.accepted = true;
+        var count = Math.min(lyrics.lines.length, result.lines.length);
+        for (var i = 0; i < count; i++) {
+          var item = result.lines[i] || {};
+          var line = lyrics.lines[i];
+          if (!line) { continue; }
+          var tr = String(item.tr === undefined || item.tr === null ? "" : item.tr).trim();
+          if (!lyricsTranslationDiffers(line.text, tr)) { continue; }
+          line.tr = tr;
+          var node = lyrics.elNodes[i];
+          if (!node) { continue; }
+          var trSpan = findLyricTrChild(node);
+          if (!trSpan) {
+            trSpan = document.createElement("span");
+            trSpan.className = "lyric-tr";
+            node.appendChild(trSpan);
+          }
+          if (trSpan.textContent !== tr) { trSpan.textContent = tr; }
+          lyrics.hasTranslation = true;
+          outcome.applied += 1;
+        }
+        if (outcome.applied > 0 && (lyrics.open || lyrics.fullscreen)) {
+          // 번역 줄이 붙어 줄 높이가 커졌으니 활성 줄을 다시 가운데로 맞춘다
+          lyrics.activeIndex = -1;
+          updateActiveLyric(true);
+        }
+        return outcome;
+      }
+      if (lyricsTranslationCanReplaceBase(result)) {
+        // 더 좋은 출처 가사(예: NetEase → YouTube 자막 일본어 원문 + 사람 한국어 번역) — 통째로 깨끗하게 교체
+        applyLyricsResult(result, key);
+        outcome.accepted = true;
+        outcome.replaced = true;
+        outcome.applied = Array.isArray(result.lines) ? result.lines.length : 0;
+        return outcome;
+      }
+      if (window.console && typeof window.console.warn === "function") {
+        window.console.warn(
+          "가사 번역 응답이 현재 가사와 달라 덧붙이지 않음 (source " + String(lyrics.candidateSource) +
+          " → " + String(result.source || "") + ", lines " + lyrics.lines.length + " → " +
+          (result.lines ? result.lines.length : 0) + ")"
+        );
+      }
+      return outcome;
+    }
+    if (lyrics.mode === "plain" && typeof result.plain_tr === "string" && result.plain_tr.trim()) {
+      var sameSource = String(result.source || "") === String(lyrics.candidateSource || "");
+      var samePlain = (typeof result.plain !== "string") || (String(result.plain).trim() === String(lyrics.plain || "").trim());
+      if (sameSource && samePlain) {
+        outcome.accepted = true;
+        var cleanTr = sanitizePlainTranslation(lyrics.plain, result.plain_tr);
+        if (cleanTr && lyricsPlainEl) {
+          var trBox = findLyricTrChild(lyricsPlainEl);
+          if (!trBox) {
+            trBox = document.createElement("div");
+            trBox.className = "lyric-tr lyric-plain-tr";
+            lyricsPlainEl.appendChild(trBox);
+          }
+          if (trBox.textContent !== cleanTr) { trBox.textContent = cleanTr; }
+          lyrics.hasTranslation = true;
+          outcome.applied += 1;
+          if (lyrics.open || lyrics.fullscreen) {
+            lyrics.activeIndex = -1;
+            updateActiveLyric(true);
+          }
+        }
+        return outcome;
+      }
+      if (lyricsTranslationCanReplaceBase(result)) {
+        applyLyricsResult(result, key);
+        outcome.accepted = true;
+        outcome.replaced = true;
+        outcome.applied = 1;
+        return outcome;
+      }
+      return outcome;
+    }
+    return outcome;
+  }
+
+  // Bot UI 17.0/17.3: 두 단계 로딩 ② — [번역] 이 켜져 있을 때 원문을 먼저 그린 뒤 번역(translate=1)만 따로 받아 덧붙인다
   async function fetchLyricsTranslation(seq, key) {
     var cur = currentLyricsTrack();
     if (!cur || !cur.title) { return; }
     if (key !== lyrics.key || seq !== lyrics.fetchSeq) { return; }
     if (lyrics.mode !== "synced" && lyrics.mode !== "plain") { return; }
-    var trCacheKey = key + "|tr";
+    // Bot UI 17.3: 번역 캐시도 다른 가사 후보(alt)와 섞이지 않게 후보 번호까지 키에 넣는다
+    var trCacheKey = key + "|tr|" + String(lyrics.candidateAlt || 0);
     if (Object.prototype.hasOwnProperty.call(lyrics.clientCache, trCacheKey)) {
-      overlayLyricsTranslation(lyrics.clientCache[trCacheKey], key);
-      return;
+      var cachedOverlay = overlayLyricsTranslation(lyrics.clientCache[trCacheKey], key);
+      if (cachedOverlay.accepted) { return; }
     }
     if (lyrics.hasTranslation) { return; }
     lyrics.translationSeq += 1;
@@ -17384,8 +17613,14 @@ html[data-lyrics-fs="1"] .toast { z-index: 85; }
     lyrics.translationController = null;
     var res = outcome.res, body = outcome.body;
     if (!res || !res.ok || !body || body.ok === false || !body.found) { return; }
-    rememberLyricsResult(trCacheKey, body);
-    overlayLyricsTranslation(body, key);
+    var overlayOutcome = overlayLyricsTranslation(body, key);
+    if (!overlayOutcome.accepted) { return; }
+    // Bot UI 17.3: 같은 가사에 덧붙였거나 더 좋은 출처로 통째로 교체했을 때만 캐시에 남긴다 —
+    //   엇갈린 다른 출처 번역은 캐시에도 남기지 않아 다음에 다시 열어도 섞이지 않는다.
+    if (overlayOutcome.applied > 0 || overlayOutcome.replaced) {
+      rememberLyricsResult(trCacheKey, body);
+      if (overlayOutcome.replaced) { rememberLyricsResult(key + "|raw", body); }
+    }
   }
 
   function rememberLyricsResult(key, result) {
@@ -17492,7 +17727,8 @@ html[data-lyrics-fs="1"] .toast { z-index: 85; }
     resetLyricsContent();
     updateLyricsAltUi();
     var rawCacheKey = key + "|raw";
-    var trCacheKey = key + "|tr";
+    // Bot UI 17.3: 번역 캐시도 다른 가사 후보(alt)와 섞이지 않게 후보 번호까지 키에 넣는다
+    var trCacheKey = key + "|tr|" + String(lyrics.candidateAlt || 0);
     // Bot UI 17.0: 번역 포함 캐시가 있으면 그걸 바로 (원문 + 번역이 함께 들어 있음 · 즉시 표시)
     var cachedTr = lyricsTranslateOn && Object.prototype.hasOwnProperty.call(lyrics.clientCache, trCacheKey) ? lyrics.clientCache[trCacheKey] : null;
     if (cachedTr) {
@@ -17801,7 +18037,7 @@ html[data-lyrics-fs="1"] .toast { z-index: 85; }
     rememberLyricsResult(key + "|raw", body);
     applyLyricsResult(body, key);
     if (lyricsTranslateOn) {
-      if (lyricsResultHasTranslation(body)) { rememberLyricsResult(key + "|tr", body); }
+      if (lyricsResultHasTranslation(body)) { rememberLyricsResult(key + "|tr|" + String(nextAlt), body); }
       else if (!lyrics.hasTranslation) { fetchLyricsTranslation(seq, key); }
     }
     showToast("가사 후보 " + (lyrics.candidateIndex + 1) + "/" + Math.max(1, lyrics.candidateCount) + " · " + lyricsSourceLabel(lyrics.candidateSource), "ok");
