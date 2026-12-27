@@ -536,7 +536,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v17.3" in page
+        assert "v17.4" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -623,7 +623,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 17.3"
+        assert payload["version"] == "Bot UI 17.4"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -776,7 +776,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 17.3"
+        assert payload["version"] == "Bot UI 17.4"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -840,7 +840,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v17.3" in page
+        assert "Bot UI" in page and "v17.4" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1035,7 +1035,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
     assert payload["low_battery_warning"] is False
     assert "low_battery_pct" not in payload
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 17.3"
+    assert payload["version"] == "Bot UI 17.4"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2225,7 +2225,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 17.3",
+        "Bot UI 17.4",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2244,7 +2244,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 17.3",
+        "Bot UI 17.4",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2465,7 +2465,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 17.3"
+        assert body["status"]["version"] == "Bot UI 17.4"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -2909,7 +2909,9 @@ def test_seek_slider_has_lock_and_sequence_protection():
     assert "SEEK_CONFIRM_LOCK_MS = 1800" in page
     assert "seekLockUntil" in page and "seekSeq" in page and "state.seeking" in page
     assert "function seekLocked()" in page
-    assert "if (!seekLocked() && (key !== state.playerKey" in page
+    # Bot UI 17.4: 잠금 중이 아니면 매 상태 스냅샷(프레임 기준 위치)마다 기준점을 다시 잡는다
+    assert "if (!seekLocked() && hasPos) {" in page
+    assert "function applyPositionTick(msg)" in page
     assert "if (seq !== state.seekSeq) { return; }" in page
     assert "state.seekLockUntil = Date.now() + SEEK_LOCK_MS;" in page
     assert "var seq = ++state.seekSeq;" in page
@@ -3162,7 +3164,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "17.3"
+    assert stages[-1]["version"] == "17.4"
     assert bot.restart_calls == 1
 
 
@@ -3223,141 +3225,155 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        # Bot UI 17.3: 최신 17.3 항목이 맨 위에 온다 — 가사 번역 엇갈림 차단 · 다른 출처 번역 섞임 픽스 · 가사 조회 캐시 통일
-        assert entries[0]["version"] == "17.3"
-        assert entries[0]["id"] == "v17.3"
-        assert entries[0]["title"].startswith("[Bot UI 17.3]")
-        assert "번역" in entries[0]["title"] and "캐시" in entries[0]["title"]
-        assert any("다른 출처" in c and "엉뚱" in c for c in entries[0]["changes"])
-        assert any("섞지" in c for c in entries[0]["changes"])
-        assert any("줄 수" in c and "원문" in c for c in entries[0]["changes"])
-        assert any("캐시" in c and "같은" in c for c in entries[0]["changes"])
-        assert any("0.00초" in c and "한 번에" in c for c in entries[0]["changes"])
-        assert any("실패 이유" in c and "30분" in c for c in entries[0]["changes"])
+        # Bot UI 17.4: 최신 17.4 항목이 맨 위에 온다 — 가사 싱크 0.00초 고정(프레임 시계) · 쪼개진 한국어 자막 합치기 · 위치 이동 실패 복구
+        assert entries[0]["version"] == "17.4"
+        assert entries[0]["id"] == "v17.4"
+        assert entries[0]["title"].startswith("[Bot UI 17.4]")
+        assert "자막" in entries[0]["title"] and "탐색" in entries[0]["title"]
+        assert any("프레임" in c and "벽시계" in c for c in entries[0]["changes"])
+        assert any("일시정지" in c and "멈춰" in c for c in entries[0]["changes"])
+        assert any("0.5초" in c and "실시간" in c for c in entries[0]["changes"])
+        assert any("크로스페이드" in c and "구간" in c for c in entries[0]["changes"])
+        assert any("쪼개" in c and "번역" in c for c in entries[0]["changes"])
+        assert any("만료" in c and "복구" in c for c in entries[0]["changes"])
         assert entries[0]["date"] == "2026-12-27"
         assert entries[0]["tag"] == "업데이트" and entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 6
-        # Bot UI 17.2: 최신 17.2 항목이 맨 위에 온다 — 일본어 원문 크게 + 유튜브 한국어 수동 자막 아래 사람 번역 · 0.00초 싱크 · yt-dlp 14초
-        assert entries[1]["version"] == "17.2"
-        assert entries[1]["id"] == "v17.2"
-        assert entries[1]["title"].startswith("[Bot UI 17.2]")
-        assert "원문" in entries[1]["title"] and "자막" in entries[1]["title"]
-        assert any("원문" in c and "큰 글씨" in c for c in entries[1]["changes"])
-        assert any("0.00초" in c for c in entries[1]["changes"])
-        assert any("한국어 원곡" in c for c in entries[1]["changes"])
-        assert any("14초" in c for c in entries[1]["changes"])
-        assert any("14.5초" in c for c in entries[1]["changes"])
+        # Bot UI 17.3: 최신 17.3 항목이 맨 위에 온다 — 가사 번역 엇갈림 차단 · 다른 출처 번역 섞임 픽스 · 가사 조회 캐시 통일
+        assert entries[1]["version"] == "17.3"
+        assert entries[1]["id"] == "v17.3"
+        assert entries[1]["title"].startswith("[Bot UI 17.3]")
+        assert "번역" in entries[1]["title"] and "캐시" in entries[1]["title"]
+        assert any("다른 출처" in c and "엉뚱" in c for c in entries[1]["changes"])
+        assert any("섞지" in c for c in entries[1]["changes"])
+        assert any("줄 수" in c and "원문" in c for c in entries[1]["changes"])
+        assert any("캐시" in c and "같은" in c for c in entries[1]["changes"])
+        assert any("0.00초" in c and "한 번에" in c for c in entries[1]["changes"])
+        assert any("실패 이유" in c and "30분" in c for c in entries[1]["changes"])
         assert entries[1]["date"] == "2026-12-27"
         assert entries[1]["tag"] == "업데이트" and entries[1]["custom"] is False
-        assert len(entries[1]["changes"]) >= 7
-        # Bot UI 17.1: 최신 17.1 항목이 맨 위에 온다 — 유튜브 수동 자막 yt-dlp 직통 복구 · 가사 요청 25초 대기 · Piped 2초
-        assert entries[2]["version"] == "17.1"
-        assert entries[2]["id"] == "v17.1"
-        assert entries[2]["title"].startswith("[Bot UI 17.1]")
-        assert "자막" in entries[2]["title"] and "yt-dlp" in entries[2]["title"]
-        assert any("yt-dlp" in c and "수동 자막" in c for c in entries[2]["changes"])
-        assert any("visionos" in c for c in entries[2]["changes"])
-        assert any("8.5초" in c for c in entries[2]["changes"])
-        assert any("2초" in c for c in entries[2]["changes"])
-        assert any("25초" in c for c in entries[2]["changes"])
-        assert any("6시간" in c for c in entries[2]["changes"])
+        assert len(entries[1]["changes"]) >= 6
+        # Bot UI 17.2: 최신 17.2 항목이 맨 위에 온다 — 일본어 원문 크게 + 유튜브 한국어 수동 자막 아래 사람 번역 · 0.00초 싱크 · yt-dlp 14초
+        assert entries[2]["version"] == "17.2"
+        assert entries[2]["id"] == "v17.2"
+        assert entries[2]["title"].startswith("[Bot UI 17.2]")
+        assert "원문" in entries[2]["title"] and "자막" in entries[2]["title"]
+        assert any("원문" in c and "큰 글씨" in c for c in entries[2]["changes"])
+        assert any("0.00초" in c for c in entries[2]["changes"])
+        assert any("한국어 원곡" in c for c in entries[2]["changes"])
+        assert any("14초" in c for c in entries[2]["changes"])
+        assert any("14.5초" in c for c in entries[2]["changes"])
         assert entries[2]["date"] == "2026-12-27"
         assert entries[2]["tag"] == "업데이트" and entries[2]["custom"] is False
         assert len(entries[2]["changes"]) >= 7
-        # Bot UI 17.0: 두 번째 항목 — 가사 번역 60초 멈춤 픽스 · 가사 즉시 표시 · 출처 배지 · 리퀴드 글래스 토글
-        assert entries[3]["version"] == "17.0"
-        assert entries[3]["id"] == "v17.0"
-        assert entries[3]["title"].startswith("[Bot UI 17.0]")
-        assert "번역" in entries[3]["title"] and "리퀴드 글래스" in entries[3]["title"]
-        assert any("10초" in c and "생각 토큰" in c for c in entries[3]["changes"])
-        assert any("원문 가사" in c and "먼저" in c for c in entries[3]["changes"])
-        assert any("출처" in c and "배지" in c for c in entries[3]["changes"])
-        assert any("리퀴드 글래스" in c and "저사양 그래픽 모드" in c for c in entries[3]["changes"])
-        assert any("2.5초" in c for c in entries[3]["changes"])
-        assert any("시간이 초과" in c and "자동으로 다시 시도" in c for c in entries[3]["changes"])
+        # Bot UI 17.1: 최신 17.1 항목이 맨 위에 온다 — 유튜브 수동 자막 yt-dlp 직통 복구 · 가사 요청 25초 대기 · Piped 2초
+        assert entries[3]["version"] == "17.1"
+        assert entries[3]["id"] == "v17.1"
+        assert entries[3]["title"].startswith("[Bot UI 17.1]")
+        assert "자막" in entries[3]["title"] and "yt-dlp" in entries[3]["title"]
+        assert any("yt-dlp" in c and "수동 자막" in c for c in entries[3]["changes"])
+        assert any("visionos" in c for c in entries[3]["changes"])
+        assert any("8.5초" in c for c in entries[3]["changes"])
+        assert any("2초" in c for c in entries[3]["changes"])
+        assert any("25초" in c for c in entries[3]["changes"])
+        assert any("6시간" in c for c in entries[3]["changes"])
         assert entries[3]["date"] == "2026-12-27"
         assert entries[3]["tag"] == "업데이트" and entries[3]["custom"] is False
-        assert len(entries[3]["changes"]) >= 8
-        # Bot UI 16.9: 최신 16.9 항목이 맨 위에 온다 — 모든 유튜브 영상 수동 자막(CC) 무조건 1순위 · 제미나이 가사 번역 안정화
-        assert entries[4]["version"] == "16.9"
-        assert entries[4]["id"] == "v16.9"
-        assert entries[4]["title"].startswith("[Bot UI 16.9]")
-        assert "자막" in entries[4]["title"] and "번역" in entries[4]["title"]
-        assert any("수동 자막" in c and "먼저" in c for c in entries[4]["changes"])
-        assert any("3.5초" in c and "가사 검색" in c for c in entries[4]["changes"])
-        assert any("세로줄" in c and "괄호" in c for c in entries[4]["changes"])
-        assert any("8192" in c for c in entries[4]["changes"])
-        assert any("둘로 나눠" in c and "제미나이" in c for c in entries[4]["changes"])
-        assert any("자동 생성 자막" in c for c in entries[4]["changes"])
-        assert any("HTTP 429" in c and "경고" in c for c in entries[4]["changes"])
-        assert any("Termux" in c and "폴백 경고" in c for c in entries[4]["changes"])
+        assert len(entries[3]["changes"]) >= 7
+        # Bot UI 17.0: 두 번째 항목 — 가사 번역 60초 멈춤 픽스 · 가사 즉시 표시 · 출처 배지 · 리퀴드 글래스 토글
+        assert entries[4]["version"] == "17.0"
+        assert entries[4]["id"] == "v17.0"
+        assert entries[4]["title"].startswith("[Bot UI 17.0]")
+        assert "번역" in entries[4]["title"] and "리퀴드 글래스" in entries[4]["title"]
+        assert any("10초" in c and "생각 토큰" in c for c in entries[4]["changes"])
+        assert any("원문 가사" in c and "먼저" in c for c in entries[4]["changes"])
+        assert any("출처" in c and "배지" in c for c in entries[4]["changes"])
+        assert any("리퀴드 글래스" in c and "저사양 그래픽 모드" in c for c in entries[4]["changes"])
+        assert any("2.5초" in c for c in entries[4]["changes"])
+        assert any("시간이 초과" in c and "자동으로 다시 시도" in c for c in entries[4]["changes"])
         assert entries[4]["date"] == "2026-12-27"
         assert entries[4]["tag"] == "업데이트" and entries[4]["custom"] is False
         assert len(entries[4]["changes"]) >= 8
-        # Bot UI 16.8: 최신 16.8 항목이 맨 위에 온다 — 고해상도 실키 보케 블러 · 2패스 블러 · Piped 자막 조회
-        assert entries[5]["version"] == "16.8"
-        assert entries[5]["id"] == "v16.8"
-        assert entries[5]["title"].startswith("[Bot UI 16.8]")
-        assert "블러" in entries[5]["title"] and "자막" in entries[5]["title"]
-        assert any("640×360" in c and "고화질" in c for c in entries[5]["changes"])
-        assert any("1280×720" in c and "960×540" in c and "0.92" in c for c in entries[5]["changes"])
-        assert any("WebP" in c and "JPEG" in c for c in entries[5]["changes"])
-        assert any("두 번" in c and "가장자리" in c for c in entries[5]["changes"])
-        assert any("36픽셀" in c for c in entries[5]["changes"])
-        assert any("뮤직 대시보드" in c and "전체화면" in c for c in entries[5]["changes"])
-        assert any("Piped" in c and "3.5초" in c for c in entries[5]["changes"])
-        assert any("Piped" in c and "6초" in c and "경고" in c for c in entries[5]["changes"])
+        # Bot UI 16.9: 최신 16.9 항목이 맨 위에 온다 — 모든 유튜브 영상 수동 자막(CC) 무조건 1순위 · 제미나이 가사 번역 안정화
+        assert entries[5]["version"] == "16.9"
+        assert entries[5]["id"] == "v16.9"
+        assert entries[5]["title"].startswith("[Bot UI 16.9]")
+        assert "자막" in entries[5]["title"] and "번역" in entries[5]["title"]
+        assert any("수동 자막" in c and "먼저" in c for c in entries[5]["changes"])
+        assert any("3.5초" in c and "가사 검색" in c for c in entries[5]["changes"])
+        assert any("세로줄" in c and "괄호" in c for c in entries[5]["changes"])
+        assert any("8192" in c for c in entries[5]["changes"])
+        assert any("둘로 나눠" in c and "제미나이" in c for c in entries[5]["changes"])
+        assert any("자동 생성 자막" in c for c in entries[5]["changes"])
+        assert any("HTTP 429" in c and "경고" in c for c in entries[5]["changes"])
+        assert any("Termux" in c and "폴백 경고" in c for c in entries[5]["changes"])
         assert entries[5]["date"] == "2026-12-27"
         assert entries[5]["tag"] == "업데이트" and entries[5]["custom"] is False
         assert len(entries[5]["changes"]) >= 8
-        # Bot UI 16.7: 두 번째 항목 — 배경 블러 매끄럽게 · 유튜브 자막 보강 · 가사 번역 말투 통일 · 로딩 속도
-        assert entries[6]["version"] == "16.7"
-        assert entries[6]["id"] == "v16.7"
-        assert entries[6]["title"].startswith("[Bot UI 16.7]")
-        assert "블러" in entries[6]["title"] and "번역" in entries[6]["title"]
-        assert any("브라우저" in c and "검게" in c for c in entries[6]["changes"])
-        assert any("30퍼센트" in c and "부드럽" in c for c in entries[6]["changes"])
-        assert any("대시보드" in c and "똑같" in c for c in entries[6]["changes"])
-        assert any("깜빡이지" in c for c in entries[6]["changes"])
-        assert any("모바일" in c and "버튼" in c for c in entries[6]["changes"])
-        assert any("지역 표기" in c for c in entries[6]["changes"])
-        assert any("크레딧" in c for c in entries[6]["changes"])
-        assert any("존댓말" in c and "반말" in c for c in entries[6]["changes"])
-        assert any("취소" in c and "가사" in c for c in entries[6]["changes"])
-        assert any("영상 번호" in c for c in entries[6]["changes"])
+        # Bot UI 16.8: 최신 16.8 항목이 맨 위에 온다 — 고해상도 실키 보케 블러 · 2패스 블러 · Piped 자막 조회
+        assert entries[6]["version"] == "16.8"
+        assert entries[6]["id"] == "v16.8"
+        assert entries[6]["title"].startswith("[Bot UI 16.8]")
+        assert "블러" in entries[6]["title"] and "자막" in entries[6]["title"]
+        assert any("640×360" in c and "고화질" in c for c in entries[6]["changes"])
+        assert any("1280×720" in c and "960×540" in c and "0.92" in c for c in entries[6]["changes"])
+        assert any("WebP" in c and "JPEG" in c for c in entries[6]["changes"])
+        assert any("두 번" in c and "가장자리" in c for c in entries[6]["changes"])
+        assert any("36픽셀" in c for c in entries[6]["changes"])
+        assert any("뮤직 대시보드" in c and "전체화면" in c for c in entries[6]["changes"])
+        assert any("Piped" in c and "3.5초" in c for c in entries[6]["changes"])
+        assert any("Piped" in c and "6초" in c and "경고" in c for c in entries[6]["changes"])
         assert entries[6]["date"] == "2026-12-27"
         assert entries[6]["tag"] == "업데이트" and entries[6]["custom"] is False
         assert len(entries[6]["changes"]) >= 8
-        # Bot UI 16.6: 세 번째 항목 — 유튜브 수동 자막 가사 · 썸네일 프록시 · 제미나이 기본 모델
-        assert entries[7]["version"] == "16.6"
-        assert entries[7]["id"] == "v16.6"
-        assert entries[7]["title"].startswith("[Bot UI 16.6]")
-        assert "자막" in entries[7]["title"] and "번역" in entries[7]["title"]
-        assert any("유튜브" in c and "수동 자막" in c for c in entries[7]["changes"])
-        assert any("사람" in c and "한국어 번역" in c for c in entries[7]["changes"])
-        assert any("썸네일 프록시" in c and "블러" in c for c in entries[7]["changes"])
-        assert any("저사양" in c and "안내" in c for c in entries[7]["changes"])
-        assert any("gemini-3.8-flash" in c for c in entries[7]["changes"])
+        # Bot UI 16.7: 두 번째 항목 — 배경 블러 매끄럽게 · 유튜브 자막 보강 · 가사 번역 말투 통일 · 로딩 속도
+        assert entries[7]["version"] == "16.7"
+        assert entries[7]["id"] == "v16.7"
+        assert entries[7]["title"].startswith("[Bot UI 16.7]")
+        assert "블러" in entries[7]["title"] and "번역" in entries[7]["title"]
+        assert any("브라우저" in c and "검게" in c for c in entries[7]["changes"])
+        assert any("30퍼센트" in c and "부드럽" in c for c in entries[7]["changes"])
+        assert any("대시보드" in c and "똑같" in c for c in entries[7]["changes"])
+        assert any("깜빡이지" in c for c in entries[7]["changes"])
+        assert any("모바일" in c and "버튼" in c for c in entries[7]["changes"])
+        assert any("지역 표기" in c for c in entries[7]["changes"])
+        assert any("크레딧" in c for c in entries[7]["changes"])
+        assert any("존댓말" in c and "반말" in c for c in entries[7]["changes"])
+        assert any("취소" in c and "가사" in c for c in entries[7]["changes"])
+        assert any("영상 번호" in c for c in entries[7]["changes"])
         assert entries[7]["date"] == "2026-12-27"
         assert entries[7]["tag"] == "업데이트" and entries[7]["custom"] is False
         assert len(entries[7]["changes"]) >= 8
-        # Bot UI 16.5: 네 번째 항목 — 한국어 곡명 영문 제목 자동 재검색 · 가사 없음 안내 가운데 정렬
-        assert entries[8]["version"] == "16.5"
-        assert entries[8]["id"] == "v16.5"
-        assert entries[8]["title"].startswith("[Bot UI 16.5]")
-        assert "가사" in entries[8]["title"] and "검색" in entries[8]["title"]
-        assert any("한국어 곡명" in c and "영어" in c and "다시 검색" in c for c in entries[8]["changes"])
-        assert any("24시간" in c and "번역" in c for c in entries[8]["changes"])
-        assert any("I'll" in c and "arrest you" in c for c in entries[8]["changes"])
-        assert any("6초" in c and "다른 곡" in c for c in entries[8]["changes"])
-        assert any("괄호" in c and "영문 제목" in c for c in entries[8]["changes"])
-        assert any("가운데" in c and "안내 문구" in c for c in entries[8]["changes"])
-        assert any("헤더" in c and "한 줄" in c for c in entries[8]["changes"])
+        # Bot UI 16.6: 세 번째 항목 — 유튜브 수동 자막 가사 · 썸네일 프록시 · 제미나이 기본 모델
+        assert entries[8]["version"] == "16.6"
+        assert entries[8]["id"] == "v16.6"
+        assert entries[8]["title"].startswith("[Bot UI 16.6]")
+        assert "자막" in entries[8]["title"] and "번역" in entries[8]["title"]
+        assert any("유튜브" in c and "수동 자막" in c for c in entries[8]["changes"])
+        assert any("사람" in c and "한국어 번역" in c for c in entries[8]["changes"])
+        assert any("썸네일 프록시" in c and "블러" in c for c in entries[8]["changes"])
+        assert any("저사양" in c and "안내" in c for c in entries[8]["changes"])
+        assert any("gemini-3.8-flash" in c for c in entries[8]["changes"])
         assert entries[8]["date"] == "2026-12-27"
         assert entries[8]["tag"] == "업데이트" and entries[8]["custom"] is False
-        assert len(entries[8]["changes"]) >= 7
-        # (Bot UI 17.3 추가로 한 칸씩 밀림) 이 아래는 16.3 · 16.2 이전부터 쓰던 순서 그대로 — 17.2 · 17.1 · 17.0 · 16.9 · 16.8 · 16.7 · 16.6 · 16.5 · 16.4 항목 아홉 개가 맨 위에 더해진 만큼 건너뛴다
-        entries = [e for e in entries[9:] if e.get("version") not in ("16.4", "16.3")]
+        assert len(entries[8]["changes"]) >= 8
+        # Bot UI 16.5: 네 번째 항목 — 한국어 곡명 영문 제목 자동 재검색 · 가사 없음 안내 가운데 정렬
+        assert entries[9]["version"] == "16.5"
+        assert entries[9]["id"] == "v16.5"
+        assert entries[9]["title"].startswith("[Bot UI 16.5]")
+        assert "가사" in entries[9]["title"] and "검색" in entries[9]["title"]
+        assert any("한국어 곡명" in c and "영어" in c and "다시 검색" in c for c in entries[9]["changes"])
+        assert any("24시간" in c and "번역" in c for c in entries[9]["changes"])
+        assert any("I'll" in c and "arrest you" in c for c in entries[9]["changes"])
+        assert any("6초" in c and "다른 곡" in c for c in entries[9]["changes"])
+        assert any("괄호" in c and "영문 제목" in c for c in entries[9]["changes"])
+        assert any("가운데" in c and "안내 문구" in c for c in entries[9]["changes"])
+        assert any("헤더" in c and "한 줄" in c for c in entries[9]["changes"])
+        assert entries[9]["date"] == "2026-12-27"
+        assert entries[9]["tag"] == "업데이트" and entries[9]["custom"] is False
+        assert len(entries[9]["changes"]) >= 7
+        # (Bot UI 17.4 추가로 한 칸씩 밀림) 이 아래는 16.3 · 16.2 이전부터 쓰던 순서 그대로 — 17.3 · 17.2 · 17.1 · 17.0 · 16.9 · 16.8 · 16.7 · 16.6 · 16.5 · 16.4 항목 열 개가 맨 위에 더해진 만큼 건너뛴다
+        entries = [e for e in entries[10:] if e.get("version") not in ("16.4", "16.3")]
         # Bot UI 16.2: 두 번째 항목 — 시적인 가사 번역 · 다른 가사 후보 · 폴드 검색 겹침 수정
         assert entries[0]["version"] == "16.2"
         assert entries[0]["id"] == "v16.2"
@@ -3665,7 +3681,7 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "17.3"
+        assert body["latest_version"] == "17.4"
 
     run_with_client(server, scenario)
 
@@ -4096,7 +4112,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
         assert 'href="/api/auth/login"' in gate
         assert "Discord로 로그인" in gate
         assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
-        assert "리마인" in gate and "v17.3" in gate
+        assert "리마인" in gate and "v17.4" in gate
         assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
         assert 'id="login-theme-toggle"' in gate
         assert "다크" in gate and "라이트" in gate
@@ -6150,7 +6166,9 @@ def test_dashboard_13_2_idle_poll_zero_churn_guards():
             "if (renderKey === voiceSelectRenderKey) { return; }",
             'var playerRenderKey = "";',
             "if (playerKey === playerRenderKey) {",
-            "if (!seekLocked() && Math.abs(posNow - liveNow) > 2.5) { applyProgress(player); }",
+            # Bot UI 17.4: 같은 곡이면 DOM 을 다시 그리지 않고 프레임 기준 위치로 진행률만 다시 맞춘다
+            "applyProgress(player);",
+            "// Bot UI 17.4: 같은 곡이어도 매 상태 스냅샷의 프레임 기준 위치로 항상 다시 기준을 잡는다",
             "return;\n    }\n    playerRenderKey = playerKey;",
         ):
             assert needle in page, needle
@@ -10731,13 +10749,13 @@ def test_sanitize_changelog_text_strips_markdown_and_changelog_recent_entries_ar
     assert web_dashboard.sanitize_changelog_text(None) == ""
     assert web_dashboard.sanitize_changelog_text("여러    칸   공백") == "여러 칸 공백"
 
-    # 2) CHANGELOG.json 최근 항목(17.3 ~ 13.5)은 평문 한국어만 — ** · ` · CSS 조각 · 함수 이름 없음
+    # 2) CHANGELOG.json 최근 항목(17.4 ~ 13.5)은 평문 한국어만 — ** · ` · CSS 조각 · 함수 이름 없음
     root = Path(web_dashboard.__file__).resolve().parent
     data = _json.loads((root / "CHANGELOG.json").read_text(encoding="utf-8"))
     recent = [e for e in data["entries"] if e.get("version") in {
-        "17.3", "17.2", "17.1", "17.0", "16.9", "16.8", "16.7", "16.6", "16.5", "16.4", "16.3", "16.2", "16.1", "16.0", "15.5", "15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5"
+        "17.4", "17.3", "17.2", "17.1", "17.0", "16.9", "16.8", "16.7", "16.6", "16.5", "16.4", "16.3", "16.2", "16.1", "16.0", "15.5", "15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5"
     }]
-    assert len(recent) == 27
+    assert len(recent) == 28
     for entry in recent:
         blob = entry["title"] + "\n" + entry.get("summary", "") + "\n" + "\n".join(entry.get("changes") or [])
         for forbidden in ("**", "`", "html[", "data-fold-rail", "fetch_lyrics", "@media", "px;", "{", "}", "();"):
@@ -16972,10 +16990,10 @@ def _dashboard_17_3_trigger_new_track(ctx, title):
 def test_dashboard_17_3_mismatched_phase2_translation_never_overlays_wrong_lines_quickjs():
     # 라이브 스크린샷(photo-57a82342) 버그: 1단계 youtube-cc 한국어 54줄 위에 2단계 NetEase 79줄 DeepL 번역이
     #   인덱스로 복사돼 '어쩔 방법도 없이 자기 혐오' 아래 '춤추는 인형들'이 붙던 것을 막는다.
-    page = web_dashboard.render_dashboard_html("Bot UI 17.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 17.4", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.4", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -17049,10 +17067,10 @@ def test_dashboard_17_3_mismatched_phase2_translation_never_overlays_wrong_lines
 
 def test_dashboard_17_3_matching_phase2_overlays_lyric_tr_reusing_dom_quickjs():
     # 1단계와 2단계가 같은 출처 · 같은 줄 수 · 줄마다 같은 원문이면 예전처럼 기존 줄 노드를 재사용해 .lyric-tr 만 덧붙인다.
-    page = web_dashboard.render_dashboard_html("Bot UI 17.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 17.4", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.4", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -17108,10 +17126,10 @@ def test_dashboard_17_3_matching_phase2_overlays_lyric_tr_reusing_dom_quickjs():
 def test_dashboard_17_3_better_youtube_cc_hybrid_replaces_netease_cleanly_quickjs():
     # 1단계 NetEase(일본어 79줄) → 2단계 YouTube 자막 하이브리드(일본어 원문 + 사람 한국어 번역 54줄)면
     #   인덱스로 섞지 않고 가사 전체를 더 좋은 출처(youtube-cc)로 깨끗하게 다시 그린다.
-    page = web_dashboard.render_dashboard_html("Bot UI 17.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 17.4", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.4", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -17157,10 +17175,10 @@ def test_dashboard_17_3_better_youtube_cc_hybrid_replaces_netease_cleanly_quickj
 
 def test_dashboard_17_3_same_source_different_text_is_not_overlaid_quickjs():
     # 출처와 줄 수가 같아도 줄마다 원문이 다르면(다른 가사 내용) 인덱스로 덮어쓰지 않는다.
-    page = web_dashboard.render_dashboard_html("Bot UI 17.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 17.4", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.4", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -17485,10 +17503,10 @@ def test_lyrics_17_3_instrumental_placeholder_treated_as_no_lyrics(monkeypatch, 
 
 
 def test_dashboard_17_3_instrumental_placeholder_shows_no_lyrics_message_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 17.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 17.4", authenticated=True, bot_name="리마인")
     mock_inst = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.4", "last_seen": None},
         "/api/lyrics": {
             "ok": True, "found": False, "synced": False, "lines": [], "plain": "",
             "source": "netease", "instrumental": True,
@@ -17510,3 +17528,223 @@ def test_dashboard_17_3_instrumental_placeholder_shows_no_lyrics_message_quickjs
     assert errors2 == [], errors2
     _lyrics_run_pending(ctx2)
     assert ctx2.eval("__text('lyrics-empty')") == "이 곡의 가사를 찾지 못했어요."
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 17.4 — 프레임 기준 재생 위치(PlaybackClock) · WS 위치 틱 · 쪼개진 ko 자막 병합
+# ---------------------------------------------------------------------------
+def test_bot_ui_17_4_build_player_state_uses_frame_clock_over_wall_clock(tmp_path):
+    bot, guild, vc, state = make_playing_bot(tmp_path)
+    # 벽시계 기준점은 120초 전이지만 실제로 내보낸 프레임은 3개(0.06초)뿐이다
+    state.current_started_at = time.monotonic() - 120.0
+    clock = bot_module.PlaybackClock(0.0)
+    clock.add_bytes(3 * 3840)
+    state.playback_clock = clock
+    player = web_dashboard.build_player_state(bot, guild.id, guild)
+    assert player["position_seconds"] == pytest.approx(0.06, abs=0.001)
+    assert player["progress_percent"] == 0
+
+    # 일시정지 중에는 AudioPlayer 가 read() 를 부르지 않으므로 위치가 멈춘다
+    vc.playing = False
+    vc.paused = True
+    frozen = web_dashboard.build_player_state(bot, guild.id, guild)
+    assert frozen["is_paused"] is True
+    assert frozen["position_seconds"] == pytest.approx(0.06, abs=0.001)
+    vc.playing = True
+    vc.paused = False
+
+    # seek 직후처럼 시작 오프셋을 옮긴 시계(reset) — 그 위치부터 프레임을 센다
+    clock.reset(95.5)
+    player = web_dashboard.build_player_state(bot, guild.id, guild)
+    assert player["position_seconds"] == pytest.approx(95.5, abs=0.001)
+    clock.add_bytes(10 * 3840)
+    player = web_dashboard.build_player_state(bot, guild.id, guild)
+    assert player["position_seconds"] == pytest.approx(95.7, abs=0.001)
+
+
+def test_bot_ui_17_4_ws_control_pushes_frame_position_ticks(tmp_path):
+    bot, guild, vc, state = make_playing_bot(tmp_path)
+    clock = bot_module.PlaybackClock(12.34)
+    state.playback_clock = clock
+    server = make_server(bot, tmp_path)
+    server.WS_POSITION_TICK_SECONDS = 0.05
+
+    async def scenario(client):
+        ws = await client.ws_connect("/ws/control")
+        await ws.send_json({"type": "subscribe", "guild_id": str(guild.id)})
+        assert (await ws.receive_json())["type"] == "subscribed"
+        tick = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+        assert tick["type"] == "position"
+        assert tick["guild_id"] == str(guild.id)
+        assert tick["position_seconds"] == pytest.approx(12.34, abs=0.01)
+        assert tick["is_playing"] is True and tick["is_paused"] is False
+
+        # 실제로 내보낸 프레임이 늘면 다음 틱 위치도 따라 늘어난다
+        clock.add_bytes(25 * 3840)  # +0.50초
+        seen = None
+        for _ in range(5):
+            seen = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            if seen.get("type") == "position" and seen["position_seconds"] >= 12.84 - 0.001:
+                break
+        assert seen["type"] == "position"
+        assert seen["position_seconds"] == pytest.approx(12.84, abs=0.01)
+
+        # 일시정지되면 더 이상 위치 틱을 보내지 않는다
+        vc.playing = False
+        vc.paused = True
+        drained = 0
+        while drained < 20:
+            try:
+                await asyncio.wait_for(ws.receive_json(), timeout=0.2)
+                drained += 1
+            except asyncio.TimeoutError:
+                break
+        assert drained <= 5
+        await ws.close()
+
+    run_with_client(server, scenario)
+
+    # 프레임 시계가 없는 상태(예전 가짜 봇)에서는 위치 틱을 보내지 않는다 — 기존 WS 동작 유지
+    bot2, guild2, _vc2, _state2 = make_playing_bot(tmp_path, guild_id=222)
+    server2 = make_server(bot2, tmp_path)
+    server2.WS_POSITION_TICK_SECONDS = 0.05
+
+    async def scenario_no_clock(client):
+        ws = await client.ws_connect("/ws/control")
+        await ws.send_json({"type": "subscribe", "guild_id": str(guild2.id)})
+        assert (await ws.receive_json())["type"] == "subscribed"
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(ws.receive_json(), timeout=0.3)
+        await ws.close()
+
+    run_with_client(server2, scenario_no_clock)
+
+
+def test_pair_original_with_ko_cc_17_4_merges_orphan_split_ko_cue_into_previous_tr():
+    orig = [
+        {"time": 10.0, "text": "鏡をみてごらんよ　もうわかるでしょ？"},
+        {"time": 14.0, "text": "みんなを照らす光さ"},
+        {"time": 18.0, "text": "そうさ　神のまにまに　みんなありがと"},
+        {"time": 24.5, "text": "やっぱり地球を愛してる"},
+        {"time": 29.0, "text": "花を咲かそう　大きな花を"},
+    ]
+    ko = [
+        {"time": 10.1, "text": "거울을 보렴, 이미 알고 있잖아?"},
+        {"time": 14.1, "text": "모두를 비추는 빛이야"},
+        {"time": 18.0, "text": "그래"},
+        {"time": 19.4, "text": "신의 뜻대로 모두 고마워"},
+        {"time": 24.6, "text": "역시 지구를 사랑하고 있어"},
+        {"time": 29.1, "text": "꽃을 피우자 커다란 꽃을"},
+    ]
+    paired = web_dashboard.pair_original_with_ko_cc(
+        orig, ko, title="신의 뜻대로", header_names=["神のまにまに"]
+    )
+    # 쪼개진 '신의 뜻대로 모두 고마워' 는 한국어 전용 큰 줄로 튀어나오지 않고
+    # 직전 일본어 원문 줄의 tr 에 합쳐진다 ('그래 신의 뜻대로 모두 고마워')
+    assert [line["text"] for line in paired] == [line["text"] for line in orig]
+    assert [line["time"] for line in paired] == [10.1, 14.1, 18.0, 24.6, 29.1]
+    target = [line for line in paired if "神のまにまに" in line["text"]][0]
+    assert target["tr"] == "그래 신의 뜻대로 모두 고마워"
+    assert paired[3]["tr"] == "역시 지구를 사랑하고 있어"
+    assert paired[4]["tr"] == "꽃을 피우자 커다란 꽃을"
+
+    # 간격이 3.0초를 넘으면(직전 매칭 cue 와 3.6초) 예전처럼 한국어 줄로 남는다
+    ko_far = [dict(cue) for cue in ko]
+    ko_far[3]["time"] = 21.6
+    paired_far = web_dashboard.pair_original_with_ko_cc(
+        orig, ko_far, title="신의 뜻대로", header_names=["神のまにまに"]
+    )
+    assert len(paired_far) == 6
+    assert paired_far[3] == {"time": 21.6, "text": "신의 뜻대로 모두 고마워"}
+    assert paired_far[2]["tr"] == "그래"
+
+    # 쪼개진 조각이 여러 개면 직전 일본어 줄 tr 에 차례로 이어 붙는다
+    ko_multi = [
+        {"time": 10.1, "text": "거울을 보렴, 이미 알고 있잖아?"},
+        {"time": 14.1, "text": "모두를 비추는 빛이야"},
+        {"time": 18.0, "text": "그래"},
+        {"time": 19.4, "text": "신의 뜻대로"},
+        {"time": 20.7, "text": "모두 고마워"},
+        {"time": 24.6, "text": "역시 지구를 사랑하고 있어"},
+        {"time": 29.1, "text": "꽃을 피우자 커다란 꽃을"},
+    ]
+    paired_multi = web_dashboard.pair_original_with_ko_cc(
+        orig, ko_multi, title="신의 뜻대로", header_names=["神のまにまに"]
+    )
+    assert [line["text"] for line in paired_multi] == [line["text"] for line in orig]
+    target_multi = [line for line in paired_multi if "神のまにまに" in line["text"]][0]
+    assert target_multi["tr"] == "그래 신의 뜻대로 모두 고마워"
+
+
+def test_dashboard_17_4_position_tick_and_snapshot_reanchor_quickjs():
+    page = web_dashboard.render_dashboard_html("Bot UI 17.4", authenticated=True, bot_name="리마인")
+    assert "function applyPositionTick(msg)" in page
+    assert 'msg.type === "position"' in page
+    assert "applyPositionTick(msg);" in page
+
+    payload = _lyrics_playing_status_payload(position=10.0)
+    mock = {
+        "/api/status": payload,
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.4", "last_seen": None},
+        "/api/lyrics": _lyrics_synced_mock(),
+    }
+    ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
+    assert errors == [], errors
+    _lyrics_run_pending(ctx)
+
+    # 1) 첫 상태 스냅샷(10.0초) — 가사 줄 시각 1.0 · 5.5 · 12.0 중 두 번째 줄이 활성
+    assert ctx.eval("__text('elapsed')") == "0:10"
+    assert ctx.eval("__el('lyrics-list').children[1].classList.contains('is-active')") is True
+
+    # 가짜 WebSocket 인스턴스 목록을 만들고, 부트 직후 예약된 재연결 타이머(500ms)를 실행해
+    # connectControlWs() 가 새 FakeWebSocket 을 만들게 한다 (wsIsOpen() 도 true 가 된다)
+    ctx.eval(
+        "(function () {"
+        "  globalThis.__WS_INSTANCES__ = [];"
+        "  window.__WS_INSTANCES__ = globalThis.__WS_INSTANCES__;"
+        "  var list = window.__timers.list.slice();"
+        "  for (var i = 0; i < list.length; i++) {"
+        "    if (!list[i].interval && list[i].ms === 500) { list[i].fn(); break; }"
+        "  }"
+        "})();"
+    )
+    assert ctx.eval("window.__WS_INSTANCES__.length") == 1
+    assert ctx.eval("typeof window.__WS_INSTANCES__[0].onmessage") == "function"
+
+    # 2) 0.5초 WS 위치 틱(13.5초) → 표시 시간·슬라이더·가사 활성 줄이 그 위치로 간다
+    ctx.eval(
+        "window.__WS_INSTANCES__[0].onmessage({ data: JSON.stringify({"
+        "type: 'position', guild_id: '1', position_seconds: 13.5,"
+        " is_playing: true, is_paused: false}) });"
+    )
+    assert ctx.eval("__text('elapsed')") == "0:13"
+    assert ctx.eval("__el('seek-slider').value") == "13.5"
+    ctx.eval(
+        "globalThis.__lyricsTickTimer = null;"
+        "for (var __ti = 0; __ti < window.__timers.list.length; __ti++) {"
+        "  var __t = window.__timers.list[__ti];"
+        "  if (__t.interval && __t.ms === 250) { globalThis.__lyricsTickTimer = __t; break; }"
+        "}"
+        "globalThis.__lyricsTickTimer.fn();"
+    )
+    assert ctx.eval("__el('lyrics-list').children[2].classList.contains('is-active')") is True
+    assert ctx.eval("__el('lyrics-list').children[1].classList.contains('is-active')") is False
+
+    # 3) 같은 곡의 상태 스냅샷이 0.4초만 다른 위치(13.9초)로 와도 항상 다시 기준을 잡는다
+    #    (예전엔 2.5초 넘게 어긋났을 때만 맞춰, 폴링 사이 벽시계 보간이 곡 후반으로 갈수록 앞서갔다)
+    payload2 = _lyrics_playing_status_payload(position=13.9)
+    ctx.eval(
+        "window.__WS_INSTANCES__[0].onmessage({ data: JSON.stringify({"
+        "type: 'status', guild_id: '1', status: " + json.dumps(payload2, ensure_ascii=False) + "}) });"
+    )
+    assert ctx.eval("__el('seek-slider').value") == "13.9"
+    assert ctx.eval("__text('elapsed')") == "0:13"
+
+    # 4) 탐색(드래그·요청 대기) 중에는 위치 틱이 표시 위치를 되돌리지 않는다
+    ctx.eval("__el('seek-slider').dispatchEvent({ type: 'input', target: __el('seek-slider') })")
+    ctx.eval(
+        "window.__WS_INSTANCES__[0].onmessage({ data: JSON.stringify({"
+        "type: 'position', guild_id: '1', position_seconds: 5.0,"
+        " is_playing: true, is_paused: false}) });"
+    )
+    assert ctx.eval("__el('seek-slider').value") == "13.9"

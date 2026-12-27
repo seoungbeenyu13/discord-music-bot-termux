@@ -71,7 +71,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "17.3"
+DEFAULT_BOT_UI_VERSION = "17.4"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -104,7 +104,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(17.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(17.4)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -115,13 +115,13 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 17.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 17.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟕.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟕.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
@@ -381,6 +381,15 @@ def format_seek_seconds(start_seconds: float) -> str:
     if value != value or value in (float("inf"), float("-inf")) or value <= 0:
         return ""
     return f"{value:.3f}"
+
+
+# Bot UI 17.4: 탐색(seek) 선버퍼링 상한 — ffmpeg·네트워크가 멈춰도 대시보드 탐색이
+# state.lock 에서 영원히 잠기지 않게 한다. 시간을 넘기면 소스를 정리(ffmpeg 종료)하고 복구로 넘어간다.
+SEEK_PREBUFFER_TIMEOUT_SECONDS = 4.0
+SEEK_PIPE_PREBUFFER_TIMEOUT_SECONDS = 10.0
+# 곡 맨 끝(또는 그 이후)로 탐색하면 남은 오디오가 0이라 선버퍼가 0프레임으로 실패한다.
+# 항상 이만큼은 남겨 그 위치부터 재생이 시작되게 한다.
+SEEK_MIN_REMAINING_SECONDS = 0.25
 
 
 def build_direct_ffmpeg_before_options(
@@ -1359,6 +1368,92 @@ class PipeStderrDrain:
                 thread.join(timeout)
             except RuntimeError:
                 pass
+
+
+class PlaybackClock:
+    """Bot UI 17.4: 실제 내보낸 PCM 프레임으로 재생 경과를 세는 드리프트 없는 시계.
+
+    지금까지는 `time.monotonic() - state.current_started_at`(벽시계)으로 재생 위치를 셌는데,
+    S22+ Termux 에서는 discord.py AudioPlayer 가 프레임을 내보내는 사이사이 CPU·네트워크가
+    잠깐 멈추면 벽시계만 앞서가고 실제 소리는 그만큼 늦어진다. 그래서 가사 하이라이트가
+    곡 초반에는 1~2초, 후반으로 갈수록 점점 더 앞서갔다.
+    이 시계는 오디오 스레드가 source.read() 로 실제로 꺼낸 PCM 바이트 수만 센다
+    (48kHz stereo 16-bit = 192,000 bytes/s, 20ms 한 프레임 = 3,840 bytes).
+    일시정지 중에는 AudioPlayer 가 read() 를 부르지 않으므로 자동으로 멈추고,
+    seek 나 크로스페이드 인계 때는 시작 오프셋(base)만 바꿔 끊김 없이 이어진다.
+    """
+
+    def __init__(self, base_seconds: float = 0.0) -> None:
+        self._lock = threading.Lock()
+        self._base = self._clamp_base(base_seconds)
+        self._bytes = 0
+
+    @staticmethod
+    def _clamp_base(value: object) -> float:
+        try:
+            number = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 0.0
+        if not math.isfinite(number) or number < 0:
+            return 0.0
+        return number
+
+    def add_bytes(self, nbytes: int) -> None:
+        """오디오 스레드가 실제로 내보낸 PCM 바이트를 적립한다."""
+        try:
+            count = int(nbytes)
+        except (TypeError, ValueError):
+            return
+        if count <= 0:
+            return
+        with self._lock:
+            self._bytes += count
+
+    def reset(self, base_seconds: float = 0.0) -> None:
+        """새 곡(크로스페이드 인계 등) 시작 — 시작 오프셋을 바꾸고 프레임 셈을 0부터 다시 한다."""
+        base = self._clamp_base(base_seconds)
+        with self._lock:
+            self._base = base
+            self._bytes = 0
+
+    def elapsed(self) -> float:
+        with self._lock:
+            return self._base + (self._bytes / float(PCM_BYTES_PER_SECOND))
+
+    def frames_read(self) -> float:
+        """지금까지 꺼낸 20ms PCM 프레임 수 (진단·테스트용)."""
+        with self._lock:
+            return self._bytes / float(PCM_FRAME_BYTES)
+
+    def bytes_read(self) -> int:
+        with self._lock:
+            return self._bytes
+
+
+class ClockPCMVolumeTransformer(discord.PCMVolumeTransformer):
+    """Bot UI 17.4: PCMVolumeTransformer 를 감싸 실제로 내보낸 프레임을 PlaybackClock 에 적립한다.
+
+    이 객체가 vc.play() 로 AudioPlayer 에 넘어가는 최종 소스이므로, read() 가 돌려준 바이트가
+    곧 디스코드로 나간 프레임이다. 크로스페이드 인계 때 transformer.original 만 바뀌어도
+    바깥의 이 객체는 그대로라 같은 시계가 계속 이어 센다.
+    """
+
+    def __init__(
+        self,
+        original: discord.AudioSource,
+        volume: float = 1.0,
+        *,
+        clock: Optional[PlaybackClock] = None,
+    ) -> None:
+        super().__init__(original, volume=volume)
+        self.clock = clock
+
+    def read(self) -> bytes:
+        data = super().read()
+        clock = self.clock
+        if clock is not None and data:
+            clock.add_bytes(len(data))
+        return data
 
 
 class PrebufferedAudioSource(discord.AudioSource):
@@ -6826,6 +6921,8 @@ class GuildState:
     skip_requested: bool = False
     volume: float = 1.0         # 서버별 볼륨 (0.0 ~ 1.0, 기본 100%)
     current_started_at: Optional[float] = None   # 현재 곡 재생 시작 시각 (time.monotonic)
+    # Bot UI 17.4: 실제 내보낸 PCM 프레임 기준 재생 시계 (가사·진행률 드리프트 0)
+    playback_clock: Optional["PlaybackClock"] = None
     # Bot UI 14.4: 크로스페이드 — 현재 곡의 가공 전 원본 소스·토큰 상자·감시 세션
     current_raw_source: Optional[discord.AudioSource] = None
     token_holder: Optional[List[int]] = None
@@ -9052,18 +9149,24 @@ class MusicBot(commands.Bot):
     async def _crossfade_watch_loop(
         self, guild, state: GuildState, session: CrossfadeSession
     ) -> None:
-        """재생 중 곡의 남은 시간을 감시해 prefetch·페이드 시작을 예약한다."""
+        """재생 중 곡의 남은 시간을 감시해 prefetch·페이드 시작을 예약한다.
+
+        Bot UI 17.4: 남은 시간을 벽시계가 아니라 실제 내보낸 PCM 프레임 시계(PlaybackClock)로
+        잰다. 곡 후반의 CPU 지연으로 벽시계가 앞서가면 곡이 끝나기도 전에 다음 곡을 겹쳐
+        부르게 되므로, 프레임 시계로 '진짜 남은 오디오'를 기준으로 예약한다.
+        프레임 시계가 없는 상태(구 단위 테스트 등)에서만 예전처럼 벽시계를 쓴다.
+        """
         try:
             now0 = time.monotonic()
             started_at = getattr(state, "current_started_at", None)
             try:
-                active_elapsed = (
+                wall_elapsed = (
                     max(0.0, now0 - float(started_at))
                     if started_at is not None
                     else 0.0
                 )
             except (TypeError, ValueError):
-                active_elapsed = 0.0
+                wall_elapsed = 0.0
             last = now0
             while True:
                 await asyncio.sleep(CROSSFADE_POLL_INTERVAL_SECONDS)
@@ -9085,7 +9188,13 @@ class MusicBot(commands.Bot):
                 if vc.is_paused():
                     last = now
                     continue
-                active_elapsed += max(0.0, now - last)
+                clock = getattr(state, "playback_clock", None)
+                if isinstance(clock, PlaybackClock):
+                    # Bot UI 17.4: 실제로 내보낸 프레임 기준 경과 (일시정지 중엔 read()가 없어 멈춰 있다)
+                    active_elapsed = max(0.0, float(clock.elapsed()))
+                else:
+                    wall_elapsed += max(0.0, now - last)
+                    active_elapsed = wall_elapsed
                 last = now
                 duration = getattr(session.outgoing_track, "duration", None)
                 try:
@@ -9497,10 +9606,39 @@ class MusicBot(commands.Bot):
             self._notify_dashboard_status(session.guild_id)
             return True
 
+    def _reset_playback_clock_for_handoff(
+        self, session: CrossfadeSession, incoming_seconds: float
+    ) -> None:
+        """Bot UI 17.4: 크로스페이드 인계가 끝난 바로 그 프레임에서 다음 곡의 재생 시계를 다시 잡는다.
+
+        다음 곡은 페이드 구간에 이미 `incoming_seconds` 만큼 섞여 나갔으므로 그 값에서 시작해
+        이후 read() 프레임을 이어 센다. 오디오 스레드에서 바로 부르므로 벽시계·이벤트 루프
+        지연 없이 정확히 그 지점부터 다음 곡 위치가 0.00초로 맞는다.
+        """
+        try:
+            states = getattr(self, "states", None) or {}
+            state = states.get(session.guild_id)
+            if (
+                state is None
+                or session.cancelled
+                or session.finished
+                or getattr(state, "crossfade_session", None) is not session
+                or state.token != session.outgoing_token
+                or state.current is not session.outgoing_track
+            ):
+                return
+            clock = getattr(state, "playback_clock", None)
+            if isinstance(clock, PlaybackClock):
+                clock.reset(incoming_seconds)
+        except Exception:
+            logger.debug("크로스페이드 인계 재생 시계 초기화 오류(무시)", exc_info=True)
+
     def _crossfade_handoff_from_thread(
         self, session: CrossfadeSession, handed_off: bool, incoming_seconds: float
     ) -> None:
         try:
+            if handed_off:
+                self._reset_playback_clock_for_handoff(session, incoming_seconds)
             loop = session.loop
             if loop is None or loop.is_closed():
                 return
@@ -11061,6 +11199,7 @@ class MusicBot(commands.Bot):
         state.current = None
         state.current_source = None
         state.current_started_at = None
+        state.playback_clock = None
         state.skip_requested = False
         logger.info(
             "선버퍼링 중 재생이 취소돼 play() 를 부르지 않아요: %s",
@@ -11094,9 +11233,17 @@ class MusicBot(commands.Bot):
         if track.is_live:
             return False
         started_at = state.current_started_at
-        if started_at is None:
-            return False
-        elapsed = max(0.0, time.monotonic() - started_at)
+        clock = getattr(state, "playback_clock", None)
+        elapsed: Optional[float] = None
+        # Bot UI 17.4: 실제로 내보낸 PCM 프레임 시계가 있으면 그걸 쓴다 (벽시계 드리프트 무시)
+        if isinstance(clock, PlaybackClock):
+            clock_elapsed = max(0.0, float(clock.elapsed()))
+            if clock_elapsed > 0:
+                elapsed = clock_elapsed
+        if elapsed is None:
+            if started_at is None:
+                return False
+            elapsed = max(0.0, time.monotonic() - started_at)
         duration = track.duration
 
         # 길이를 아는 곡이 사실상 끝까지 재생됐다면 정상 종료로 본다.
@@ -11197,6 +11344,7 @@ class MusicBot(commands.Bot):
                 self._cleanup_track(state.current)
                 state.current = None
                 state.current_started_at = None
+                state.playback_clock = None
                 state.skip_requested = False
                 return
 
@@ -11270,6 +11418,7 @@ class MusicBot(commands.Bot):
                 else:
                     self._cleanup_track(finished)
             state.current_started_at = None
+            state.playback_clock = None
 
             advance_started_at = (
                 play_started_at if play_started_at is not None else time.monotonic()
@@ -11551,7 +11700,11 @@ class MusicBot(commands.Bot):
                                 self._cleanup_track(track)
                                 continue
                     # PCMVolumeTransformer로 감싸 재생 중에도 볼륨을 바로 바꿀 수 있게 한다
-                    source = discord.PCMVolumeTransformer(raw_source, volume=state.volume)
+                    # Bot UI 17.4: 실제로 내보낸 PCM 프레임을 재는 드리프트 없는 재생 시계
+                    playback_clock = PlaybackClock(0.0)
+                    source = ClockPCMVolumeTransformer(
+                        raw_source, volume=state.volume, clock=playback_clock
+                    )
                     state.token += 1
                     token = state.token
                     # Bot UI 14.4: 크로스페이드 인계 때 토큰을 바꿔치기할 수 있는 1칸 상자
@@ -11560,6 +11713,7 @@ class MusicBot(commands.Bot):
                     state.current = track
                     state.current_source = source
                     state.current_raw_source = raw_source
+                    state.playback_clock = playback_clock
                     vc.play(
                         source,
                         after=lambda e, gid=guild.id, box=token_box: self._after_callback(
@@ -11573,6 +11727,7 @@ class MusicBot(commands.Bot):
                         start_reader()
                     state.current_started_at = time.monotonic()
                     # Bot UI 14.4: 곡이 끝나기 (crossfade + 3)초 전에 다음 곡을 준비하는 감시 시작
+                    # (Bot UI 17.4: 감시도 벽시계가 아닌 이 프레임 시계로 남은 시간을 잰다)
                     self._start_crossfade_watch(
                         guild, state, track, raw_source, token, token_box
                     )
@@ -11603,6 +11758,7 @@ class MusicBot(commands.Bot):
                     self._cleanup_track(track)
                     state.current = None
                     state.current_started_at = None
+                    state.playback_clock = None
                     await self.notify(
                         state,
                         "⚠️ libopus를 불러오지 못했어요. Termux에서 `pkg install ffmpeg` 후 "
@@ -11617,6 +11773,7 @@ class MusicBot(commands.Bot):
                     self._cleanup_track(track)
                     state.current = None
                     state.current_started_at = None
+                    state.playback_clock = None
                     await self.notify(
                         state,
                         f"⚠️ **{safe_title(track.title, 50)}** 을(를) 재생하지 못했어요: {exc}",
@@ -11634,10 +11791,168 @@ class MusicBot(commands.Bot):
             state.current_source = None
             state.current_raw_source = None
             state.current_started_at = None
+            state.playback_clock = None
             state.token += 1
             self.request_player_update(state, create_if_missing=True)
             # Bot UI 12.4: 곡이 끝나 멈출 때도 대시보드에 즉시 알린다
             self._notify_dashboard_status(guild.id)
+
+    @staticmethod
+    def _build_seek_pipe_source(track: Track, offset: float) -> "PipedYTDLSource":
+        """탐색(seek)용 yt-dlp 파이프 소스 — stdin 파이프는 출력 `-ss` 로 건너뛴다."""
+        used_client = track.pipe_player_client
+        if used_client is None:
+            remembered = get_last_working_player_client()
+            used_client = (
+                remembered
+                if remembered in PIPE_PLAYER_CLIENT_SEQUENCE
+                else PIPE_PLAYER_CLIENT_SEQUENCE[0]
+            )
+        track.pipe_player_client = used_client
+        return PipedYTDLSource(
+            track.webpage_url,
+            player_client=used_client,
+            start_seconds=offset,
+        )
+
+    async def _prebuffer_seek_source(
+        self,
+        raw_source: discord.AudioSource,
+        timeout_seconds: float = SEEK_PREBUFFER_TIMEOUT_SECONDS,
+    ) -> Tuple[int, float]:
+        """탐색용 새 소스를 선버퍼링한다 (Bot UI 17.4: 상한 시간 — 멈춘 ffmpeg 에서 잠기지 않게).
+
+        시간 안에 프레임이 안 오면 소스를 정리(ffmpeg 종료)해 `read()` 를 깨우고 0을 돌려준다.
+        선버퍼가 없는 소스(로컬 FFmpegPCMAudio)는 그대로 재생할 수 있으므로 (1, 0.0) 이다.
+        돌려주는 값: (채운 프레임 수, 걸린 시간 ms).
+        """
+        prebuffer = getattr(raw_source, "prebuffer", None)
+        if not callable(prebuffer):
+            return 1, 0.0
+        started = time.monotonic()
+        try:
+            buffered = await asyncio.wait_for(
+                asyncio.to_thread(prebuffer),
+                timeout=max(0.5, float(timeout_seconds)),
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "탐색 선버퍼링 시간 초과(%.1fs) — 소스를 정리하고 다른 경로로 재시도",
+                float(timeout_seconds),
+            )
+            try:
+                self._cleanup_source(raw_source)
+            except Exception:
+                pass
+            return 0, (time.monotonic() - started) * 1000.0
+        except Exception:
+            logger.debug("탐색 선버퍼링 중 오류 — 소스 정리", exc_info=True)
+            try:
+                self._cleanup_source(raw_source)
+            except Exception:
+                pass
+            return 0, (time.monotonic() - started) * 1000.0
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        buffered_count = int(buffered or 0)
+        if buffered_count <= 0:
+            try:
+                self._cleanup_source(raw_source)
+            except Exception:
+                pass
+        return buffered_count, elapsed_ms
+
+    async def _recover_seek_source(
+        self,
+        track: Track,
+        offset: float,
+        failed_kind: str,
+    ) -> Optional[Tuple[discord.AudioSource, str, bool, float]]:
+        """Bot UI 17.4: 탐색(seek) 소스가 시작에 실패했을 때 복구 경로를 차례로 시도한다.
+
+        1) 만료·실패한 직통 URL 캐시를 버리고 새 URL 재추출 → 그 URL 로 입력 -ss 선버퍼링
+        2) yt-dlp 파이프 + 출력 -ss (PipedYTDLSource)
+        돌려주는 값: (소스, source_kind, input_seek, prebuffer_ms) — 모두 실패하면 None.
+        """
+        if failed_kind == "direct":
+            client = track.stream_player_client or get_last_working_player_client()
+            forget_working_player_client(client)
+            if client is not None and client not in track.direct_failed_clients:
+                track.direct_failed_clients.append(client)
+            if track.webpage_url:
+                try:
+                    invalidate_cached_direct_stream_result(track.webpage_url)
+                except Exception:
+                    pass
+            track.stream_url = ""
+            track.http_headers = {}
+            track.stream_player_client = None
+            track.stream_from_cache = False
+            if track.webpage_url and not track.direct_attempted:
+                excluded = direct_stream_retry_skip_clients(track.direct_failed_clients)
+                fresh = None
+                try:
+                    async with self._extract_semaphore:
+                        fresh = await asyncio.to_thread(
+                            self._extract_direct_stream_sync,
+                            track.webpage_url,
+                            exclude_clients=excluded,
+                        )
+                except Exception:
+                    logger.debug("탐색 중 직통 URL 재추출 실패(무시)", exc_info=True)
+                    fresh = None
+                if fresh is not None and is_http_stream_url(fresh.url):
+                    fresh_source: Optional[DirectStreamAudioSource] = None
+                    try:
+                        fresh_source = DirectStreamAudioSource(
+                            fresh.url,
+                            http_headers=dict(fresh.http_headers or {}),
+                            player_client=fresh.player_client,
+                            start_seconds=offset,
+                        )
+                    except Exception:
+                        logger.debug("탐색 직통 소스 재생성 실패(무시)", exc_info=True)
+                        fresh_source = None
+                    if fresh_source is not None:
+                        buffered, prebuffer_ms = await self._prebuffer_seek_source(
+                            fresh_source, SEEK_PREBUFFER_TIMEOUT_SECONDS
+                        )
+                        if buffered > 0:
+                            track.stream_url = fresh.url
+                            track.http_headers = dict(fresh.http_headers or {})
+                            track.stream_player_client = fresh.player_client
+                            track.stream_from_cache = False
+                            logger.info(
+                                "탐색 직통 URL 재추출 성공 — 새 URL 로 탐색 재시도: %s",
+                                safe_title(getattr(track, "title", ""), 40),
+                            )
+                            return fresh_source, "direct", True, prebuffer_ms
+                        self._cleanup_source(fresh_source)
+                # 새 직통 URL 로도 탐색 시작 실패 → 이 곡은 파이프 경로로
+                track.direct_attempted = True
+        if track.webpage_url:
+            if failed_kind == "pipe":
+                # 파이프 첫 시도가 실패했으면 다음 player_client 로 한 번 더 시도한다
+                next_client = next_pipe_player_client(track.pipe_player_client)
+                if next_client is not None:
+                    track.pipe_player_client = next_client
+            pipe_source: Optional[PipedYTDLSource] = None
+            try:
+                pipe_source = self._build_seek_pipe_source(track, offset)
+            except Exception:
+                logger.debug("탐색 파이프 소스 생성 실패(무시)", exc_info=True)
+                pipe_source = None
+            if pipe_source is not None:
+                buffered, prebuffer_ms = await self._prebuffer_seek_source(
+                    pipe_source, SEEK_PIPE_PREBUFFER_TIMEOUT_SECONDS
+                )
+                if buffered > 0:
+                    logger.info(
+                        "탐색 파이프 폴백으로 재시도 성공 — 출력 -ss: %s",
+                        safe_title(getattr(track, "title", ""), 40),
+                    )
+                    return pipe_source, "pipe", False, prebuffer_ms
+                self._cleanup_source(pipe_source)
+        return None
 
     async def seek_current(
         self, guild: discord.Guild, state: GuildState, position_seconds: float
@@ -11649,6 +11964,9 @@ class MusicBot(commands.Bot):
         Bot UI 15.1: `-ss` 는 항상 `-i` 앞(입력 탐색 — 빠른 seek)에 넣는다. 이미 있는 직통
         stream_url 을 그대로 재사용하고, 파이프 입력만 예외적으로 출력 `-ss` 로 건너뛴다.
         이전 소스 정리(ffmpeg 종료·리더 스레드 합류)는 새 재생을 막지 않도록 백그라운드로 돌린다.
+        Bot UI 17.4: 직통 URL 시작 실패(만료·403)·선버퍼링 멈춤에도 바로 실패하지 않고
+        새 URL 재추출 → yt-dlp 파이프(출력 -ss) 순으로 복구하며, 재생 시계는 실제 내보낸
+        PCM 프레임 기준(PlaybackClock)으로 그 위치에서 다시 시작한다.
         """
         async with state.lock:
             seek_started_at = time.monotonic()
@@ -11670,7 +11988,10 @@ class MusicBot(commands.Bot):
                 raise MusicError("지금 재생 중인 곡이 없어요.")
             offset = max(0.0, float(position_seconds))
             if track.duration is not None and track.duration > 0:
-                offset = min(offset, float(track.duration))
+                offset = min(
+                    offset,
+                    max(0.0, float(track.duration) - SEEK_MIN_REMAINING_SECONDS),
+                )
 
             raw_source: Optional[discord.AudioSource] = None
             if track.local_path:
@@ -11727,20 +12048,7 @@ class MusicBot(commands.Bot):
                     else:
                         source_kind = "pipe"
                         input_seek = False   # stdin 파이프는 출력 -ss 로만 건너뛴다
-                        used_client = track.pipe_player_client
-                        if used_client is None:
-                            remembered = get_last_working_player_client()
-                            used_client = (
-                                remembered
-                                if remembered in PIPE_PLAYER_CLIENT_SEQUENCE
-                                else PIPE_PLAYER_CLIENT_SEQUENCE[0]
-                            )
-                        track.pipe_player_client = used_client
-                        raw_source = PipedYTDLSource(
-                            track.webpage_url,
-                            player_client=used_client,
-                            start_seconds=offset,
-                        )
+                        raw_source = self._build_seek_pipe_source(track, offset)
                 elif stream_url:
                     source_kind = "ffmpeg"
                     before = build_ffmpeg_before_options(track.http_headers)
@@ -11755,14 +12063,22 @@ class MusicBot(commands.Bot):
                 else:
                     raise MusicError("이 곡은 재생 위치를 옮길 수 없어요.")
 
-            prebuffer = getattr(raw_source, "prebuffer", None)
-            if callable(prebuffer):
-                prebuffer_started = time.monotonic()
-                buffered = await asyncio.to_thread(prebuffer)
-                prebuffer_ms = (time.monotonic() - prebuffer_started) * 1000.0
-                if buffered <= 0:
-                    self._cleanup_source(raw_source)
+            timeout_seconds = (
+                SEEK_PIPE_PREBUFFER_TIMEOUT_SECONDS
+                if source_kind == "pipe"
+                else SEEK_PREBUFFER_TIMEOUT_SECONDS
+            )
+            buffered, prebuffer_ms = await self._prebuffer_seek_source(
+                raw_source, timeout_seconds
+            )
+            if buffered <= 0:
+                # Bot UI 17.4: 만료된 직통 URL·탐색 시작 실패를 바로 실패로 끝내지 않고
+                # 새 URL 재추출 → yt-dlp 파이프(출력 -ss) 순으로 복구한다
+                recovered = await self._recover_seek_source(track, offset, source_kind)
+                if recovered is None:
                     raise MusicError("선택한 위치에서 재생을 시작하지 못했어요.")
+                raw_source, source_kind, input_seek, recovered_ms = recovered
+                prebuffer_ms += recovered_ms
 
             # 이전 곡의 after 콜백이 다음 곡으로 넘기지 않도록 먼저 토큰을 올린다
             # Bot UI 14.4: 탐색 전 크로스페이드 예약(꺼내 둔 다음 곡 포함)을 정리한다
@@ -11778,10 +12094,15 @@ class MusicBot(commands.Bot):
                 logger.debug("탐색 전 기존 재생 정지 중 오류(무시)", exc_info=True)
             state.current_source = None
             state.current_raw_source = None
-            source = discord.PCMVolumeTransformer(raw_source, volume=state.volume)
+            # Bot UI 17.4: 탐색 뒤 재생 시계는 이 위치(offset)에서 실제 프레임부터 다시 센다
+            playback_clock = PlaybackClock(offset)
+            source = ClockPCMVolumeTransformer(
+                raw_source, volume=state.volume, clock=playback_clock
+            )
             state.current_source = source
             state.current = track
             state.current_raw_source = raw_source
+            state.playback_clock = playback_clock
             vc.play(
                 source,
                 after=lambda e, gid=guild.id, box=token_box: self._after_callback(
@@ -11968,6 +12289,7 @@ class MusicBot(commands.Bot):
             state.skip_requested = False
             state.current = None
             state.current_started_at = None
+            state.playback_clock = None
             if vc.is_playing() or vc.is_paused():
                 vc.stop()
             else:
@@ -12002,6 +12324,7 @@ class MusicBot(commands.Bot):
             state.skip_requested = False
             state.current = None
             state.current_started_at = None
+            state.playback_clock = None
             state.token += 1  # 나가면서 생기는 콜백은 무시
             await vc.disconnect(force=False)
             self._cleanup_source(state.current_source)
@@ -14259,6 +14582,7 @@ class PlayerView(discord.ui.View):
             state.skip_requested = False
             state.current = None
             state.current_started_at = None
+            state.playback_clock = None
             if vc.is_playing() or vc.is_paused():
                 vc.stop()
             else:

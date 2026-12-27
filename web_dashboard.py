@@ -191,6 +191,10 @@ YT_CC_FORMAT_PREFERENCE = ("json3", "vtt", "srv3", "srt", "ttml")
 #   깨끗한 원문 싱크 가사를 offset 정렬로 짝지어 큰 글씨 원문 + 아래 사람 번역(tr) 으로 보여 준다.
 YT_CC_PAIR_TIME_TOLERANCE_SECONDS = 2.0
 YT_CC_PAIR_MIN_MATCH_RATIO = 0.45
+# Bot UI 17.4: 유튜브 ko 수동 자막 제작자가 한 줄을 두 큐로 쪼개 놓은 경우(예: "그래" + "신의 뜻대로 모두 고마워"),
+#   짝 없는 두 번째 cue 가 원문 없는 한국어 전용 큰 줄로 튀어나오지 않도록 직전 일본어 원문 줄의 tr 에 합친다.
+#   합치는 조건: 직전 매칭 cue 와의 간격 ≤ 3.0초 · 다음 매칭 일본어 줄보다 앞 · 자기 원문 줄이 없음.
+YT_CC_ORPHAN_KO_MERGE_GAP_SECONDS = 3.0
 _YT_CC_JAPANESE_TITLE_RE = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff\u4e00-\u9fff]")
 _YT_CC_ORIGINAL_HEADER_CREDIT_RE = re.compile(
     r"^\s*(?:作詞|作曲|編曲|訳詞|翻訳|歌唱|歌|Vo\.?|Vocal|Vocals|Lyric[s]?|Music|Arrangement|Arranger|Composer|"
@@ -1621,15 +1625,17 @@ def build_player_state(bot: Any, guild_id: Optional[int], guild: Any) -> Dict[st
             payload["duration_seconds"] = duration
             started_at = getattr(state, "current_started_at", None)
             position: Optional[float] = None
-            if started_at is not None and payload["is_playing"] or (
-                started_at is not None and payload["is_paused"]
-            ):
+            # Bot UI 17.4: 재생 위치는 실제로 내보낸 PCM 프레임으로 센다 (PlaybackClock).
+            # 벽시계(time.monotonic - started_at)는 Termux 에서 프레임이 미세하게 밀릴 때마다
+            # 앞서가 곡 후반으로 갈수록 가사 하이라이트가 빨라졌다. 시계가 없을 때만 벽시계로 폴백한다.
+            clock = getattr(state, "playback_clock", None)
+            clock_elapsed_fn = getattr(clock, "elapsed", None)
+            if callable(clock_elapsed_fn):
                 try:
-                    elapsed = max(0.0, time.monotonic() - float(started_at))
-                    position = elapsed
+                    position = max(0.0, float(clock_elapsed_fn()))
                 except (TypeError, ValueError):
                     position = None
-            elif started_at is not None:
+            if position is None and started_at is not None:
                 try:
                     position = max(0.0, time.monotonic() - float(started_at))
                 except (TypeError, ValueError):
@@ -2821,6 +2827,10 @@ async def perform_leave(bot: Any, guild_id: int) -> Dict[str, Any]:
         state.current = None
         state.current_started_at = None
         try:
+            state.playback_clock = None
+        except Exception:
+            pass
+        try:
             state.token = int(getattr(state, "token", 0) or 0) + 1
         except (TypeError, ValueError):
             state.token = 1
@@ -3403,6 +3413,10 @@ async def perform_stop(bot: Any, guild_id: int) -> Dict[str, Any]:
         state.skip_requested = False
         state.current = None
         state.current_started_at = None
+        try:
+            state.playback_clock = None
+        except Exception:
+            pass
         if _call_bool(vc, "is_playing") or _call_bool(vc, "is_paused"):
             vc.stop()
         else:
@@ -6776,6 +6790,7 @@ def pair_original_with_ko_cc(
     )[:6]
     best_pairs: List[Tuple[int, int]] = []
     best_key: Tuple[int, float] = (-1, float("-inf"))
+    best_dt: float = 0.0
     for dt in ranked:
         pairs = _yt_cc_align_monotonic(orig, ko, dt, tol)
         used_dt = dt
@@ -6789,16 +6804,71 @@ def pair_original_with_ko_cc(
         if score_key > best_key:
             best_key = score_key
             best_pairs = pairs
+            best_dt = used_dt
     required = _yt_cc_min_matched_lines(len(ko))
     if len(best_pairs) < required:
         return []
     matched = {i: j for i, j in best_pairs}
+    matched_indices = sorted(matched)
     result: List[Dict[str, Any]] = []
+    # Bot UI 17.4: 쪼개진 짝 없는 ko cue 를 직전 매칭 일본어 줄의 tr 에 합치기 위한 상태
+    last_matched_cue_time: Optional[float] = None
+    last_matched_orig_index: int = -1
     for i, cue in enumerate(ko):
         j = matched.get(i)
         if j is None:
-            result.append({"time": cue["time"], "text": cue["text"]})
+            merged = False
+            if result and last_matched_cue_time is not None:
+                gap = cue["time"] - last_matched_cue_time
+                next_matched = next(
+                    (idx for idx in matched_indices if idx > i), None
+                )
+                next_matched_time = (
+                    ko[next_matched]["time"] if next_matched is not None else None
+                )
+                before_next = next_matched_time is None or cue["time"] < next_matched_time
+                # "자기 원문 줄이 없음" — 직전~다음 매칭 원문 사이에 있는 짝 없는 원문 줄 중
+                # 이 cue 의 정렬 시각 근처(±tol)에 걸리는 줄이 없어야 한다
+                has_own_orig = False
+                next_orig_index = (
+                    matched[next_matched] if next_matched is not None else len(orig)
+                )
+                aligned_time = cue["time"] - best_dt
+                for orig_index in range(last_matched_orig_index + 1, next_orig_index):
+                    try:
+                        orig_time = float(orig[orig_index]["time"])
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    if abs(orig_time - aligned_time) <= tol:
+                        has_own_orig = True
+                        break
+                if (
+                    gap <= YT_CC_ORPHAN_KO_MERGE_GAP_SECONDS
+                    and before_next
+                    and not has_own_orig
+                    and result
+                ):
+                    prev_line = result[-1]
+                    prev_text = str(prev_line.get("text") or "").strip()
+                    orphan_text = str(cue["text"]).strip()
+                    orphan_norm = _normalize_lyrics_echo(orphan_text)
+                    prev_tr = str(prev_line.get("tr") or "").strip()
+                    # 직전 줄에 이미 같은 한국어가 붙어 있으면 중복으로 붙이지 않는다
+                    if (
+                        prev_text
+                        and orphan_norm
+                        and orphan_norm not in _normalize_lyrics_echo(prev_tr)
+                        and orphan_norm != _normalize_lyrics_echo(prev_text)
+                    ):
+                        prev_line["tr"] = (
+                            f"{prev_tr} {orphan_text}".strip() if prev_tr else orphan_text
+                        )
+                        merged = True
+            if not merged:
+                result.append({"time": cue["time"], "text": cue["text"]})
             continue
+        last_matched_cue_time = cue["time"]
+        last_matched_orig_index = j
         orig_text = str(orig[j]["text"]).strip()
         line: Dict[str, Any] = {"time": cue["time"], "text": orig_text}
         if _normalize_lyrics_echo(orig_text) != _normalize_lyrics_echo(cue["text"]):
@@ -10551,6 +10621,8 @@ class DashboardServer:
 
     # ----- Bot UI 12.4: 실시간 WebSocket (/ws/control) -----
     WS_MAX_MESSAGE_BYTES = 16 * 1024
+    # Bot UI 17.4: 재생 중 프레임 기준 위치 푸시 주기 (초) — 가사·진행률이 벽시계로 앞서가지 않게 자주 다시 맞춘다
+    WS_POSITION_TICK_SECONDS = 0.5
 
     def _ws_require_auth(self, request: web.Request) -> bool:
         """Discord OAuth2 가 켜져 있으면 로그인 세션 쿠키가 있어야 한다."""
@@ -10611,6 +10683,9 @@ class DashboardServer:
         except Exception:
             logger.debug("WebSocket 처리 중 오류(무시)", exc_info=True)
         finally:
+            position_task = meta.get("position_task")
+            if position_task is not None and not position_task.done():
+                position_task.cancel()
             self._ws_clients.pop(ws, None)
             if not ws.closed:
                 try:
@@ -10660,6 +10735,8 @@ class DashboardServer:
             await self._ws_send(
                 ws, {"type": "subscribed", "guild_id": str(guild_id), "ok": True}
             )
+            # Bot UI 17.4: 구독한 서버가 재생 중이면 0.5초마다 프레임 기준 위치를 밀어 준다
+            self._ensure_ws_position_loop(ws, meta)
             return
         if msg_type == "volume":
             await self._handle_ws_volume(ws, meta, data)
@@ -10670,6 +10747,85 @@ class DashboardServer:
         await self._ws_send(
             ws, {"type": "error", "ok": False, "error": "알 수 없는 메시지 종류예요."}
         )
+
+    # ----- Bot UI 17.4: 실시간 프레임 기준 재생 위치 푸시 (가사·진행률 드리프트 0) -----
+    def _ensure_ws_position_loop(
+        self, ws: Any, meta: Dict[str, Any]
+    ) -> Optional[asyncio.Task]:
+        """WS 연결당 하나의 위치 틱 루프를 띄운다 (이미 있으면 그대로 돌려준다)."""
+        existing = meta.get("position_task")
+        if existing is not None and not existing.done():
+            return existing
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        task = loop.create_task(self._ws_position_loop(ws, meta))
+        meta["position_task"] = task
+        return task
+
+    def _build_ws_position_payload(self, raw_gid: Any) -> Optional[Dict[str, Any]]:
+        """지금 재생 중인 곡의 프레임 기준 위치(초) — 메모리만 읽고 절대 기다리지 않는다."""
+        guild_id = coerce_guild_id(raw_gid)
+        if guild_id is None:
+            return None
+        guild = _find_guild_object(self.bot, guild_id)
+        if guild is None:
+            return None
+        vc = getattr(guild, "voice_client", None)
+        if vc is None or not _call_bool(vc, "is_connected"):
+            return None
+        if not (_call_bool(vc, "is_playing") and not _call_bool(vc, "is_paused")):
+            return None
+        states = getattr(self.bot, "states", None) or {}
+        try:
+            state = states.get(guild_id)
+        except Exception:
+            state = None
+        if state is None:
+            return None
+        current = getattr(state, "current", None)
+        clock = getattr(state, "playback_clock", None)
+        elapsed_fn = getattr(clock, "elapsed", None)
+        if current is None or not callable(elapsed_fn):
+            return None
+        try:
+            elapsed = max(0.0, float(elapsed_fn()))
+        except (TypeError, ValueError):
+            return None
+        duration = getattr(current, "duration", None)
+        if duration is not None and not isinstance(duration, bool):
+            try:
+                duration_value = float(duration)
+            except (TypeError, ValueError):
+                duration_value = None
+            if duration_value is not None and duration_value > 0:
+                elapsed = min(elapsed, duration_value)
+        return {
+            "type": "position",
+            "guild_id": str(guild_id),
+            "position_seconds": round(elapsed, 2),
+            "is_playing": True,
+            "is_paused": False,
+        }
+
+    async def _ws_position_loop(self, ws: Any, meta: Dict[str, Any]) -> None:
+        """구독한 서버가 재생 중일 때만 0.5초마다 `type: "position"` 을 보낸다."""
+        try:
+            while not getattr(ws, "closed", False):
+                await asyncio.sleep(self.WS_POSITION_TICK_SECONDS)
+                raw_gid = meta.get("guild_id")
+                if not raw_gid:
+                    continue
+                payload = self._build_ws_position_payload(raw_gid)
+                if payload is None:
+                    continue
+                if not await self._ws_send(ws, payload):
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("WebSocket 위치 틱 루프 종료", exc_info=True)
 
     async def _handle_ws_volume(
         self, ws: Any, meta: Dict[str, Any], data: Dict[str, Any]
@@ -16310,21 +16466,42 @@ html[data-lyrics-fs="1"] .toast { z-index: 85; }
     }
     var dur = cur.duration_seconds;
     var live = !!(cur.is_live || dur === null || dur === undefined || Number(dur) <= 0);
-    var pos = Number(player.position_seconds || 0);
+    var rawPos = player.position_seconds;
+    var hasPos = rawPos !== null && rawPos !== undefined && rawPos !== "" && isFinite(Number(rawPos));
+    var pos = hasPos ? Number(rawPos) : 0;
     if (!isFinite(pos) || pos < 0) { pos = 0; }
     var key = String(player.guild_id || "") + "|" + String(cur.title || "") + "|" + String(dur || 0);
-    var livePos = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
     var nowPlaying = !!(player.is_playing && !player.is_paused);
-    // Bot UI 15.0: 일시정지↔재생 전환 순간에도 기준점을 다시 잡아 가사 시간이 튀지 않게 한다
-    if (!seekLocked() && (key !== state.playerKey || nowPlaying !== progress.playing || Math.abs(pos - livePos) > 2.5)) {
+    // Bot UI 17.4: 서버가 주는 위치는 실제 내보낸 PCM 프레임 기준(드리프트 0)이다.
+    // 매 상태 스냅샷(1.5초 폴링 · WS 푸시 · 0.5초 위치 틱)마다 기준점을 다시 잡아야
+    // 벽시계 보간이 곡 후반으로 갈수록 앞서가지 않는다 (예전엔 2.5초 넘게 어긋났을 때만 맞췄다).
+    if (!seekLocked() && hasPos) {
       state.playerKey = key;
       progress.base = pos;
       progress.baseAt = performance.now();
+    } else if (!seekLocked()) {
+      state.playerKey = key;
     }
     progress.duration = live ? 0 : Number(dur);
     progress.live = live;
     progress.playing = nowPlaying;
     progress.paused = !!player.is_paused;
+    renderProgress();
+  }
+  // Bot UI 17.4: WS `/ws/control` 의 실시간 `position` 틱 — 서버 프레임 시계 기준 위치로
+  // 탐색 중이 아닐 때 언제나 다시 기준을 잡는다 (가사 하이라이트가 소리보다 앞서가지 않게)
+  function applyPositionTick(msg) {
+    if (!msg || isIdleSleeping()) { return; }
+    if (seekLocked()) { return; }
+    var player = state.status && state.status.player;
+    if (!player || !player.current) { return; }
+    var pos = Number(msg.position_seconds);
+    if (!isFinite(pos) || pos < 0) { return; }
+    if (progress.duration > 0) { pos = Math.min(pos, progress.duration); }
+    progress.base = pos;
+    progress.baseAt = performance.now();
+    if (msg.is_playing !== undefined) { progress.playing = !!msg.is_playing; }
+    if (msg.is_paused !== undefined) { progress.paused = !!msg.is_paused; }
     renderProgress();
   }
   // Bot UI 15.0: 현재 재생 시각(초) — 폴링 사이도 performance.now() 경과로 부드럽게 보간한다
@@ -16717,11 +16894,9 @@ html[data-lyrics-fs="1"] .toast { z-index: 85; }
     ].join("\u0003");
     if (playerKey === playerRenderKey) {
       if (cur) {
-        var posNow = Number(player.position_seconds);
-        if (isFinite(posNow) && posNow >= 0) {
-          var liveNow = progress.base + (progress.playing ? Math.max(0, (performance.now() - progress.baseAt) / 1000) : 0);
-          if (!seekLocked() && Math.abs(posNow - liveNow) > 2.5) { applyProgress(player); }
-        }
+        // Bot UI 17.4: 같은 곡이어도 매 상태 스냅샷의 프레임 기준 위치로 항상 다시 기준을 잡는다
+        // (예전엔 2.5초 넘게 어긋났을 때만 맞춰, 폴링 사이 벽시계 보간이 점점 앞서갔다)
+        applyProgress(player);
       }
       return;
     }
@@ -18344,6 +18519,15 @@ html[data-lyrics-fs="1"] .toast { z-index: 85; }
       }
       applyStatus(msg.status);
       setSync("실시간 연결 · " + timeText() + " 갱신", false);
+      return;
+    }
+    if (msg.type === "position" && msg.position_seconds !== undefined) {
+      // Bot UI 17.4: 0.5초마다 오는 프레임 기준 재생 위치 — 가사·진행률을 바로 다시 맞춘다
+      var posGuild = String(msg.guild_id || "");
+      var curGuild = currentGuildId();
+      if (posGuild && curGuild && posGuild !== curGuild) { return; }
+      wsLastStatusAt = Date.now();
+      applyPositionTick(msg);
       return;
     }
     if (msg.type === "volume_ack" || msg.type === "volume") {
