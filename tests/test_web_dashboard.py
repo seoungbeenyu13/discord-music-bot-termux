@@ -536,7 +536,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v17.1" in page
+        assert "v17.2" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -623,7 +623,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 17.1"
+        assert payload["version"] == "Bot UI 17.2"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -776,7 +776,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 17.1"
+        assert payload["version"] == "Bot UI 17.2"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -840,7 +840,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v17.1" in page
+        assert "Bot UI" in page and "v17.2" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1035,7 +1035,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
     assert payload["low_battery_warning"] is False
     assert "low_battery_pct" not in payload
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 17.1"
+    assert payload["version"] == "Bot UI 17.2"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2225,7 +2225,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 17.1",
+        "Bot UI 17.2",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2244,7 +2244,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 17.1",
+        "Bot UI 17.2",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2465,7 +2465,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 17.1"
+        assert body["status"]["version"] == "Bot UI 17.2"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -3162,7 +3162,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "17.1"
+    assert stages[-1]["version"] == "17.2"
     assert bot.restart_calls == 1
 
 
@@ -3223,114 +3223,127 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        # Bot UI 17.1: 최신 17.1 항목이 맨 위에 온다 — 유튜브 수동 자막 yt-dlp 직통 복구 · 가사 요청 25초 대기 · Piped 2초
-        assert entries[0]["version"] == "17.1"
-        assert entries[0]["id"] == "v17.1"
-        assert entries[0]["title"].startswith("[Bot UI 17.1]")
-        assert "자막" in entries[0]["title"] and "yt-dlp" in entries[0]["title"]
-        assert any("yt-dlp" in c and "수동 자막" in c for c in entries[0]["changes"])
-        assert any("visionos" in c for c in entries[0]["changes"])
-        assert any("8.5초" in c for c in entries[0]["changes"])
-        assert any("2초" in c for c in entries[0]["changes"])
-        assert any("25초" in c for c in entries[0]["changes"])
-        assert any("6시간" in c for c in entries[0]["changes"])
+        # Bot UI 17.2: 최신 17.2 항목이 맨 위에 온다 — 일본어 원문 크게 + 유튜브 한국어 수동 자막 아래 사람 번역 · 0.00초 싱크 · yt-dlp 14초
+        assert entries[0]["version"] == "17.2"
+        assert entries[0]["id"] == "v17.2"
+        assert entries[0]["title"].startswith("[Bot UI 17.2]")
+        assert "원문" in entries[0]["title"] and "자막" in entries[0]["title"]
+        assert any("원문" in c and "큰 글씨" in c for c in entries[0]["changes"])
+        assert any("0.00초" in c for c in entries[0]["changes"])
+        assert any("한국어 원곡" in c for c in entries[0]["changes"])
+        assert any("14초" in c for c in entries[0]["changes"])
+        assert any("14.5초" in c for c in entries[0]["changes"])
         assert entries[0]["date"] == "2026-12-27"
         assert entries[0]["tag"] == "업데이트" and entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 7
-        # Bot UI 17.0: 두 번째 항목 — 가사 번역 60초 멈춤 픽스 · 가사 즉시 표시 · 출처 배지 · 리퀴드 글래스 토글
-        assert entries[1]["version"] == "17.0"
-        assert entries[1]["id"] == "v17.0"
-        assert entries[1]["title"].startswith("[Bot UI 17.0]")
-        assert "번역" in entries[1]["title"] and "리퀴드 글래스" in entries[1]["title"]
-        assert any("10초" in c and "생각 토큰" in c for c in entries[1]["changes"])
-        assert any("원문 가사" in c and "먼저" in c for c in entries[1]["changes"])
-        assert any("출처" in c and "배지" in c for c in entries[1]["changes"])
-        assert any("리퀴드 글래스" in c and "저사양 그래픽 모드" in c for c in entries[1]["changes"])
-        assert any("2.5초" in c for c in entries[1]["changes"])
-        assert any("시간이 초과" in c and "자동으로 다시 시도" in c for c in entries[1]["changes"])
+        # Bot UI 17.1: 최신 17.1 항목이 맨 위에 온다 — 유튜브 수동 자막 yt-dlp 직통 복구 · 가사 요청 25초 대기 · Piped 2초
+        assert entries[1]["version"] == "17.1"
+        assert entries[1]["id"] == "v17.1"
+        assert entries[1]["title"].startswith("[Bot UI 17.1]")
+        assert "자막" in entries[1]["title"] and "yt-dlp" in entries[1]["title"]
+        assert any("yt-dlp" in c and "수동 자막" in c for c in entries[1]["changes"])
+        assert any("visionos" in c for c in entries[1]["changes"])
+        assert any("8.5초" in c for c in entries[1]["changes"])
+        assert any("2초" in c for c in entries[1]["changes"])
+        assert any("25초" in c for c in entries[1]["changes"])
+        assert any("6시간" in c for c in entries[1]["changes"])
         assert entries[1]["date"] == "2026-12-27"
         assert entries[1]["tag"] == "업데이트" and entries[1]["custom"] is False
-        assert len(entries[1]["changes"]) >= 8
-        # Bot UI 16.9: 최신 16.9 항목이 맨 위에 온다 — 모든 유튜브 영상 수동 자막(CC) 무조건 1순위 · 제미나이 가사 번역 안정화
-        assert entries[2]["version"] == "16.9"
-        assert entries[2]["id"] == "v16.9"
-        assert entries[2]["title"].startswith("[Bot UI 16.9]")
-        assert "자막" in entries[2]["title"] and "번역" in entries[2]["title"]
-        assert any("수동 자막" in c and "먼저" in c for c in entries[2]["changes"])
-        assert any("3.5초" in c and "가사 검색" in c for c in entries[2]["changes"])
-        assert any("세로줄" in c and "괄호" in c for c in entries[2]["changes"])
-        assert any("8192" in c for c in entries[2]["changes"])
-        assert any("둘로 나눠" in c and "제미나이" in c for c in entries[2]["changes"])
-        assert any("자동 생성 자막" in c for c in entries[2]["changes"])
-        assert any("HTTP 429" in c and "경고" in c for c in entries[2]["changes"])
-        assert any("Termux" in c and "폴백 경고" in c for c in entries[2]["changes"])
+        assert len(entries[1]["changes"]) >= 7
+        # Bot UI 17.0: 두 번째 항목 — 가사 번역 60초 멈춤 픽스 · 가사 즉시 표시 · 출처 배지 · 리퀴드 글래스 토글
+        assert entries[2]["version"] == "17.0"
+        assert entries[2]["id"] == "v17.0"
+        assert entries[2]["title"].startswith("[Bot UI 17.0]")
+        assert "번역" in entries[2]["title"] and "리퀴드 글래스" in entries[2]["title"]
+        assert any("10초" in c and "생각 토큰" in c for c in entries[2]["changes"])
+        assert any("원문 가사" in c and "먼저" in c for c in entries[2]["changes"])
+        assert any("출처" in c and "배지" in c for c in entries[2]["changes"])
+        assert any("리퀴드 글래스" in c and "저사양 그래픽 모드" in c for c in entries[2]["changes"])
+        assert any("2.5초" in c for c in entries[2]["changes"])
+        assert any("시간이 초과" in c and "자동으로 다시 시도" in c for c in entries[2]["changes"])
         assert entries[2]["date"] == "2026-12-27"
         assert entries[2]["tag"] == "업데이트" and entries[2]["custom"] is False
         assert len(entries[2]["changes"]) >= 8
-        # Bot UI 16.8: 최신 16.8 항목이 맨 위에 온다 — 고해상도 실키 보케 블러 · 2패스 블러 · Piped 자막 조회
-        assert entries[3]["version"] == "16.8"
-        assert entries[3]["id"] == "v16.8"
-        assert entries[3]["title"].startswith("[Bot UI 16.8]")
-        assert "블러" in entries[3]["title"] and "자막" in entries[3]["title"]
-        assert any("640×360" in c and "고화질" in c for c in entries[3]["changes"])
-        assert any("1280×720" in c and "960×540" in c and "0.92" in c for c in entries[3]["changes"])
-        assert any("WebP" in c and "JPEG" in c for c in entries[3]["changes"])
-        assert any("두 번" in c and "가장자리" in c for c in entries[3]["changes"])
-        assert any("36픽셀" in c for c in entries[3]["changes"])
-        assert any("뮤직 대시보드" in c and "전체화면" in c for c in entries[3]["changes"])
-        assert any("Piped" in c and "3.5초" in c for c in entries[3]["changes"])
-        assert any("Piped" in c and "6초" in c and "경고" in c for c in entries[3]["changes"])
+        # Bot UI 16.9: 최신 16.9 항목이 맨 위에 온다 — 모든 유튜브 영상 수동 자막(CC) 무조건 1순위 · 제미나이 가사 번역 안정화
+        assert entries[3]["version"] == "16.9"
+        assert entries[3]["id"] == "v16.9"
+        assert entries[3]["title"].startswith("[Bot UI 16.9]")
+        assert "자막" in entries[3]["title"] and "번역" in entries[3]["title"]
+        assert any("수동 자막" in c and "먼저" in c for c in entries[3]["changes"])
+        assert any("3.5초" in c and "가사 검색" in c for c in entries[3]["changes"])
+        assert any("세로줄" in c and "괄호" in c for c in entries[3]["changes"])
+        assert any("8192" in c for c in entries[3]["changes"])
+        assert any("둘로 나눠" in c and "제미나이" in c for c in entries[3]["changes"])
+        assert any("자동 생성 자막" in c for c in entries[3]["changes"])
+        assert any("HTTP 429" in c and "경고" in c for c in entries[3]["changes"])
+        assert any("Termux" in c and "폴백 경고" in c for c in entries[3]["changes"])
         assert entries[3]["date"] == "2026-12-27"
         assert entries[3]["tag"] == "업데이트" and entries[3]["custom"] is False
         assert len(entries[3]["changes"]) >= 8
-        # Bot UI 16.7: 두 번째 항목 — 배경 블러 매끄럽게 · 유튜브 자막 보강 · 가사 번역 말투 통일 · 로딩 속도
-        assert entries[4]["version"] == "16.7"
-        assert entries[4]["id"] == "v16.7"
-        assert entries[4]["title"].startswith("[Bot UI 16.7]")
-        assert "블러" in entries[4]["title"] and "번역" in entries[4]["title"]
-        assert any("브라우저" in c and "검게" in c for c in entries[4]["changes"])
-        assert any("30퍼센트" in c and "부드럽" in c for c in entries[4]["changes"])
-        assert any("대시보드" in c and "똑같" in c for c in entries[4]["changes"])
-        assert any("깜빡이지" in c for c in entries[4]["changes"])
-        assert any("모바일" in c and "버튼" in c for c in entries[4]["changes"])
-        assert any("지역 표기" in c for c in entries[4]["changes"])
-        assert any("크레딧" in c for c in entries[4]["changes"])
-        assert any("존댓말" in c and "반말" in c for c in entries[4]["changes"])
-        assert any("취소" in c and "가사" in c for c in entries[4]["changes"])
-        assert any("영상 번호" in c for c in entries[4]["changes"])
+        # Bot UI 16.8: 최신 16.8 항목이 맨 위에 온다 — 고해상도 실키 보케 블러 · 2패스 블러 · Piped 자막 조회
+        assert entries[4]["version"] == "16.8"
+        assert entries[4]["id"] == "v16.8"
+        assert entries[4]["title"].startswith("[Bot UI 16.8]")
+        assert "블러" in entries[4]["title"] and "자막" in entries[4]["title"]
+        assert any("640×360" in c and "고화질" in c for c in entries[4]["changes"])
+        assert any("1280×720" in c and "960×540" in c and "0.92" in c for c in entries[4]["changes"])
+        assert any("WebP" in c and "JPEG" in c for c in entries[4]["changes"])
+        assert any("두 번" in c and "가장자리" in c for c in entries[4]["changes"])
+        assert any("36픽셀" in c for c in entries[4]["changes"])
+        assert any("뮤직 대시보드" in c and "전체화면" in c for c in entries[4]["changes"])
+        assert any("Piped" in c and "3.5초" in c for c in entries[4]["changes"])
+        assert any("Piped" in c and "6초" in c and "경고" in c for c in entries[4]["changes"])
         assert entries[4]["date"] == "2026-12-27"
         assert entries[4]["tag"] == "업데이트" and entries[4]["custom"] is False
         assert len(entries[4]["changes"]) >= 8
-        # Bot UI 16.6: 세 번째 항목 — 유튜브 수동 자막 가사 · 썸네일 프록시 · 제미나이 기본 모델
-        assert entries[5]["version"] == "16.6"
-        assert entries[5]["id"] == "v16.6"
-        assert entries[5]["title"].startswith("[Bot UI 16.6]")
-        assert "자막" in entries[5]["title"] and "번역" in entries[5]["title"]
-        assert any("유튜브" in c and "수동 자막" in c for c in entries[5]["changes"])
-        assert any("사람" in c and "한국어 번역" in c for c in entries[5]["changes"])
-        assert any("썸네일 프록시" in c and "블러" in c for c in entries[5]["changes"])
-        assert any("저사양" in c and "안내" in c for c in entries[5]["changes"])
-        assert any("gemini-3.8-flash" in c for c in entries[5]["changes"])
+        # Bot UI 16.7: 두 번째 항목 — 배경 블러 매끄럽게 · 유튜브 자막 보강 · 가사 번역 말투 통일 · 로딩 속도
+        assert entries[5]["version"] == "16.7"
+        assert entries[5]["id"] == "v16.7"
+        assert entries[5]["title"].startswith("[Bot UI 16.7]")
+        assert "블러" in entries[5]["title"] and "번역" in entries[5]["title"]
+        assert any("브라우저" in c and "검게" in c for c in entries[5]["changes"])
+        assert any("30퍼센트" in c and "부드럽" in c for c in entries[5]["changes"])
+        assert any("대시보드" in c and "똑같" in c for c in entries[5]["changes"])
+        assert any("깜빡이지" in c for c in entries[5]["changes"])
+        assert any("모바일" in c and "버튼" in c for c in entries[5]["changes"])
+        assert any("지역 표기" in c for c in entries[5]["changes"])
+        assert any("크레딧" in c for c in entries[5]["changes"])
+        assert any("존댓말" in c and "반말" in c for c in entries[5]["changes"])
+        assert any("취소" in c and "가사" in c for c in entries[5]["changes"])
+        assert any("영상 번호" in c for c in entries[5]["changes"])
         assert entries[5]["date"] == "2026-12-27"
         assert entries[5]["tag"] == "업데이트" and entries[5]["custom"] is False
         assert len(entries[5]["changes"]) >= 8
-        # Bot UI 16.5: 네 번째 항목 — 한국어 곡명 영문 제목 자동 재검색 · 가사 없음 안내 가운데 정렬
-        assert entries[6]["version"] == "16.5"
-        assert entries[6]["id"] == "v16.5"
-        assert entries[6]["title"].startswith("[Bot UI 16.5]")
-        assert "가사" in entries[6]["title"] and "검색" in entries[6]["title"]
-        assert any("한국어 곡명" in c and "영어" in c and "다시 검색" in c for c in entries[6]["changes"])
-        assert any("24시간" in c and "번역" in c for c in entries[6]["changes"])
-        assert any("I'll" in c and "arrest you" in c for c in entries[6]["changes"])
-        assert any("6초" in c and "다른 곡" in c for c in entries[6]["changes"])
-        assert any("괄호" in c and "영문 제목" in c for c in entries[6]["changes"])
-        assert any("가운데" in c and "안내 문구" in c for c in entries[6]["changes"])
-        assert any("헤더" in c and "한 줄" in c for c in entries[6]["changes"])
+        # Bot UI 16.6: 세 번째 항목 — 유튜브 수동 자막 가사 · 썸네일 프록시 · 제미나이 기본 모델
+        assert entries[6]["version"] == "16.6"
+        assert entries[6]["id"] == "v16.6"
+        assert entries[6]["title"].startswith("[Bot UI 16.6]")
+        assert "자막" in entries[6]["title"] and "번역" in entries[6]["title"]
+        assert any("유튜브" in c and "수동 자막" in c for c in entries[6]["changes"])
+        assert any("사람" in c and "한국어 번역" in c for c in entries[6]["changes"])
+        assert any("썸네일 프록시" in c and "블러" in c for c in entries[6]["changes"])
+        assert any("저사양" in c and "안내" in c for c in entries[6]["changes"])
+        assert any("gemini-3.8-flash" in c for c in entries[6]["changes"])
         assert entries[6]["date"] == "2026-12-27"
         assert entries[6]["tag"] == "업데이트" and entries[6]["custom"] is False
-        assert len(entries[6]["changes"]) >= 7
-        # 이 아래는 16.3 · 16.2 이전부터 쓰던 순서 그대로 — 17.0 · 16.9 · 16.8 · 16.7 · 16.6 · 16.5 · 16.4 항목 일곱 개가 맨 위에 더해진 만큼 건너뛴다
-        entries = [e for e in entries[7:] if e.get("version") not in ("16.4", "16.3")]
+        assert len(entries[6]["changes"]) >= 8
+        # Bot UI 16.5: 네 번째 항목 — 한국어 곡명 영문 제목 자동 재검색 · 가사 없음 안내 가운데 정렬
+        assert entries[7]["version"] == "16.5"
+        assert entries[7]["id"] == "v16.5"
+        assert entries[7]["title"].startswith("[Bot UI 16.5]")
+        assert "가사" in entries[7]["title"] and "검색" in entries[7]["title"]
+        assert any("한국어 곡명" in c and "영어" in c and "다시 검색" in c for c in entries[7]["changes"])
+        assert any("24시간" in c and "번역" in c for c in entries[7]["changes"])
+        assert any("I'll" in c and "arrest you" in c for c in entries[7]["changes"])
+        assert any("6초" in c and "다른 곡" in c for c in entries[7]["changes"])
+        assert any("괄호" in c and "영문 제목" in c for c in entries[7]["changes"])
+        assert any("가운데" in c and "안내 문구" in c for c in entries[7]["changes"])
+        assert any("헤더" in c and "한 줄" in c for c in entries[7]["changes"])
+        assert entries[7]["date"] == "2026-12-27"
+        assert entries[7]["tag"] == "업데이트" and entries[7]["custom"] is False
+        assert len(entries[7]["changes"]) >= 7
+        # 이 아래는 16.3 · 16.2 이전부터 쓰던 순서 그대로 — 17.2 · 17.1 · 17.0 · 16.9 · 16.8 · 16.7 · 16.6 · 16.5 · 16.4 항목 아홉 개가 맨 위에 더해진 만큼 건너뛴다
+        entries = [e for e in entries[8:] if e.get("version") not in ("16.4", "16.3")]
         # Bot UI 16.2: 두 번째 항목 — 시적인 가사 번역 · 다른 가사 후보 · 폴드 검색 겹침 수정
         assert entries[0]["version"] == "16.2"
         assert entries[0]["id"] == "v16.2"
@@ -3638,7 +3651,7 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "17.1"
+        assert body["latest_version"] == "17.2"
 
     run_with_client(server, scenario)
 
@@ -4069,7 +4082,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
         assert 'href="/api/auth/login"' in gate
         assert "Discord로 로그인" in gate
         assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
-        assert "리마인" in gate and "v17.1" in gate
+        assert "리마인" in gate and "v17.2" in gate
         assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
         assert 'id="login-theme-toggle"' in gate
         assert "다크" in gate and "라이트" in gate
@@ -10704,13 +10717,13 @@ def test_sanitize_changelog_text_strips_markdown_and_changelog_recent_entries_ar
     assert web_dashboard.sanitize_changelog_text(None) == ""
     assert web_dashboard.sanitize_changelog_text("여러    칸   공백") == "여러 칸 공백"
 
-    # 2) CHANGELOG.json 최근 항목(17.1 ~ 13.5)은 평문 한국어만 — ** · ` · CSS 조각 · 함수 이름 없음
+    # 2) CHANGELOG.json 최근 항목(17.2 ~ 13.5)은 평문 한국어만 — ** · ` · CSS 조각 · 함수 이름 없음
     root = Path(web_dashboard.__file__).resolve().parent
     data = _json.loads((root / "CHANGELOG.json").read_text(encoding="utf-8"))
     recent = [e for e in data["entries"] if e.get("version") in {
-        "17.1", "17.0", "16.9", "16.8", "16.7", "16.6", "16.5", "16.4", "16.3", "16.2", "16.1", "16.0", "15.5", "15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5"
+        "17.2", "17.1", "17.0", "16.9", "16.8", "16.7", "16.6", "16.5", "16.4", "16.3", "16.2", "16.1", "16.0", "15.5", "15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5"
     }]
-    assert len(recent) == 25
+    assert len(recent) == 26
     for entry in recent:
         blob = entry["title"] + "\n" + entry.get("summary", "") + "\n" + "\n".join(entry.get("changes") or [])
         for forbidden in ("**", "`", "html[", "data-fold-rail", "fetch_lyrics", "@media", "px;", "{", "}", "();"):
@@ -14884,11 +14897,11 @@ def test_bot_ui_16_7_youtube_cc_cache_ttl_found_6h_missing_30m(monkeypatch):
     assert found["found"] is True and found["source"] == "youtube-cc"
     assert web_dashboard._YT_CC_CACHE._entries[vid][1] == web_dashboard.YT_CC_CACHE_TTL_SECONDS
     assert web_dashboard.YT_CC_CACHE_TTL_SECONDS == 6 * 60 * 60
-    # Bot UI 17.1: Piped 2.0초 1차 · yt-dlp 8.0초 2차 폴백(커버·라이브 대기 8.5초) · 전체 12초 상한(10초 이상)
+    # Bot UI 17.2: Piped 2.0초 1차 · yt-dlp 14.0초 2차 폴백(커버·라이브 대기 14.5초) · 전체 18초 상한
     assert web_dashboard.YT_CC_PIPED_TIMEOUT_SECONDS == 2.0
-    assert web_dashboard.YT_CC_YTDLP_TIMEOUT_SECONDS == 8.0
-    assert web_dashboard.YT_CC_YTDLP_WAIT_SECONDS == 8.5
-    assert web_dashboard.YT_CC_TIMEOUT_SECONDS >= 10.0
+    assert web_dashboard.YT_CC_YTDLP_TIMEOUT_SECONDS == 14.0
+    assert web_dashboard.YT_CC_YTDLP_WAIT_SECONDS == 14.5
+    assert web_dashboard.YT_CC_TIMEOUT_SECONDS == 18.0
     web_dashboard.clear_youtube_cc_cache()
 
 
@@ -15315,8 +15328,8 @@ def test_bot_ui_16_8_youtube_cc_piped_manual_subtitles_before_ytdlp_and_warning_
     assert calls[1][0] == "https://api.piped.private.coffee/streams/dQw4w9WgXcQ"
     assert calls[1][1]["Accept"] == "application/json"
     assert web_dashboard.YT_CC_PIPED_TIMEOUT_SECONDS == 2.0
-    assert web_dashboard.YT_CC_YTDLP_TIMEOUT_SECONDS == 8.0
-    assert web_dashboard.YT_CC_TIMEOUT_SECONDS == 12.0
+    assert web_dashboard.YT_CC_YTDLP_TIMEOUT_SECONDS == 14.0
+    assert web_dashboard.YT_CC_TIMEOUT_SECONDS == 18.0
 
     # 3) Piped 가 찾으면 yt-dlp 는 아예 호출하지 않는다 — 원문 + 한국어 사람 번역 · source/translation_provider 모두 youtube-cc
     web_dashboard.clear_lyrics_cache()
@@ -16203,7 +16216,7 @@ def test_lyrics_17_1_piped_stream_extract_exception_falls_back_to_ytdlp_manual_k
         lrclib_calls.append((track, artist_name))
         return {
             "ok": True, "found": True, "synced": True, "source": "lrclib", "duration": 260.0,
-            "lines": [{"time": 1.0, "text": "LRCLIB 일반 가사"}], "plain": "LRCLIB 일반 가사",
+            "lines": [{"time": 1.0, "text": "그저 좋은 노래 가사"}], "plain": "그저 좋은 노래 가사",
         }
 
     async def fake_empty(track, artist_name, duration):
@@ -16216,11 +16229,11 @@ def test_lyrics_17_1_piped_stream_extract_exception_falls_back_to_ytdlp_manual_k
     monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", fake_empty)
     monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", fake_empty)
 
-    # Bot UI 17.1 상수 — Piped 2.0초 · yt-dlp 8.0초 · 커버·라이브 대기 8.5초 · 전체 10초 이상
+    # Bot UI 17.2 상수 — Piped 2.0초 · yt-dlp 14.0초 · 커버·라이브 대기 14.5초 · 전체 18초 상한
     assert web_dashboard.YT_CC_PIPED_TIMEOUT_SECONDS == 2.0
-    assert web_dashboard.YT_CC_YTDLP_TIMEOUT_SECONDS == 8.0
-    assert web_dashboard.YT_CC_YTDLP_WAIT_SECONDS == 8.5
-    assert web_dashboard.YT_CC_TIMEOUT_SECONDS >= 10.0
+    assert web_dashboard.YT_CC_YTDLP_TIMEOUT_SECONDS == 14.0
+    assert web_dashboard.YT_CC_YTDLP_WAIT_SECONDS == 14.5
+    assert web_dashboard.YT_CC_TIMEOUT_SECONDS == 18.0
     assert web_dashboard.is_youtube_cc_priority_title(title) is True
 
     caplog.clear()
@@ -16267,6 +16280,13 @@ def test_lyrics_17_1_piped_success_logs_piped_source(monkeypatch, caplog):
     monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles_piped", piped_ok)
     monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles", ytdlp_must_not_run)
     monkeypatch.setattr(web_dashboard, "_yt_cc_http_get_text", fake_get_text)
+
+    async def empty_lookup(track, artist_name, duration):
+        return web_dashboard._empty_lyrics_result()
+
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics", empty_lookup)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", empty_lookup)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", empty_lookup)
 
     caplog.clear()
     with caplog.at_level(logging.INFO):
@@ -16362,7 +16382,7 @@ def test_lyrics_17_1_non_cover_returns_lrclib_fast_and_upgrades_cache_when_ytdlp
     async def fake_lrclib(track, artist_name, duration):
         return {
             "ok": True, "found": True, "synced": True, "source": "lrclib", "duration": 200.0,
-            "lines": [{"time": 1.0, "text": "LRCLIB 먼저"}], "plain": "LRCLIB 먼저",
+            "lines": [{"time": 1.0, "text": "그저 한국어 가사 먼저"}], "plain": "그저 한국어 가사 먼저",
         }
 
     async def fake_empty(track, artist_name, duration):
@@ -16383,7 +16403,7 @@ def test_lyrics_17_1_non_cover_returns_lrclib_fast_and_upgrades_cache_when_ytdlp
         elapsed = time.monotonic() - started
         # 커버·라이브 표기가 없는 곡은 yt-dlp 폴백(8.5초)을 기다리지 않고 일반 가사를 먼저 돌려준다
         assert out["found"] is True and out["source"] == "lrclib"
-        assert out["lines"][0]["text"] == "LRCLIB 먼저"
+        assert out["lines"][0]["text"] == "그저 한국어 가사 먼저"
         assert elapsed < 1.0, elapsed
         # yt-dlp 가 뒤늦게 수동 자막을 찾으면 가사 캐시만 youtube-cc 로 조용히 올려 둔다
         await _asyncio.sleep(0.6)
@@ -16466,26 +16486,27 @@ def test_youtube_cc_17_1_probe_retries_with_visionos_player_client_when_default_
 
 
 def test_dashboard_17_1_lyrics_fetch_timeout_raised_to_25s_covers_ytdlp_extraction_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 17.1", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 17.2", authenticated=True, bot_name="리마인")
     # 1) 정적 확인 — /api/lyrics AbortController 상한이 12초 → 25초
     assert "var LYRICS_FETCH_TIMEOUT_MS = 25000;" in page
     assert "var LYRICS_FETCH_TIMEOUT_MS = 12000;" not in page
     assert "실기기 18.51초" in page
 
-    # 2) 서버 쪽 최악 대기(Piped 2.0 + 0.5초 여유 + 커버·라이브 yt-dlp 8.5초 + 일반 가사 후보 조회)가 25초 안에 들어온다
-    server_worst = (
+    # 2) 서버 쪽 최악 대기 — 커버·라이브 대기는 Piped 2.0 + 0.5초 여유 + yt-dlp 14.5초(17.0초),
+    #    일반 가사 후보 조회는 같은 시각에 병렬로 시작하므로 max(17.0, 9.0) 이 25초 안에 들어온다
+    cc_wait_worst = (
         web_dashboard.YT_CC_PIPED_TIMEOUT_SECONDS
         + 0.5
         + web_dashboard.YT_CC_YTDLP_WAIT_SECONDS
-        + web_dashboard.LYRICS_CANDIDATES_BUDGET_SECONDS
     )
-    assert server_worst < 25.0, server_worst
+    parallel_worst = max(cc_wait_worst, web_dashboard.LYRICS_CANDIDATES_BUDGET_SECONDS)
+    assert parallel_worst < 25.0, parallel_worst
     assert web_dashboard.YT_CC_TIMEOUT_SECONDS <= 25.0
 
     # 3) QuickJS — 가사 요청이 진행 중일 때 걸린 타임아웃 타이머는 12000ms 가 아니라 25000ms 다
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.1", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "17.2", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -16521,3 +16542,346 @@ def test_dashboard_17_1_lyrics_fetch_timeout_raised_to_25s_covers_ytdlp_extracti
     ))
     assert 25000 in timer_ms, timer_ms
     assert 12000 not in timer_ms, timer_ms
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 17.2 — 일본어·외국어 원문(큰 글씨) + 유튜브 ko 수동 자막(아래 사람 번역 · 0.00초 싱크)
+#               · yt-dlp 수동 자막 추출 상한 14초 (커버·라이브 대기 14.5초 · 전체 18초)
+# ---------------------------------------------------------------------------
+def test_lyrics_17_2_so0ba8_ko_manual_cc_plus_japanese_original_hybrid_exact_sync(monkeypatch):
+    import asyncio as _asyncio
+
+    # Bot UI 17.2 상한 — S22+ Termux yt-dlp 수동 자막 추출 실측 9~12초(R_B4tmy2DVA)를 14초 안에 받는다
+    assert web_dashboard.YT_CC_YTDLP_TIMEOUT_SECONDS == 14.0
+    assert web_dashboard.YT_CC_YTDLP_WAIT_SECONDS == 14.5
+    assert web_dashboard.YT_CC_TIMEOUT_SECONDS == 18.0
+    assert web_dashboard.YT_CC_PIPED_TIMEOUT_SECONDS == 2.0
+    assert web_dashboard.YT_CC_PIPED_TIMEOUT_SECONDS + 0.5 + web_dashboard.YT_CC_YTDLP_WAIT_SECONDS < 25.0
+
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+
+    title = (
+        "(4K) 신의 뜻대로 ( 神のまにまに | れるりり) / "
+        "텐코 시부키 x 아오쿠모 린 x 하나코 나나 x 유즈하 리코 3D Live Cover"
+    )
+    artist = "텐코 시부키"
+    vid = "So0ba8NuUq0"
+    ko_url = "https://www.youtube.com/api/timedtext?v=" + vid + "&lang=ko"
+    vtt_ko = (
+        "WEBVTT\n\n"
+        "00:00:27.078 --> 00:00:30.500\n내 생각대로 되지 않는 것들 투성이\n\n"
+        "00:00:31.100 --> 00:00:33.900\n어쩔 수 없이 자책하고 말아\n\n"
+        "00:00:34.500 --> 00:00:37.300\n팔백만의 아픔과 슬픔 속에서\n\n"
+        "00:00:37.900 --> 00:00:40.800\n도망칠 수 있는 곳을 찾고 있어\n\n"
+        "00:01:13.800 --> 00:01:16.000\n신의 뜻대로\n"
+    )
+    # NetEase 일본어 원문 — 앞머리 제목·가수·작곡 크레딧 줄 + 곡 중간 후렴 神のまにまに
+    japanese_original = [
+        {"time": 0.0, "text": "神のまにまに"},
+        {"time": 0.0, "text": "Dancing Dolls"},
+        {"time": 0.0, "text": "작곡: れるりり"},
+        {"time": 22.82, "text": "思い通りにいかないことだらけ"},
+        {"time": 26.88, "text": "どうしようもなく自己嫌悪"},
+        {"time": 30.27, "text": "八百万の痛みや悲しみから"},
+        {"time": 33.44, "text": "逃げ込める場所を探してる"},
+        {"time": 69.54, "text": "神のまにまに"},
+    ]
+    piped_calls = []
+    ytdlp_calls = []
+    netease_calls = []
+
+    async def piped_ko_only(video_id):
+        piped_calls.append(video_id)
+        return {"ko": {"url": ko_url, "ext": "vtt"}}
+
+    def ytdlp_must_not_run(video_id):
+        ytdlp_calls.append(video_id)
+        raise AssertionError("Piped 가 ko 수동 자막을 찾으면 yt-dlp 를 호출하면 안 돼요")
+
+    async def fake_get_text(url):
+        assert url == ko_url
+        return vtt_ko
+
+    async def empty_lookup(track, artist_name, duration):
+        return web_dashboard._empty_lyrics_result()
+
+    async def fake_netease(track, artist_name, duration):
+        netease_calls.append((track, artist_name))
+        return {
+            "ok": True, "found": True, "synced": True, "source": "netease", "duration": 259.0,
+            "lines": [dict(line) for line in japanese_original],
+            "plain": "\n".join(line["text"] for line in japanese_original),
+        }
+
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles_piped", piped_ko_only)
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles", ytdlp_must_not_run)
+    monkeypatch.setattr(web_dashboard, "_yt_cc_http_get_text", fake_get_text)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics", empty_lookup)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", fake_netease)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", empty_lookup)
+
+    result = _asyncio.run(web_dashboard.fetch_lyrics(title, artist, 259, video_id=vid))
+
+    # 큰 글씨 = 일본어 원문 · 아래 사람 번역 tr = 유튜브 ko 수동 자막 · 시각 = ko CC 0.00초 싱크
+    assert result["found"] is True and result["synced"] is True
+    assert result["source"] == "youtube-cc"
+    assert result["translation_provider"] == "youtube-cc" and result["translated"] is True
+    assert result["detected_lang"] == "ja"
+    assert result["lines"][0] == {
+        "time": 27.078,
+        "text": "思い通りにいかないことだらけ",
+        "tr": "내 생각대로 되지 않는 것들 투성이",
+    }
+    assert [line["time"] for line in result["lines"]] == [27.078, 31.1, 34.5, 37.9, 73.8]
+    assert [line["text"] for line in result["lines"]] == [
+        "思い通りにいかないことだらけ",
+        "どうしようもなく自己嫌悪",
+        "八百万の痛みや悲しみから",
+        "逃げ込める場所を探してる",
+        "神のまにまに",
+    ]
+    assert [line["tr"] for line in result["lines"]] == [
+        "내 생각대로 되지 않는 것들 투성이",
+        "어쩔 수 없이 자책하고 말아",
+        "팔백만의 아픔과 슬픔 속에서",
+        "도망칠 수 있는 곳을 찾고 있어",
+        "신의 뜻대로",
+    ]
+    # 앞머리 제목·가수·크레딧 줄은 걷어 냈지만 곡 중간 후렴 神のまにまに 는 그대로 남는다
+    assert "Dancing Dolls" not in result["plain"] and "작곡" not in result["plain"]
+    assert result["lines"][4]["text"] == "神のまにまに"
+    assert result["hybrid_original_source"] == "netease"
+    assert piped_calls == [vid] and ytdlp_calls == []
+    assert netease_calls, "병렬 NetEase 원문 조회 결과를 결합해야 해요"
+
+    # '다른 가사'(alt=0) 목록의 첫 후보도 같은 원문+번역 결합 결과여야 한다
+    alt0 = _asyncio.run(web_dashboard.fetch_lyrics(title, artist, 259, alt=0, video_id=vid))
+    assert alt0["found"] is True and alt0["source"] == "youtube-cc"
+    assert alt0["lines"][0] == {
+        "time": 27.078,
+        "text": "思い通りにいかないことだらけ",
+        "tr": "내 생각대로 되지 않는 것들 투성이",
+    }
+
+    # [번역] 토글을 끄면 .lyric-tr(사람 한국어 번역)만 숨고 큰 일본어 원문이 0.00초 싱크로 남는다
+    page = web_dashboard.render_dashboard_html("Bot UI 17.2", authenticated=True, bot_name="리마인")
+    assert 'html[data-lyrics-tr="0"] .lyric-tr { display: none !important; }' in page
+    assert 'document.documentElement.setAttribute("data-lyrics-tr", lyricsTranslateOn ? "1" : "0");' in page
+
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+
+
+def test_lyrics_17_2_korean_original_with_ko_cc_stays_clean_korean(monkeypatch):
+    import asyncio as _asyncio
+
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+
+    title = "STELLIVE - FANFARE! (Official MV)"
+    artist = "스텔라이브"
+    vid = "dQw4w9WgXcQ"
+    ko_url = "https://www.youtube.com/api/timedtext?v=" + vid + "&lang=ko"
+    vtt_ko = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:03.000\n빛나는 무대 위로\n\n"
+        "00:00:04.000 --> 00:00:06.000\n다 같이 소리쳐\n"
+    )
+
+    async def piped_ko_only(video_id):
+        return {"ko": {"url": ko_url, "ext": "vtt"}}
+
+    async def fake_get_text(url):
+        assert url == ko_url
+        return vtt_ko
+
+    async def fake_lrclib(track, artist_name, duration):
+        return {
+            "ok": True, "found": True, "synced": True, "source": "lrclib", "duration": 200.0,
+            "lines": [
+                {"time": 0.8, "text": "빛나는 무대 위로"},
+                {"time": 3.9, "text": "다 같이 소리쳐"},
+            ],
+            "plain": "빛나는 무대 위로\n다 같이 소리쳐",
+        }
+
+    async def empty_lookup(track, artist_name, duration):
+        return web_dashboard._empty_lyrics_result()
+
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles_piped", piped_ko_only)
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles", lambda video_id: {})
+    monkeypatch.setattr(web_dashboard, "_yt_cc_http_get_text", fake_get_text)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics", fake_lrclib)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", empty_lookup)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", empty_lookup)
+
+    result = _asyncio.run(web_dashboard.fetch_lyrics(title, artist, 200, video_id=vid))
+
+    # 한국어 원곡은 결합하지 않는다 — ko 수동 자막 그대로, tr · translation_provider 없음
+    assert result["found"] is True and result["source"] == "youtube-cc"
+    assert result["lines"] == [
+        {"time": 1.0, "text": "빛나는 무대 위로"},
+        {"time": 4.0, "text": "다 같이 소리쳐"},
+    ]
+    assert all("tr" not in line for line in result["lines"])
+    assert "translation_provider" not in result
+    assert result.get("translated") is not True
+    assert result["detected_lang"] == "ko"
+
+    # 제목에 일본어 원제(神のまにまに)가 있어도 외부 가사의 주 언어가 한국어면 결합하지 않는다
+    ko_cc_payload = web_dashboard.build_youtube_cc_payload(
+        [], [{"start": 1.0, "end": 3.0, "text": "한국어 자막"}], ko_lang="ko"
+    )
+    korean_original = {
+        "ok": True, "found": True, "synced": True, "source": "netease", "duration": 200.0,
+        "lines": [{"time": 1.0, "text": "한국어 원곡 가사"}], "plain": "한국어 원곡 가사",
+    }
+    assert web_dashboard.merge_youtube_cc_ko_with_original(
+        ko_cc_payload, korean_original, title="신의 뜻대로 (神のまにまに) 커버"
+    ) is None
+
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+
+
+def test_lyrics_17_2_fallback_without_foreign_original_keeps_ko_cc_clean(monkeypatch):
+    import asyncio as _asyncio
+
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+
+    title = "출항 (抜錨) COVER"
+    artist = "아카네 리제"
+    vid = "R_B4tmy2DVA"
+    ko_url = "https://www.youtube.com/api/timedtext?v=" + vid + "&lang=ko"
+    vtt_ko = "WEBVTT\n\n00:00:05.000 --> 00:00:08.000\n새벽 바다로 나가자\n"
+
+    async def piped_ko_only(video_id):
+        return {"ko": {"url": ko_url, "ext": "vtt"}}
+
+    async def fake_get_text(url):
+        assert url == ko_url
+        return vtt_ko
+
+    async def empty_lookup(track, artist_name, duration):
+        return web_dashboard._empty_lyrics_result()
+
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles_piped", piped_ko_only)
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles", lambda video_id: {})
+    monkeypatch.setattr(web_dashboard, "_yt_cc_http_get_text", fake_get_text)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics", empty_lookup)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", empty_lookup)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", empty_lookup)
+
+    result = _asyncio.run(web_dashboard.fetch_lyrics(title, artist, 208, video_id=vid))
+
+    # 원문 가사가 어느 DB 에도 없으면 예전처럼 ko 수동 자막만 깨끗하게 보여 준다
+    assert result["found"] is True and result["source"] == "youtube-cc"
+    assert result["lines"] == [{"time": 5.0, "text": "새벽 바다로 나가자"}]
+    assert "translation_provider" not in result and "tr" not in result["lines"][0]
+    assert result["detected_lang"] == "ko" and result.get("cc_ko_only") is True
+
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+
+
+def test_lyrics_17_2_attach_translation_never_overwrites_youtube_cc_tr(monkeypatch):
+    import asyncio as _asyncio
+
+    _clear_lyrics_translate_env(monkeypatch)
+    web_dashboard.clear_lyrics_translation_cache()
+
+    ko_only = web_dashboard.build_youtube_cc_payload(
+        [],
+        [
+            {"start": 27.078, "end": 30.5, "text": "내 생각대로 되지 않는 것들 투성이"},
+            {"start": 31.1, "end": 33.9, "text": "어쩔 수 없이 자책하고 말아"},
+        ],
+        ko_lang="ko",
+    )
+    japanese = {
+        "ok": True, "found": True, "synced": True, "source": "netease", "duration": 259.0,
+        "lines": [
+            {"time": 22.82, "text": "思い通りにいかないことだらけ"},
+            {"time": 26.88, "text": "どうしようもなく自己嫌悪"},
+        ],
+        "plain": "思い通りにいかないことだらけ\nどうしようもなく自己嫌悪",
+    }
+    hybrid = web_dashboard.merge_youtube_cc_ko_with_original(
+        ko_only, japanese, title="(4K) 신의 뜻대로 ( 神のまにまに | れるりり) 3D Live Cover"
+    )
+    assert hybrid is not None and hybrid["translation_provider"] == "youtube-cc"
+
+    async def boom(*args, **kwargs):
+        raise AssertionError("사람 번역(tr)이 이미 있으면 기계 번역을 부르면 안 돼요")
+
+    monkeypatch.setattr(web_dashboard, "translate_lyrics_lines", boom)
+
+    attached = _asyncio.run(web_dashboard.attach_lyrics_translation(web_dashboard._copy_lyrics_payload(hybrid)))
+    assert attached["translation_provider"] == "youtube-cc"
+    assert attached["translated"] is True
+    assert attached["lines"] == [
+        {"time": 27.078, "text": "思い通りにいかないことだらけ", "tr": "내 생각대로 되지 않는 것들 투성이"},
+        {"time": 31.1, "text": "どうしようもなく自己嫌悪", "tr": "어쩔 수 없이 자책하고 말아"},
+    ]
+
+
+def test_pair_original_with_ko_cc_17_2_offset_shift_header_strip_and_dp():
+    # 1) 4.26초 느린 커버 시작 · 앞머리 제목/가수/크레딧 줄 제거 · 곡 중간 후렴 神のまにまに 유지
+    orig = [
+        {"time": 0.0, "text": "神のまにまに"},
+        {"time": 0.0, "text": "Dancing Dolls"},
+        {"time": 0.0, "text": "작곡: れるりり"},
+        {"time": 22.82, "text": "思い通りにいかないことだらけ"},
+        {"time": 26.88, "text": "どうしようもなく自己嫌悪"},
+        {"time": 69.54, "text": "神のまにまに"},
+    ]
+    ko = [
+        {"time": 27.078, "text": "내 생각대로 되지 않는 것들 투성이"},
+        {"time": 31.1, "text": "어쩔 수 없이 자책하고 말아"},
+        {"time": 73.8, "text": "신의 뜻대로"},
+    ]
+    paired = web_dashboard.pair_original_with_ko_cc(
+        orig,
+        ko,
+        title="(4K) 신의 뜻대로 ( 神のまにまに | れるりり) / 커버",
+        header_names=["神のまにまに", "れるりり"],
+    )
+    assert paired == [
+        {"time": 27.078, "text": "思い通りにいかないことだらけ", "tr": "내 생각대로 되지 않는 것들 투성이"},
+        {"time": 31.1, "text": "どうしようもなく自己嫌悪", "tr": "어쩔 수 없이 자책하고 말아"},
+        {"time": 73.8, "text": "神のまにまに", "tr": "신의 뜻대로"},
+    ]
+
+    # 2) 원문 줄 수가 달라도(원문 한 줄 생략) 순서 지키기 DP 로 맞춘다
+    orig2 = [
+        {"time": 10.0, "text": "作詞：れるりり"},
+        {"time": 20.0, "text": "思い通りにいかないことだらけ"},
+        {"time": 24.0, "text": "どうしようもなく自己嫌悪"},
+        {"time": 28.0, "text": "八百万の痛みや悲しみから"},
+        {"time": 32.0, "text": "逃げ込める場所を探してる"},
+    ]
+    ko2 = [
+        {"time": 24.0, "text": "내 생각대로 되지 않는 것들 투성이"},
+        {"time": 28.0, "text": "어쩔 수 없이 자책하고 말아"},
+        {"time": 36.0, "text": "도망칠 수 있는 곳을 찾고 있어"},
+    ]
+    paired2 = web_dashboard.pair_original_with_ko_cc(orig2, ko2, title="神のまにまに", header_names=["神のまにまに"])
+    assert [line["time"] for line in paired2] == [24.0, 28.0, 36.0]
+    assert [line["text"] for line in paired2] == [
+        "思い通りにいかないことだらけ",
+        "どうしようもなく自己嫌悪",
+        "逃げ込める場所を探してる",
+    ]
+    assert [line["tr"] for line in paired2] == [
+        "내 생각대로 되지 않는 것들 투성이",
+        "어쩔 수 없이 자책하고 말아",
+        "도망칠 수 있는 곳을 찾고 있어",
+    ]
+
+    # 3) 시각이 전혀 맞지 않으면 빈 목록 — 호출부가 ko 자막 단독으로 폴백한다
+    assert web_dashboard.pair_original_with_ko_cc(
+        [{"time": 100.0, "text": "全然違う歌詞"}, {"time": 110.0, "text": "別の歌詞"}],
+        [{"time": 1.0, "text": "전혀 다른 자막"}, {"time": 2.0, "text": "또 다른 자막"}],
+    ) == []

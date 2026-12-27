@@ -170,13 +170,13 @@ LYRICS_TRANSLATE_GEMINI_OUTPUT_TOKENS_MAX = 32768
 # Bot UI 16.6/16.8/17.1: YouTube 수동 자막(CC) 가사 소스 — 커버·라이브·가사 영상은 0.00초 싱크 원문 + 사람이 만든 한국어 번역
 #   · Bot UI 17.1: Piped API(/streams/<id>)로 수동 자막 목록을 먼저 빠르게 읽는다 (yt-dlp 프로세스 없음 · 2.0초)
 #   · Piped 가 실패·예외·빈 응답이면 즉시 yt-dlp 로 수동 자막(subtitles)을 확인한다
-#     (자동 생성 자막 automatic_captions 는 쓰지 않는다 · 8초 · 기본 클라이언트 실패 시 youtube:player_client=visionos 재시도)
+#     (자동 생성 자막 automatic_captions 는 쓰지 않는다 · Bot UI 17.2: 14초 · 기본 클라이언트 실패 시 youtube:player_client=visionos 재시도)
 #   · ko + 원문(ja → en → 기타)을 시간 겹침으로 짝지어 원문 줄 아래에 사람 번역(tr)을 단다 (translation_provider: "youtube-cc")
 #   · 실패하면 한 줄 경고 로그 · 영상 ID별 6시간 LRU 캐시 · 없으면 LRCLIB · NetEase · QQ 로 조용히 폴백
-YT_CC_TIMEOUT_SECONDS = 12.0            # Bot UI 17.1: 10초 이상 여유 있게 유지 (Piped 2초 + yt-dlp 8초 + 자막 다운로드 3초)
+YT_CC_TIMEOUT_SECONDS = 18.0            # Bot UI 17.2: Piped 2초 + yt-dlp 14초 + 자막 다운로드 3초 여유 (25초 요청 상한 안)
 YT_CC_PIPED_TIMEOUT_SECONDS = 2.0   # Bot UI 17.1: 2.5 → 2.0초 (Piped 가 안 되면 곧바로 yt-dlp 로 넘어가도록)
-YT_CC_YTDLP_TIMEOUT_SECONDS = 8.0   # Bot UI 17.1: 6.0 → 8.0초 (폰 Termux 의 yt-dlp 수동 자막 추출 여유)
-YT_CC_YTDLP_WAIT_SECONDS = 8.5     # Bot UI 17.1: fetch_lyrics 가 커버·라이브 영상에서 yt-dlp 수동 자막을 기다리는 상한
+YT_CC_YTDLP_TIMEOUT_SECONDS = 14.0   # Bot UI 17.2: 8.0 → 14.0초 (S22+ Termux yt-dlp 수동 자막 추출 9~12초 실측)
+YT_CC_YTDLP_WAIT_SECONDS = 14.5     # Bot UI 17.2: 8.5 → 14.5초 (fetch_lyrics 가 커버·라이브 영상에서 yt-dlp 수동 자막을 기다리는 상한)
 YT_CC_YTDLP_PLAYER_CLIENT_FALLBACK = "visionos"   # Bot UI 17.1: 기본 추출 실패 시 youtube:player_client=visionos 재시도
 YT_CC_SUBTITLE_FETCH_TIMEOUT_SECONDS = 3.0
 YT_CC_PIPED_INSTANCES = ("https://api.piped.private.coffee",)
@@ -186,6 +186,19 @@ YT_CC_CACHE_MAX_ENTRIES = 40
 YT_CC_MAX_CAPTION_BYTES = 2 * 1024 * 1024
 YT_CC_USER_AGENT = "Mozilla/5.0 (Bot UI 16.9 youtube cc lyrics)"
 YT_CC_FORMAT_PREFERENCE = ("json3", "vtt", "srv3", "srt", "ttml")
+# Bot UI 17.2: YouTube 수동 자막이 ko 하나뿐인 일본어·외국어 곡 —
+#   사람 한국어 번역(ko CC)의 0.00초 타임스탬프는 그대로 두고, 병렬 LRCLIB · NetEase · QQ 가 돌려준
+#   깨끗한 원문 싱크 가사를 offset 정렬로 짝지어 큰 글씨 원문 + 아래 사람 번역(tr) 으로 보여 준다.
+YT_CC_PAIR_TIME_TOLERANCE_SECONDS = 2.0
+YT_CC_PAIR_MIN_MATCH_RATIO = 0.45
+_YT_CC_JAPANESE_TITLE_RE = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff\u4e00-\u9fff]")
+_YT_CC_ORIGINAL_HEADER_CREDIT_RE = re.compile(
+    r"^\s*(?:作詞|作曲|編曲|訳詞|翻訳|歌唱|歌|Vo\.?|Vocal|Vocals|Lyric[s]?|Music|Arrangement|Arranger|Composer|"
+    r"Produced|Producer|Mix(?:ed)?|Master(?:ed|ing)?|Illustration|Movie|動画|絵|イラスト|Recording|Words|Melody)"
+    r"\s*[:：]",
+    re.IGNORECASE,
+)
+_YT_CC_LATIN_NAME_HEADER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .,&'’\-]{0,40}$")
 
 # Bot UI 16.6: 썸네일 same-origin 프록시 (GET /api/thumb?url=...)
 #   YouTube 썸네일 CDN 이 CORS 를 막거나 캔버스가 오염(tainted)돼 전체화면 가사 블러·밝기 감지가 조용히
@@ -5634,6 +5647,27 @@ async def _lookup_all_lyrics_candidates(
             source_order.get(str(item.get("source") or ""), 9),
         )
     )
+    # Bot UI 17.2: '다른 가사'(alt=N) 목록의 youtube-cc 후보가 ko 하나뿐이면 외국어 원문 싱크 후보와 결합한다
+    cc_index = next((idx for idx, item in enumerate(found) if _is_youtube_cc_ko_only_payload(item)), None)
+    if cc_index is not None:
+        cc_entry = found[cc_index]
+        foreign_entry = next(
+            (
+                item
+                for item in found
+                if item is not cc_entry
+                and str(item.get("source") or "") != "youtube-cc"
+                and item.get("synced")
+                and _lyrics_lines_primary_language(item.get("lines")) in ("ja", "en", "zh-CN")
+            ),
+            None,
+        )
+        if foreign_entry is not None:
+            merged_candidate = merge_youtube_cc_ko_with_original(
+                cc_entry, foreign_entry, header_names=_lyrics_header_names(usable)
+            )
+            if merged_candidate is not None:
+                found[cc_index] = merged_candidate
     return found
 
 
@@ -5733,12 +5767,17 @@ async def fetch_lyrics(
     반환 모양은 항상 `{ ok, found, synced, lines: [{time, text}], plain, source }`
     (`source` 는 실제로 찾은 소스: "youtube-cc" · "lrclib" · "netease" · "qq"").
     Bot UI 16.9/17.1: 유튜브 영상 ID가 있으면 제목에 cover·mv 같은 키워드가 없어도 항상 YouTube 수동 자막(CC)을
-    Piped API(2.0초)로 LRCLIB · NetEase · QQ 와 동시에 확인하고, Piped 가 실패·예외·빈 응답이면 **즉시** yt-dlp(8초 ·
-    실패 시 visionos 클라이언트 재시도)로 폰 Termux 에서 직접 수동 자막을 추출한다. 사람이 올린 수동 자막이 있으면
-    youtube-cc 가 언제나 1순위(0.00초 싱크 + 사람 한국어 번역)다. 커버·라이브 영상은 yt-dlp 결과를 최대 8.5초까지
+    Piped API(2.0초)로 LRCLIB · NetEase · QQ 와 동시에 확인하고, Piped 가 실패·예외·빈 응답이면 **즉시** yt-dlp(14초 ·
+    Bot UI 17.2 — S22+ Termux 실측 9~12초 추출도 놓치지 않는다 · 실패 시 visionos 클라이언트 재시도)로
+    폰 Termux 에서 직접 수동 자막을 추출한다. 사람이 올린 수동 자막이 있으면
+    youtube-cc 가 언제나 1순위(0.00초 싱크 + 사람 한국어 번역)다. 커버·라이브 영상은 yt-dlp 결과를 최대 14.5초까지
     기다리고, 그 밖의 곡은 Piped 가 늦으면 병렬로 받아 둔 LRCLIB · NetEase · QQ 결과를 바로 돌려준 뒤 yt-dlp 가
     뒤늦게 수동 자막을 찾으면 가사 캐시를 youtube-cc 로 조용히 올려 둔다. yt-dlp 실패·타임아웃은 병렬 일반 가사
     결과를 절대 버리지 않는다(shield).
+    Bot UI 17.2: 유튜브 수동 자막이 ko 하나뿐인 일본어·외국어 곡은 사람 한국어 자막(ko CC)의 0.00초
+    타임스탬프를 그대로 두고, 병렬로 받아 둔 LRCLIB · NetEase · QQ 깨끗한 원문 싱크 가사를
+    offset 정렬로 짝지어 큰 글씨 원문 + 아래 사람 번역(tr · translation_provider: "youtube-cc")으로 돌려준다.
+    원문 가사가 없거나 한국어 원곡이면 전과 같이 ko 수동 자막만 돌려준다.
     각 요청 4초 타임아웃 · 타임아웃·네트워크 오류에서도 예외를 던지지 않고
     `{ ok: True, found: False }` 를 돌려준다. 결과는 메모리 LRU 캐시(최대 60개 · 찾음 6시간 · 못 찾음 30분)에
     저장해 가사 서버를 반복 호출하지 않는다.
@@ -5767,9 +5806,9 @@ async def fetch_lyrics(
         if vid:
             # Bot UI 16.9/17.0/17.1: 모든 유튜브 영상에서 수동 자막(CC)을 LRCLIB · NetEase · QQ 와 동시에 확인한다.
             #   제목 키워드(cover·mv…)와 무관하게 사람이 올린 수동 자막이 있으면 youtube-cc 가 항상 1순위.
-            #   Bot UI 17.1: ytdlp_fallback=True — Piped 가 실패·예외·빈 응답이면 즉시 폰 Termux 의 yt-dlp 가
-            #   수동 자막을 추출한다(8초 · visionos 재시도). Piped 응답은 YT_CC_PIPED_TIMEOUT_SECONDS(2.0초)+0.5초
-            #   여유까지만 기다리고, 커버·라이브 영상은 yt-dlp 결과를 최대 YT_CC_YTDLP_WAIT_SECONDS(8.5초)까지
+            #   Bot UI 17.1/17.2: ytdlp_fallback=True — Piped 가 실패·예외·빈 응답이면 즉시 폰 Termux 의 yt-dlp 가
+            #   수동 자막을 추출한다(14초 · visionos 재시도). Piped 응답은 YT_CC_PIPED_TIMEOUT_SECONDS(2.0초)+0.5초
+            #   여유까지만 기다리고, 커버·라이브 영상은 yt-dlp 결과를 최대 YT_CC_YTDLP_WAIT_SECONDS(14.5초)까지
             #   기다린다. 그 밖의 곡은 일반 가사를 바로 돌려주고 yt-dlp 가 뒤늦게 찾으면 캐시만 올려 둔다.
             cc_task = asyncio.ensure_future(
                 fetch_youtube_cc_lyrics(vid, duration=dur, ytdlp_fallback=True)
@@ -5801,7 +5840,7 @@ async def fetch_lyrics(
                         if isinstance(done_payload, dict):
                             cc_payload = done_payload
                 elif is_youtube_cc_priority_title(title):
-                    # Bot UI 17.1: 커버·라이브 영상은 yt-dlp 수동 자막 추출을 최대 8.5초까지 기다린다
+                    # Bot UI 17.1/17.2: 커버·라이브 영상은 yt-dlp 수동 자막 추출을 최대 14.5초까지 기다린다
                     try:
                         cc_payload = await asyncio.wait_for(
                             asyncio.shield(cc_task), timeout=float(YT_CC_YTDLP_WAIT_SECONDS)
@@ -5827,14 +5866,39 @@ async def fetch_lyrics(
                     # yt-dlp 가 뒤늦게 수동 자막을 찾으면 아래에서 가사 캐시를 youtube-cc 로 조용히 올려 둔다.
                     cc_late_upgrade_key = key
             if isinstance(cc_payload, dict) and cc_payload.get("found"):
-                if lookup_task is not None and not lookup_task.done():
-                    lookup_task.cancel()
-                if lookup_task is not None:
+                # Bot UI 17.2: 유튜브 수동 자막이 ko 하나뿐이면 병렬 LRCLIB · NetEase · QQ 원문 싱크 가사를 기다려
+                #   일본어·외국어 원문(큰 글씨) + 사람 한국어 자막(tr · 0.00초 타임스탬프)으로 결합한다.
+                #   원문 자막이 함께 있거나 이미 사람 번역 짝이 있으면 일반 가사 조회는 바로 취소한다.
+                if _is_youtube_cc_ko_only_payload(cc_payload) and lookup_task is not None:
                     try:
-                        await asyncio.gather(lookup_task, return_exceptions=True)
+                        lookup_result = await lookup_task
+                    except asyncio.CancelledError:
+                        raise
                     except Exception:
-                        pass
-                result = cc_payload
+                        cc_degraded = True
+                        logger.debug("원문 가사 병렬 조회 실패(무시)", exc_info=True)
+                        lookup_result = None
+                    merged = (
+                        merge_youtube_cc_ko_with_original(
+                            cc_payload,
+                            lookup_result,
+                            title=title,
+                            artist=artist,
+                            header_names=_lyrics_header_names(candidates, title, artist),
+                        )
+                        if isinstance(lookup_result, dict)
+                        else None
+                    )
+                    result = merged if merged is not None else cc_payload
+                else:
+                    if lookup_task is not None and not lookup_task.done():
+                        lookup_task.cancel()
+                    if lookup_task is not None:
+                        try:
+                            await asyncio.gather(lookup_task, return_exceptions=True)
+                        except Exception:
+                            pass
+                    result = cc_payload
             else:
                 # Piped · yt-dlp 가 수동 자막을 못 줬다 — 처음부터 병렬로 받아 둔 LRCLIB · NetEase · QQ 결과를 그대로 쓴다
                 try:
@@ -5909,7 +5973,24 @@ async def fetch_lyrics(
                 return
             if isinstance(late_payload, dict) and late_payload.get("found"):
                 try:
-                    _LYRICS_CACHE.put(upgrade_key, late_payload, LYRICS_CACHE_TTL_SECONDS)
+                    cache_payload: Dict[str, Any] = late_payload
+                    # Bot UI 17.2: 뒤늦게 도착한 YouTube 자막이 ko 하나뿐이면, 먼저 돌려준 외부 원문 싱크 가사와 결합해 캐시한다.
+                    if (
+                        _is_youtube_cc_ko_only_payload(late_payload)
+                        and isinstance(result, dict)
+                        and result.get("found")
+                        and result.get("source") != "youtube-cc"
+                    ):
+                        merged_late = merge_youtube_cc_ko_with_original(
+                            late_payload,
+                            result,
+                            title=title,
+                            artist=artist,
+                            header_names=_lyrics_header_names(candidates, title, artist),
+                        )
+                        if merged_late is not None:
+                            cache_payload = merged_late
+                    _LYRICS_CACHE.put(upgrade_key, cache_payload, LYRICS_CACHE_TTL_SECONDS)
                     logger.info(
                         "YouTube 자막 yt-dlp 늦게 도착 → 가사 캐시를 youtube-cc 로 갱신 (%s)", upgrade_key
                     )
@@ -6320,6 +6401,7 @@ def build_youtube_cc_payload(
             "duration": dur,
             "cc_lang": ko_lang or "ko",
             "detected_lang": "ko",
+            "cc_ko_only": True,
         }
     if orig:
         lines = [{"time": cue["start"], "text": cue["text"]} for cue in orig]
@@ -6336,6 +6418,382 @@ def build_youtube_cc_payload(
             "detected_lang": _yt_cc_base_lang(original_lang) or detect_lyrics_language(plain),
         }
     return _empty_lyrics_result("youtube-cc")
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 17.2: ko 수동 자막(사람 한국어 번역 · 0.00초 싱크) + 외부 원문 싱크 가사(큰 글씨 원문)
+# ---------------------------------------------------------------------------
+def _is_youtube_cc_ko_only_payload(payload: Any) -> bool:
+    """YouTube 수동 자막이 **한국어(ko) 하나뿐**인 결과인지 — 원문 자막 트랙도 없고 사람 번역 짝(tr)도 없다."""
+    if not isinstance(payload, dict) or not payload.get("found"):
+        return False
+    if str(payload.get("source") or "") != "youtube-cc":
+        return False
+    if payload.get("translation_provider") == "youtube-cc":
+        return False
+    lines = payload.get("lines") if isinstance(payload.get("lines"), list) else []
+    if any(isinstance(line, dict) and str(line.get("tr") or "").strip() for line in lines):
+        return False
+    if payload.get("cc_ko_only"):
+        return True
+    return _yt_cc_base_lang(payload.get("cc_lang")) == "ko" or payload.get("detected_lang") == "ko"
+
+
+def lyrics_title_looks_japanese_or_foreign(title: Any) -> bool:
+    """제목에 일본어 가나·한자(`神のまにまに` · `抜錨` …)가 있으면 일본어·외국어 원곡으로 본다."""
+    return bool(_YT_CC_JAPANESE_TITLE_RE.search(str(title or "")))
+
+
+def _lyrics_lines_primary_language(lines: Any) -> str:
+    """싱크 가사 줄들의 주 언어 — 'ko' · 'ja' · 'en' · 'zh-CN' · 'unknown'."""
+    counts: Dict[str, int] = {}
+    if isinstance(lines, (list, tuple)):
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            lang = classify_lyrics_line(line.get("text"))
+            if lang:
+                counts[lang] = counts.get(lang, 0) + 1
+    if not counts:
+        return "unknown"
+    priority = {"ja": 0, "en": 1, "zh-CN": 2, "ko": 3}
+    return max(counts, key=lambda key: (counts[key], -priority.get(key, 9)))
+
+
+def _lyrics_header_names(candidates: Any = None, title: Any = "", artist: Any = "") -> List[str]:
+    """원문 가사 머리줄(제목·가수)을 걷어 낼 때 쓸 이름 목록 — 유튜브 제목·아티스트 + 검색 후보."""
+    names: List[str] = []
+    for value in (title, artist):
+        text = str(value or "").strip()
+        if text:
+            names.append(text)
+    if isinstance(candidates, (list, tuple)):
+        for pair in candidates:
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                for value in pair[:2]:
+                    text = str(value or "").strip()
+                    if text:
+                        names.append(text)
+    return list(dict.fromkeys(names))
+
+
+def _yt_cc_norm_header(text: Any) -> str:
+    return re.sub(r"[\s\[\]\(\)（）【】「」『』·・\-_/|:：]+", "", str(text or "")).casefold()
+
+
+def _strip_youtube_cc_original_headers(
+    lines: Sequence[Dict[str, Any]],
+    *,
+    title: Any = "",
+    artist: Any = "",
+    header_names: Optional[Sequence[Any]] = None,
+) -> List[Dict[str, Any]]:
+    """LRCLIB · NetEase · QQ 원문 싱크 가사의 **앞부분** 크레딧·제목·가수 머리줄을 걷어 낸다.
+
+    예: `神のまにまに` · `Dancing Dolls` · `작곡: …` / `作詞：…` — 앞에서부터만 걷어 내고
+    곡 중간의 같은 가사(예: 후렴 `神のまにまに`)는 건드리지 않는다.
+    """
+    cleaned: List[Dict[str, Any]] = []
+    for item in lines or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        raw_time = item.get("time", item.get("start"))
+        if not text or raw_time is None or isinstance(raw_time, bool):
+            continue
+        try:
+            stamp = float(raw_time)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(stamp):
+            continue
+        if (
+            _LYRICS_CREDIT_LINE_RE.match(text)
+            or _YT_CC_CREDIT_RE.match(text)
+            or _YT_CC_ORIGINAL_HEADER_CREDIT_RE.match(text)
+            or _lyrics_text_has_fan_cover_credit(text)
+            or _yt_cc_is_noise_text(text)
+        ):
+            continue
+        cleaned.append({"time": round(max(0.0, stamp), 3), "text": text})
+    cleaned.sort(key=lambda line: line["time"])
+    if not cleaned:
+        return []
+    name_keys: List[str] = []
+    for raw_name in list(header_names or []) + [title, artist]:
+        key = _yt_cc_norm_header(raw_name)
+        if len(key) >= 2 and key not in name_keys:
+            name_keys.append(key)
+    limit = min(len(cleaned), 8)
+    start = 0
+    while start < limit:
+        item = cleaned[start]
+        text = item["text"]
+        norm = _yt_cc_norm_header(text)
+        is_header = False
+        if norm:
+            for key in name_keys:
+                if norm == key or (len(norm) >= 2 and (norm in key or key in norm) and len(norm) <= len(key) + 12):
+                    is_header = True
+                    break
+        if not is_header and _YT_CC_ORIGINAL_HEADER_CREDIT_RE.match(text):
+            is_header = True
+        if not is_header and _YT_CC_LATIN_NAME_HEADER_RE.match(text) and len(text.split()) <= 4:
+            # 0.00초 근처에 같은 시각으로 여러 줄이 붙은 LRC 머리 블록(제목 · 가수 이름 등)
+            same_time_others = sum(
+                1
+                for other_idx, other in enumerate(cleaned[:limit])
+                if other_idx != start and abs(other["time"] - item["time"]) <= 0.05
+            )
+            if same_time_others >= 1 and item["time"] <= 0.5:
+                is_header = True
+        if not is_header:
+            break
+        start += 1
+    return cleaned[start:]
+
+
+def _yt_cc_min_matched_lines(total: int) -> int:
+    """Bot UI 17.2: 원문 결합을 받아들이는 최소 매칭 줄 수 — 비율 45% 이상, 2~3줄짜리는 사실상 전부."""
+    if total <= 0:
+        return 1
+    return max(int(math.ceil(total * YT_CC_PAIR_MIN_MATCH_RATIO)), min(3, total))
+
+
+def _yt_cc_median(values: Sequence[float]) -> float:
+    ordered = sorted(float(value) for value in values)
+    count = len(ordered)
+    if count == 0:
+        return 0.0
+    mid = count // 2
+    if count % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def _yt_cc_offset_support(
+    orig: Sequence[Dict[str, Any]], ko: Sequence[Dict[str, Any]], dt: float, tolerance: float
+) -> Tuple[int, float]:
+    """후보 이동량 dt 에서 ko 큐가 원문 줄과 순서대로 맞는 개수와 오차 합 (빠른 후보 점수)."""
+    j = 0
+    count = 0
+    error_sum = 0.0
+    total = len(orig)
+    for cue in ko:
+        target = cue["time"] - dt
+        while j < total and orig[j]["time"] < target - tolerance:
+            j += 1
+        best_err: Optional[float] = None
+        best_j = j
+        k = j
+        while k < total and orig[k]["time"] <= target + tolerance:
+            err = abs(orig[k]["time"] - target)
+            if best_err is None or err < best_err:
+                best_err = err
+                best_j = k
+            k += 1
+        if best_err is not None:
+            count += 1
+            error_sum += best_err
+            j = best_j + 1
+    return count, -error_sum
+
+
+def _yt_cc_align_monotonic(
+    orig: Sequence[Dict[str, Any]], ko: Sequence[Dict[str, Any]], dt: float, tolerance: float
+) -> List[Tuple[int, int]]:
+    """고정 이동량 dt 에서 순서를 지키는 최대 매칭 (ko 인덱스 → orig 인덱스) DP."""
+    m = len(ko)
+    n = len(orig)
+    if m == 0 or n == 0:
+        return []
+    dp = [[0.0] * (n + 1) for _ in range(m + 1)]
+    choice = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(1, m + 1):
+        ko_time = ko[i - 1]["time"]
+        row = dp[i]
+        prev_row = dp[i - 1]
+        choice_row = choice[i]
+        for j in range(1, n + 1):
+            best = prev_row[j]
+            picked = 2  # ko 큐 건너뜀
+            if row[j - 1] > best:
+                best = row[j - 1]
+                picked = 3  # 원문 줄 건너뜀
+            err = abs(ko_time - (orig[j - 1]["time"] + dt))
+            if err <= tolerance:
+                reward = 1.0 + (1.0 - err / tolerance) * 0.5
+                cand = prev_row[j - 1] + reward
+                if cand > best + 1e-9:
+                    best = cand
+                    picked = 1
+            row[j] = best
+            choice_row[j] = picked
+    pairs: List[Tuple[int, int]] = []
+    i, j = m, n
+    while i > 0 and j > 0:
+        picked = choice[i][j]
+        if picked == 1:
+            pairs.append((i - 1, j - 1))
+            i -= 1
+            j -= 1
+        elif picked == 2:
+            i -= 1
+        elif picked == 3:
+            j -= 1
+        else:
+            break
+    pairs.reverse()
+    return pairs
+
+
+def pair_original_with_ko_cc(
+    original_lines: Sequence[Dict[str, Any]],
+    ko_lines: Sequence[Dict[str, Any]],
+    *,
+    title: Any = "",
+    artist: Any = "",
+    header_names: Optional[Sequence[Any]] = None,
+    tolerance: float = YT_CC_PAIR_TIME_TOLERANCE_SECONDS,
+) -> List[Dict[str, Any]]:
+    """Bot UI 17.2: ko 수동 자막(0.00초 타임스탬프)에 외부 원문 싱크 가사를 offset 정렬로 짝지어
+    `[{time: ko_time, text: orig_text, tr: ko_text}]` 를 만든다.
+
+    - ko 큐 시각은 그대로 유지한다 (유튜브 수동 자막 0.00초 싱크).
+    - 원문 머리줄(제목 · 가수 · 크레딧)은 먼저 걷어 낸다.
+    - 곡 시작이 2~5초 달라도 median 이동량(dt) 과 순서 지키기 DP 로 맞춘다.
+    - 매칭이 부족하면(비율 < YT_CC_PAIR_MIN_MATCH_RATIO) 빈 목록 → 호출부가 ko 자막 단독으로 폴백.
+    """
+    ko: List[Dict[str, Any]] = []
+    for item in ko_lines or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        raw_time = item.get("time", item.get("start"))
+        if not text or raw_time is None or isinstance(raw_time, bool):
+            continue
+        try:
+            stamp = float(raw_time)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(stamp):
+            continue
+        ko.append({"time": round(max(0.0, stamp), 3), "text": text})
+    ko.sort(key=lambda line: line["time"])
+    if not ko:
+        return []
+    orig = _strip_youtube_cc_original_headers(
+        original_lines, title=title, artist=artist, header_names=header_names
+    )
+    if not orig:
+        return []
+    tol = max(0.25, float(tolerance or YT_CC_PAIR_TIME_TOLERANCE_SECONDS))
+    candidates: Set[float] = set()
+    for i in range(min(len(ko), 5)):
+        for j in range(min(len(orig), 10)):
+            candidates.add(round(ko[i]["time"] - orig[j]["time"], 3))
+    for i in range(max(0, len(ko) - 5), len(ko)):
+        for j in range(max(0, len(orig) - 10), len(orig)):
+            candidates.add(round(ko[i]["time"] - orig[j]["time"], 3))
+    if len(ko) == len(orig):
+        candidates.add(
+            round(_yt_cc_median([ko[i]["time"] - orig[i]["time"] for i in range(len(ko))]), 3)
+        )
+    ranked = sorted(
+        candidates,
+        key=lambda dt: _yt_cc_offset_support(orig, ko, dt, tol),
+        reverse=True,
+    )[:6]
+    best_pairs: List[Tuple[int, int]] = []
+    best_key: Tuple[int, float] = (-1, float("-inf"))
+    for dt in ranked:
+        pairs = _yt_cc_align_monotonic(orig, ko, dt, tol)
+        used_dt = dt
+        if pairs:
+            used_dt = round(_yt_cc_median([ko[i]["time"] - orig[j]["time"] for i, j in pairs]), 3)
+            pairs = _yt_cc_align_monotonic(orig, ko, used_dt, tol)
+        if not pairs:
+            continue
+        error_sum = sum(abs(ko[i]["time"] - (orig[j]["time"] + used_dt)) for i, j in pairs)
+        score_key = (len(pairs), -error_sum)
+        if score_key > best_key:
+            best_key = score_key
+            best_pairs = pairs
+    required = _yt_cc_min_matched_lines(len(ko))
+    if len(best_pairs) < required:
+        return []
+    matched = {i: j for i, j in best_pairs}
+    result: List[Dict[str, Any]] = []
+    for i, cue in enumerate(ko):
+        j = matched.get(i)
+        if j is None:
+            result.append({"time": cue["time"], "text": cue["text"]})
+            continue
+        orig_text = str(orig[j]["text"]).strip()
+        line: Dict[str, Any] = {"time": cue["time"], "text": orig_text}
+        if _normalize_lyrics_echo(orig_text) != _normalize_lyrics_echo(cue["text"]):
+            line["tr"] = cue["text"]
+        result.append(line)
+    return result
+
+
+def merge_youtube_cc_ko_with_original(
+    cc_payload: Dict[str, Any],
+    original_payload: Dict[str, Any],
+    *,
+    title: Any = "",
+    artist: Any = "",
+    header_names: Optional[Sequence[Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Bot UI 17.2: ko 수동 자막 단독 결과 + 외부 원문 싱크 가사 → 원문(큰 글씨) + 사람 한국어 번역(tr) 결합.
+
+    - 한국어 원곡(LRCLIB · NetEase · QQ 주 언어가 ko)은 절대 건드리지 않는다 (None).
+    - 원문이 외국어(ja · en · zh-CN) 이거나 제목이 일본어·외국어 표기일 때만 결합한다.
+    - 결합 결과는 `source: "youtube-cc"` · `translation_provider: "youtube-cc"` · `translated: True`.
+    """
+    if not _is_youtube_cc_ko_only_payload(cc_payload):
+        return None
+    if not isinstance(original_payload, dict) or not original_payload.get("found"):
+        return None
+    if not original_payload.get("synced"):
+        return None
+    orig_lines = original_payload.get("lines")
+    if not isinstance(orig_lines, list) or not orig_lines:
+        return None
+    orig_lang = _lyrics_lines_primary_language(orig_lines)
+    if orig_lang == "ko":
+        return None
+    title_foreign = lyrics_title_looks_japanese_or_foreign(title)
+    if orig_lang not in ("ja", "en", "zh-CN") and not title_foreign:
+        return None
+    ko_lines = cc_payload.get("lines")
+    if not isinstance(ko_lines, list) or not ko_lines:
+        return None
+    paired = pair_original_with_ko_cc(
+        orig_lines, ko_lines, title=title, artist=artist, header_names=header_names
+    )
+    if not paired:
+        return None
+    matched = sum(1 for line in paired if str(line.get("tr") or "").strip())
+    if matched < _yt_cc_min_matched_lines(len(ko_lines)):
+        return None
+    plain = "\n".join(str(line.get("text") or "") for line in paired)
+    detected = orig_lang if orig_lang in ("ja", "en", "zh-CN") else detect_lyrics_language(plain)
+    return {
+        "ok": True,
+        "found": True,
+        "synced": True,
+        "lines": paired,
+        "plain": plain,
+        "source": "youtube-cc",
+        "duration": cc_payload.get("duration") or original_payload.get("duration"),
+        "cc_lang": cc_payload.get("cc_lang") or "ko",
+        "detected_lang": detected,
+        "translated": True,
+        "target_lang": LYRICS_TRANSLATE_TARGET,
+        "translation_provider": "youtube-cc",
+        "hybrid_original_source": str(original_payload.get("source") or ""),
+    }
 
 
 def _yt_cc_pick_subtitle_format(subtitles: Any, lang: str) -> Dict[str, str]:
@@ -6382,9 +6840,10 @@ def _youtube_cc_probe_subtitles(video_id: str) -> Dict[str, Dict[str, str]]:
 
     Bot UI 16.8: Piped API 가 실패했을 때 쓰는 2차 폴백이다. 자동 생성 자막(automatic_captions)은
     음성 인식이라 가사로 쓰지 않는다.
-    Bot UI 17.1: yt-dlp 를 가벼운 옵션(--dump-single-json --skip-download --no-warnings 와 같은 경량 경로)으로 부르고,
+    Bot UI 17.1/17.2: yt-dlp 를 가벼운 옵션(--dump-single-json --skip-download --no-warnings 와 같은 경량 경로)으로 부르고,
     기본 클라이언트가 실패하거나 막히면(예외 · 빈 자막) `--extractor-args youtube:player_client=visionos` 로
     한 번 더 시도한다 (성빈 님 S22+ Termux 에서 visionos player API JSON 이 정상 추출되는 것을 확인).
+    Bot UI 17.2: 호출부 상한을 14.0초로 늘려 S22+ Termux 실측 9~12초 추출도 놓치지 않는다.
     실패하면 한 줄 경고를 남기고 빈 dict.
     """
     try:
@@ -6593,8 +7052,8 @@ async def fetch_youtube_cc_lyrics(
 ) -> Dict[str, Any]:
     """Bot UI 16.6/16.9/17.1: YouTube 수동 자막(CC)으로 싱크 가사를 찾는다 — 사람이 올린 원문 + 한국어 번역.
 
-    1) Bot UI 16.8/17.1: Piped API(/streams/<id>, 2.0초)로 수동 자막 목록을 먼저 읽고, 실패·예외·수동 자막 없음이면
-       **즉시** yt-dlp(8초 · 기본 클라이언트 실패 시 youtube:player_client=visionos 재시도)로 폴백한다
+    1) Bot UI 16.8/17.1/17.2: Piped API(/streams/<id>, 2.0초)로 수동 자막 목록을 먼저 읽고, 실패·예외·수동 자막 없음이면
+       **즉시** yt-dlp(14초 · 기본 클라이언트 실패 시 youtube:player_client=visionos 재시도)로 폴백한다
        (자동 생성 자막 automatic_captions / autoGenerated: True 는 쓰지 않는다).
        Bot UI 17.1: fetch_lyrics 는 ytdlp_fallback=True 로 불러 폰 Termux 에서 직접 수동 자막을 추출한다
        (성빈 님 S22+ Termux 의 yt-dlp 가 실제로 ko 수동 자막을 추출하는 것을 확인).
@@ -6602,7 +7061,7 @@ async def fetch_youtube_cc_lyrics(
        (`translation_provider: "youtube-cc"` — 기계 번역을 거치지 않는다).
     3) ko 만 있으면 ko 자막만, 원문만 있으면 원문 자막만 싱크 가사로 돌려준다 (번역은 [번역] 토글 때만).
     성공하면 어느 쪽(Piped / yt-dlp)에서 자막을 얻었는지 한 줄 정보 로그로 남긴다.
-    실패·자막 없음·타임아웃(전체 ≤12초)은 예외 없이 `{ok: True, found: False, source: "youtube-cc"}` 로 끝난다.
+    실패·자막 없음·타임아웃(전체 ≤18초)은 예외 없이 `{ok: True, found: False, source: "youtube-cc"}` 로 끝난다.
     결과는 영상 ID별 LRU 캐시(최대 40개 · 찾음 6시간 · 없음 30분 — 타임아웃·예외로 실패한 경우는 기억하지 않는다)에 기억한다.
     """
     vid = extract_youtube_video_id(video_id)
@@ -6617,7 +7076,7 @@ async def fetch_youtube_cc_lyrics(
 
     async def _work() -> Dict[str, Any]:
         nonlocal cc_degraded
-        # Bot UI 16.8/17.1: Piped 경량 조회(2.0초) 먼저 → 실패·예외·수동 자막 없음이면 즉시 yt-dlp 폴백(8초)
+        # Bot UI 16.8/17.1/17.2: Piped 경량 조회(2.0초) 먼저 → 실패·예외·수동 자막 없음이면 즉시 yt-dlp 폴백(14초)
         via = "piped"
         try:
             subtitles = await _youtube_cc_probe_subtitles_piped(vid)
