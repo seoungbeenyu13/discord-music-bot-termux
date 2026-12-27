@@ -536,7 +536,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v16.8" in page
+        assert "v16.9" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -623,7 +623,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 16.8"
+        assert payload["version"] == "Bot UI 16.9"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -776,7 +776,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 16.8"
+        assert payload["version"] == "Bot UI 16.9"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -840,7 +840,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v16.8" in page
+        assert "Bot UI" in page and "v16.9" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1035,7 +1035,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
     assert payload["low_battery_warning"] is False
     assert "low_battery_pct" not in payload
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 16.8"
+    assert payload["version"] == "Bot UI 16.9"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2225,7 +2225,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 16.8",
+        "Bot UI 16.9",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2244,7 +2244,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 16.8",
+        "Bot UI 16.9",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2465,7 +2465,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 16.8"
+        assert body["status"]["version"] == "Bot UI 16.9"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -3162,7 +3162,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "16.8"
+    assert stages[-1]["version"] == "16.9"
     assert bot.restart_calls == 1
 
 
@@ -3223,70 +3223,86 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        # Bot UI 16.8: 최신 16.8 항목이 맨 위에 온다 — 고해상도 실키 보케 블러 · 2패스 블러 · Piped 자막 조회
-        assert entries[0]["version"] == "16.8"
-        assert entries[0]["id"] == "v16.8"
-        assert entries[0]["title"].startswith("[Bot UI 16.8]")
-        assert "블러" in entries[0]["title"] and "자막" in entries[0]["title"]
-        assert any("640×360" in c and "고화질" in c for c in entries[0]["changes"])
-        assert any("1280×720" in c and "960×540" in c and "0.92" in c for c in entries[0]["changes"])
-        assert any("WebP" in c and "JPEG" in c for c in entries[0]["changes"])
-        assert any("두 번" in c and "가장자리" in c for c in entries[0]["changes"])
-        assert any("36픽셀" in c for c in entries[0]["changes"])
-        assert any("뮤직 대시보드" in c and "전체화면" in c for c in entries[0]["changes"])
-        assert any("Piped" in c and "3.5초" in c for c in entries[0]["changes"])
-        assert any("Piped" in c and "6초" in c and "경고" in c for c in entries[0]["changes"])
+        # Bot UI 16.9: 최신 16.9 항목이 맨 위에 온다 — 모든 유튜브 영상 수동 자막(CC) 무조건 1순위 · 제미나이 가사 번역 안정화
+        assert entries[0]["version"] == "16.9"
+        assert entries[0]["id"] == "v16.9"
+        assert entries[0]["title"].startswith("[Bot UI 16.9]")
+        assert "자막" in entries[0]["title"] and "번역" in entries[0]["title"]
+        assert any("수동 자막" in c and "먼저" in c for c in entries[0]["changes"])
+        assert any("3.5초" in c and "가사 검색" in c for c in entries[0]["changes"])
+        assert any("세로줄" in c and "괄호" in c for c in entries[0]["changes"])
+        assert any("8192" in c for c in entries[0]["changes"])
+        assert any("둘로 나눠" in c and "제미나이" in c for c in entries[0]["changes"])
+        assert any("자동 생성 자막" in c for c in entries[0]["changes"])
+        assert any("HTTP 429" in c and "경고" in c for c in entries[0]["changes"])
+        assert any("Termux" in c and "폴백 경고" in c for c in entries[0]["changes"])
         assert entries[0]["date"] == "2026-12-27"
         assert entries[0]["tag"] == "업데이트" and entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 8
-        # Bot UI 16.7: 두 번째 항목 — 배경 블러 매끄럽게 · 유튜브 자막 보강 · 가사 번역 말투 통일 · 로딩 속도
-        assert entries[1]["version"] == "16.7"
-        assert entries[1]["id"] == "v16.7"
-        assert entries[1]["title"].startswith("[Bot UI 16.7]")
-        assert "블러" in entries[1]["title"] and "번역" in entries[1]["title"]
-        assert any("브라우저" in c and "검게" in c for c in entries[1]["changes"])
-        assert any("30퍼센트" in c and "부드럽" in c for c in entries[1]["changes"])
-        assert any("대시보드" in c and "똑같" in c for c in entries[1]["changes"])
-        assert any("깜빡이지" in c for c in entries[1]["changes"])
-        assert any("모바일" in c and "버튼" in c for c in entries[1]["changes"])
-        assert any("지역 표기" in c for c in entries[1]["changes"])
-        assert any("크레딧" in c for c in entries[1]["changes"])
-        assert any("존댓말" in c and "반말" in c for c in entries[1]["changes"])
-        assert any("취소" in c and "가사" in c for c in entries[1]["changes"])
-        assert any("영상 번호" in c for c in entries[1]["changes"])
+        # Bot UI 16.8: 최신 16.8 항목이 맨 위에 온다 — 고해상도 실키 보케 블러 · 2패스 블러 · Piped 자막 조회
+        assert entries[1]["version"] == "16.8"
+        assert entries[1]["id"] == "v16.8"
+        assert entries[1]["title"].startswith("[Bot UI 16.8]")
+        assert "블러" in entries[1]["title"] and "자막" in entries[1]["title"]
+        assert any("640×360" in c and "고화질" in c for c in entries[1]["changes"])
+        assert any("1280×720" in c and "960×540" in c and "0.92" in c for c in entries[1]["changes"])
+        assert any("WebP" in c and "JPEG" in c for c in entries[1]["changes"])
+        assert any("두 번" in c and "가장자리" in c for c in entries[1]["changes"])
+        assert any("36픽셀" in c for c in entries[1]["changes"])
+        assert any("뮤직 대시보드" in c and "전체화면" in c for c in entries[1]["changes"])
+        assert any("Piped" in c and "3.5초" in c for c in entries[1]["changes"])
+        assert any("Piped" in c and "6초" in c and "경고" in c for c in entries[1]["changes"])
         assert entries[1]["date"] == "2026-12-27"
         assert entries[1]["tag"] == "업데이트" and entries[1]["custom"] is False
         assert len(entries[1]["changes"]) >= 8
-        # Bot UI 16.6: 세 번째 항목 — 유튜브 수동 자막 가사 · 썸네일 프록시 · 제미나이 기본 모델
-        assert entries[2]["version"] == "16.6"
-        assert entries[2]["id"] == "v16.6"
-        assert entries[2]["title"].startswith("[Bot UI 16.6]")
-        assert "자막" in entries[2]["title"] and "번역" in entries[2]["title"]
-        assert any("유튜브" in c and "수동 자막" in c for c in entries[2]["changes"])
-        assert any("사람" in c and "한국어 번역" in c for c in entries[2]["changes"])
-        assert any("썸네일 프록시" in c and "블러" in c for c in entries[2]["changes"])
-        assert any("저사양" in c and "안내" in c for c in entries[2]["changes"])
-        assert any("gemini-3.8-flash" in c for c in entries[2]["changes"])
+        # Bot UI 16.7: 두 번째 항목 — 배경 블러 매끄럽게 · 유튜브 자막 보강 · 가사 번역 말투 통일 · 로딩 속도
+        assert entries[2]["version"] == "16.7"
+        assert entries[2]["id"] == "v16.7"
+        assert entries[2]["title"].startswith("[Bot UI 16.7]")
+        assert "블러" in entries[2]["title"] and "번역" in entries[2]["title"]
+        assert any("브라우저" in c and "검게" in c for c in entries[2]["changes"])
+        assert any("30퍼센트" in c and "부드럽" in c for c in entries[2]["changes"])
+        assert any("대시보드" in c and "똑같" in c for c in entries[2]["changes"])
+        assert any("깜빡이지" in c for c in entries[2]["changes"])
+        assert any("모바일" in c and "버튼" in c for c in entries[2]["changes"])
+        assert any("지역 표기" in c for c in entries[2]["changes"])
+        assert any("크레딧" in c for c in entries[2]["changes"])
+        assert any("존댓말" in c and "반말" in c for c in entries[2]["changes"])
+        assert any("취소" in c and "가사" in c for c in entries[2]["changes"])
+        assert any("영상 번호" in c for c in entries[2]["changes"])
         assert entries[2]["date"] == "2026-12-27"
         assert entries[2]["tag"] == "업데이트" and entries[2]["custom"] is False
         assert len(entries[2]["changes"]) >= 8
-        # Bot UI 16.5: 네 번째 항목 — 한국어 곡명 영문 제목 자동 재검색 · 가사 없음 안내 가운데 정렬
-        assert entries[3]["version"] == "16.5"
-        assert entries[3]["id"] == "v16.5"
-        assert entries[3]["title"].startswith("[Bot UI 16.5]")
-        assert "가사" in entries[3]["title"] and "검색" in entries[3]["title"]
-        assert any("한국어 곡명" in c and "영어" in c and "다시 검색" in c for c in entries[3]["changes"])
-        assert any("24시간" in c and "번역" in c for c in entries[3]["changes"])
-        assert any("I'll" in c and "arrest you" in c for c in entries[3]["changes"])
-        assert any("6초" in c and "다른 곡" in c for c in entries[3]["changes"])
-        assert any("괄호" in c and "영문 제목" in c for c in entries[3]["changes"])
-        assert any("가운데" in c and "안내 문구" in c for c in entries[3]["changes"])
-        assert any("헤더" in c and "한 줄" in c for c in entries[3]["changes"])
+        # Bot UI 16.6: 세 번째 항목 — 유튜브 수동 자막 가사 · 썸네일 프록시 · 제미나이 기본 모델
+        assert entries[3]["version"] == "16.6"
+        assert entries[3]["id"] == "v16.6"
+        assert entries[3]["title"].startswith("[Bot UI 16.6]")
+        assert "자막" in entries[3]["title"] and "번역" in entries[3]["title"]
+        assert any("유튜브" in c and "수동 자막" in c for c in entries[3]["changes"])
+        assert any("사람" in c and "한국어 번역" in c for c in entries[3]["changes"])
+        assert any("썸네일 프록시" in c and "블러" in c for c in entries[3]["changes"])
+        assert any("저사양" in c and "안내" in c for c in entries[3]["changes"])
+        assert any("gemini-3.8-flash" in c for c in entries[3]["changes"])
         assert entries[3]["date"] == "2026-12-27"
         assert entries[3]["tag"] == "업데이트" and entries[3]["custom"] is False
-        assert len(entries[3]["changes"]) >= 7
-        # 이 아래는 16.3 · 16.2 이전부터 쓰던 순서 그대로 — 16.8 · 16.7 · 16.6 · 16.5 · 16.4 항목 다섯 개가 맨 위에 더해진 만큼 건너뛴다
-        entries = [e for e in entries[4:] if e.get("version") not in ("16.4", "16.3")]
+        assert len(entries[3]["changes"]) >= 8
+        # Bot UI 16.5: 네 번째 항목 — 한국어 곡명 영문 제목 자동 재검색 · 가사 없음 안내 가운데 정렬
+        assert entries[4]["version"] == "16.5"
+        assert entries[4]["id"] == "v16.5"
+        assert entries[4]["title"].startswith("[Bot UI 16.5]")
+        assert "가사" in entries[4]["title"] and "검색" in entries[4]["title"]
+        assert any("한국어 곡명" in c and "영어" in c and "다시 검색" in c for c in entries[4]["changes"])
+        assert any("24시간" in c and "번역" in c for c in entries[4]["changes"])
+        assert any("I'll" in c and "arrest you" in c for c in entries[4]["changes"])
+        assert any("6초" in c and "다른 곡" in c for c in entries[4]["changes"])
+        assert any("괄호" in c and "영문 제목" in c for c in entries[4]["changes"])
+        assert any("가운데" in c and "안내 문구" in c for c in entries[4]["changes"])
+        assert any("헤더" in c and "한 줄" in c for c in entries[4]["changes"])
+        assert entries[4]["date"] == "2026-12-27"
+        assert entries[4]["tag"] == "업데이트" and entries[4]["custom"] is False
+        assert len(entries[4]["changes"]) >= 7
+        # 이 아래는 16.3 · 16.2 이전부터 쓰던 순서 그대로 — 16.9 · 16.8 · 16.7 · 16.6 · 16.5 · 16.4 항목 여섯 개가 맨 위에 더해진 만큼 건너뛴다
+        entries = [e for e in entries[5:] if e.get("version") not in ("16.4", "16.3")]
         # Bot UI 16.2: 두 번째 항목 — 시적인 가사 번역 · 다른 가사 후보 · 폴드 검색 겹침 수정
         assert entries[0]["version"] == "16.2"
         assert entries[0]["id"] == "v16.2"
@@ -3594,7 +3610,7 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "16.8"
+        assert body["latest_version"] == "16.9"
 
     run_with_client(server, scenario)
 
@@ -4025,7 +4041,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
         assert 'href="/api/auth/login"' in gate
         assert "Discord로 로그인" in gate
         assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
-        assert "리마인" in gate and "v16.8" in gate
+        assert "리마인" in gate and "v16.9" in gate
         assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
         assert 'id="login-theme-toggle"' in gate
         assert "다크" in gate and "라이트" in gate
@@ -10699,13 +10715,13 @@ def test_sanitize_changelog_text_strips_markdown_and_changelog_recent_entries_ar
     assert web_dashboard.sanitize_changelog_text(None) == ""
     assert web_dashboard.sanitize_changelog_text("여러    칸   공백") == "여러 칸 공백"
 
-    # 2) CHANGELOG.json 최근 항목(16.8 ~ 13.5)은 평문 한국어만 — ** · ` · CSS 조각 · 함수 이름 없음
+    # 2) CHANGELOG.json 최근 항목(16.9 ~ 13.5)은 평문 한국어만 — ** · ` · CSS 조각 · 함수 이름 없음
     root = Path(web_dashboard.__file__).resolve().parent
     data = _json.loads((root / "CHANGELOG.json").read_text(encoding="utf-8"))
     recent = [e for e in data["entries"] if e.get("version") in {
-        "16.8", "16.7", "16.6", "16.5", "16.4", "16.3", "16.2", "16.1", "16.0", "15.5", "15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5"
+        "16.9", "16.8", "16.7", "16.6", "16.5", "16.4", "16.3", "16.2", "16.1", "16.0", "15.5", "15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5"
     }]
-    assert len(recent) == 22
+    assert len(recent) == 23
     for entry in recent:
         blob = entry["title"] + "\n" + entry.get("summary", "") + "\n" + "\n".join(entry.get("changes") or [])
         for forbidden in ("**", "`", "html[", "data-fold-rail", "fetch_lyrics", "@media", "px;", "{", "}", "();"):
@@ -10839,7 +10855,7 @@ def test_dashboard_15_5_fold_player_bar_scroll_hide_readout_rail_scrub_and_pill_
     fold_end = "/* ── 휴대폰 (≤ 640px)"
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=auth, bot_name="리마인")
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
         before_fold = page.split(fold_head, 1)[0]
         mobile_css = page.split(fold_end, 1)[1]
@@ -10914,7 +10930,7 @@ def test_dashboard_15_5_fold_player_bar_scroll_hide_readout_rail_scrub_and_pill_
 
 
 def test_dashboard_15_5_fold_player_bar_scroll_hide_and_rail_scrub_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(),
         "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.0", "last_seen": None},
@@ -11440,7 +11456,7 @@ def test_dashboard_16_0_lyrics_translate_api_and_endpoint(tmp_path, monkeypatch)
 
 
 def test_dashboard_16_0_lyrics_translation_frontend_toggle_and_tr_lines_smoke():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     translated_mock = {
         "ok": True, "found": True, "synced": True, "source": "netease",
         "translated": True, "target_lang": "ko", "detected_lang": "ja",
@@ -11519,7 +11535,7 @@ def test_dashboard_16_0_lyrics_translation_frontend_toggle_and_tr_lines_smoke():
 
 
 def test_dashboard_16_0_lyrics_bg_blur_and_dim_sliders_independent_smoke():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
 
     # 1) 마크업 — ⚙️ 설정 › 가사 스타일 안에 가사 배경 블러(52%) · 가사 배경 진하기(45%)
     right_col = page.split('<div class="settings-col">', 2)[2].split('<div class="settings-section">\n    <h3>계정</h3>', 1)[0]
@@ -11539,7 +11555,7 @@ def test_dashboard_16_0_lyrics_bg_blur_and_dim_sliders_independent_smoke():
     assert "function lyricsBgBlurPx()" in page
 
     idle_mock = {
-        "/api/status": _smoke_status_payload("Bot UI 16.8"),
+        "/api/status": _smoke_status_payload("Bot UI 16.9"),
         "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.0", "last_seen": None},
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=idle_mock)
@@ -11646,7 +11662,7 @@ def test_dashboard_16_0_ambient_static_no_drift_and_idle_hides_ambient():
     import esprima
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=auth, bot_name="리마인")
         style = page.split("<style>", 1)[1].split("</style>", 1)[0]
 
         # 1) 앰비언트 배경은 고정(fixed) 레이어 — transform: none · animation: none (드리프트 0)
@@ -11704,7 +11720,7 @@ def test_dashboard_16_0_ambient_static_no_drift_and_idle_hides_ambient():
             esprima.parseScript(script)
 
     # 6) QuickJS — 탭 숨김 → 즉시 data-idle · 타이머 정지 / 복귀 → 해제 · 폴링·가사 틱 재개 · 상태 동기화
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
         "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.0", "last_seen": None},
@@ -11746,7 +11762,7 @@ def test_dashboard_16_0_ambient_static_no_drift_and_idle_hides_ambient():
 
 
 def test_dashboard_16_0_uptime_bars_fold_swipe_zindex_mobile_scroll_and_autoscroll_smoke():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     fold_head = "@media (min-width: 641px) and (max-width: 1024px) {"
     fold_end = "/* ── 휴대폰 (≤ 640px)"
     fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
@@ -11842,7 +11858,7 @@ def test_dashboard_16_0_uptime_bars_fold_swipe_zindex_mobile_scroll_and_autoscro
 
 def test_dashboard_16_0_settings_modal_scroll_logout_and_fold_bottom_no_dead_strip():
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=auth, bot_name="리마인")
         fold_head = "@media (min-width: 641px) and (max-width: 1024px) {"
         fold_end = "/* ── 휴대폰 (≤ 640px)"
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
@@ -11888,9 +11904,9 @@ def test_dashboard_16_0_settings_modal_scroll_logout_and_fold_bottom_no_dead_str
         assert "bottom: calc(var(--player-h, 72px) + 10px);" in rail_shell
 
     # 4) QuickJS — 가라데이션 값 실시간 반영 · 기본값 리셋 · 퍼스널 스토리지 복원
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     idle_mock = {
-        "/api/status": _smoke_status_payload("Bot UI 16.8"),
+        "/api/status": _smoke_status_payload("Bot UI 16.9"),
         "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.0", "last_seen": None},
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=idle_mock)
@@ -11919,7 +11935,7 @@ def test_dashboard_16_1_fold_search_button_and_pill_visible_above_drawer():
     fold_end = "/* ── Bot UI 15.1: 데스크톱·폴드(>640px)"
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=auth, bot_name="리마인")
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
 
         # 1) 16.0 회귀 픽스 — 검색 위젯(z 45)이 드로어(z 40) · 딤 배경(z 30)보다 항상 위에 있다
@@ -11974,10 +11990,10 @@ def test_dashboard_16_1_fold_search_button_and_pill_visible_above_drawer():
             esprima.parseScript(script)
 
     # 4) QuickJS — 접힌 레일에서 🔍 클릭 → 드로어 열림 · 검색 제출 → 결과 표시
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
         "/api/search": {
             "ok": True,
@@ -12007,7 +12023,7 @@ def test_dashboard_16_1_fold_search_button_and_pill_visible_above_drawer():
 
 
 def test_dashboard_16_3_lyrics_offset_controls_removed_and_legacy_storage_ignored_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     music_panel = page.split('id="panel-music"', 1)[1].split("</section>", 1)[0]
 
     # 1) Bot UI 16.6: 수동 가사 싱크 조절(− · 0.0s · +)은 인라인 헤더 · 전체화면 헤더 · 배경 팝오버 어디에도 없다
@@ -12031,7 +12047,7 @@ def test_dashboard_16_3_lyrics_offset_controls_removed_and_legacy_storage_ignore
 
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
         "/api/action": {"ok": True, "action": "seek", "message": "위치를 옮겼어요."},
     }
@@ -12085,7 +12101,7 @@ def test_dashboard_16_3_lyrics_offset_controls_removed_and_legacy_storage_ignore
 
 
 def test_dashboard_16_1_fullscreen_lyrics_bg_popover_sliders_sync_and_close_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     music_panel = page.split('id="panel-music"', 1)[1].split("</section>", 1)[0]
     fs_head = music_panel.split('id="lyrics-fs-head"', 1)[1].split("</div>\n          <p", 1)[0]
 
@@ -12115,7 +12131,7 @@ def test_dashboard_16_1_fullscreen_lyrics_bg_popover_sliders_sync_and_close_quic
     payload["player"]["current"]["thumbnail"] = "https://example.com/art1.jpg"
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock)
@@ -12624,7 +12640,7 @@ def test_lyrics_16_2_alternate_candidates_alt_cycling_and_api(tmp_path, monkeypa
 
 
 def test_dashboard_16_2_lyrics_echo_scroll_grace_tick_and_alt_popover_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     mixed = {
         "ok": True, "found": True, "synced": True, "source": "netease",
         "translated": True, "target_lang": "ko", "detected_lang": "en",
@@ -12637,7 +12653,7 @@ def test_dashboard_16_2_lyrics_echo_scroll_grace_tick_and_alt_popover_quickjs():
     }
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": mixed,
     }
 
@@ -12752,7 +12768,7 @@ def test_dashboard_16_2_lyrics_echo_scroll_grace_tick_and_alt_popover_quickjs():
     }
     ctx2, errors2 = _run_dashboard_boot_in_quickjs(page, mock_responses={
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": plain_mock,
     })
     assert errors2 == [], f"boot threw: {errors2}"
@@ -12767,7 +12783,7 @@ def test_dashboard_16_2_fold_topbar_stacking_and_performance_diet_css():
     fold_end = "/* ── Bot UI 15.1: 데스크톱·폴드(>640px)"
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=auth, bot_name="리마인")
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
 
         # 1) 폴드 .topbar — flex 자식의 z-index: 25 겹침 문맥을 z-index: auto 로 없앤다 (21862.jpg 픽스)
@@ -12850,12 +12866,12 @@ def test_dashboard_16_2_fold_topbar_stacking_and_performance_diet_css():
 
 
 def test_dashboard_16_2_fullscreen_lyrics_bg_layer_dim_blur_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     payload = _lyrics_playing_status_payload(position=1.2)
     payload["player"]["current"]["thumbnail"] = "https://i.ytimg.com/vi/abc/maxresdefault.jpg"
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     # 폴드 펼침 화면(900px) — .content .card 의 backdrop-filter 가 전체화면 패널에 남던 상황
@@ -13106,7 +13122,7 @@ def test_dashboard_16_3_fullscreen_centering_scrollbar_header_mobile_spacing_and
     import esprima
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=auth, bot_name="리마인")
 
         # 1) 전체화면 패널 — .card:hover 의 scale/translateY 가 화면 밖으로 밀어 상단 헤더가 반쯤 잘리던 버그
         fs_rule = page.split("#lyrics-panel.lyrics-card.is-fullscreen {", 1)[1].split("}", 1)[0]
@@ -13177,12 +13193,12 @@ def test_dashboard_16_3_fullscreen_centering_scrollbar_header_mobile_spacing_and
 
 
 def test_dashboard_16_3_fullscreen_lite_bg_raw_idle_freeze_and_glass_zero_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     payload = _lyrics_playing_status_payload(position=1.2)
     payload["player"]["current"]["thumbnail"] = "https://i.ytimg.com/vi/abc/hq.jpg"
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     thumb = "https://i.ytimg.com/vi/abc/hq.jpg"
@@ -13441,7 +13457,7 @@ def test_lyrics_16_4_artist_name_is_never_a_standalone_title_candidate():
 
 
 def test_dashboard_16_4_search_add_pointerdown_race_guard_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     # 1) 정적 보호 코드 — 패널 · 버튼 pointerdown/mousedown 에서 preventDefault + stopPropagation · 미룬 닫기(150ms)
     assert "function markInsideSearchPointer()" in page
     assert "function finishInsideSearchPointer()" in page
@@ -13457,7 +13473,7 @@ def test_dashboard_16_4_search_add_pointerdown_race_guard_quickjs():
     payload["user_voice_channel_id"] = "10"
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
         "/api/search": {
             "ok": True,
@@ -13527,7 +13543,7 @@ def test_dashboard_16_4_search_add_pointerdown_race_guard_quickjs():
 
 
 def test_dashboard_16_4_lyrics_bg_dim_inverted_blur_tiers_and_adaptive_ink_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
 
     # 1) 마크업 · 상수 — 진하기 기본 45%(스크림 0.55) · Bot UI 16.8: 전체화면 가사 배경도 대시보드와 같은 티어·블러 공식
     assert 'id="lyrics-fs-dim-slider" min="0" max="100" step="1" value="45" aria-label="가사 배경 진하기"' in page
@@ -13558,7 +13574,7 @@ def test_dashboard_16_4_lyrics_bg_dim_inverted_blur_tiers_and_adaptive_ink_quick
     payload["player"]["current"]["thumbnail"] = "https://i.ytimg.com/vi/abc/maxresdefault.jpg"
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -13856,7 +13872,7 @@ def test_lyrics_16_5_english_title_auto_fallback_matches_youre_under_arrest(monk
 
 def test_dashboard_16_5_lyrics_empty_and_status_center_below_header_css():
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=auth, bot_name="리마인")
 
         # 1) 헤더는 카드 맨 위 한 줄 고정 (flex: 0 0 auto; width: 100%;)
         head_rule = _css_rule(page, ".lyrics-head")
@@ -14001,7 +14017,7 @@ def test_thumb_proxy_cache_lru_and_ttl_bounds():
 
 
 def test_dashboard_16_6_thumb_proxy_routing_fallback_and_lite_hint_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
 
     # 1) 정적 검사 — same-origin 프록시 라우팅 · 저사양 안내 요소/CSS
     assert 'var THUMB_PROXY_HOSTS = {' in page
@@ -14022,7 +14038,7 @@ def test_dashboard_16_6_thumb_proxy_routing_fallback_and_lite_hint_quickjs():
     payload["player"]["current"]["thumbnail"] = thumb
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -14259,11 +14275,6 @@ Language: ja
 def test_youtube_cc_16_6_priority_selection_fallback_alt_and_api(tmp_path, monkeypatch):
     web_dashboard.clear_lyrics_cache()
     web_dashboard.clear_youtube_cc_cache()
-    # Bot UI 16.8: Piped 경량 조회는 따로 검증한다 — 이 테스트는 yt-dlp 폴백 프로브 경로만 본다
-    async def fake_piped_probe(video_id):
-        return {}
-
-    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles_piped", fake_piped_probe)
     title = "아일릿(ILLIT) - 체포하겠어 (커버)"
     vid = "dQw4w9WgXcQ"
     vtt_ja = """WEBVTT
@@ -14285,10 +14296,18 @@ def test_youtube_cc_16_6_priority_selection_fallback_alt_and_api(tmp_path, monke
     ja_url = "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=ja"
     ko_url = "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=ko"
     probes = []
+    piped_calls = []
 
     def fake_probe(video_id):
         probes.append(video_id)
         return {"ja": {"url": ja_url, "ext": "vtt"}, "ko": {"url": ko_url, "ext": "vtt"}}
+
+    # Bot UI 16.9: fetch_lyrics 는 모든 유튜브 영상에서 Piped 수동 자막을 LRCLIB · NetEase · QQ 와 병렬로 먼저 확인한다
+    async def fake_piped_probe(video_id):
+        piped_calls.append(video_id)
+        return {"ja": {"url": ja_url, "ext": "vtt"}, "ko": {"url": ko_url, "ext": "vtt"}}
+
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles_piped", fake_piped_probe)
 
     async def fake_get_text(url):
         return vtt_ja if url == ja_url else vtt_ko
@@ -14320,7 +14339,8 @@ def test_youtube_cc_16_6_priority_selection_fallback_alt_and_api(tmp_path, monke
     assert result["lines"][0] == {"time": 1.0, "text": "君のことが好きだよ", "tr": "너를 좋아해"}
     assert result["lines"][1]["tr"] == "오늘도 그리고 내일도"
     assert result["translation_provider"] == "youtube-cc" and result["translated"] is True
-    assert probes == [vid]
+    assert piped_calls == [vid]
+    assert probes == []   # Piped 가 찾았으니 yt-dlp 는 부르지 않는다
 
     # 2) translate=1 로 번역을 붙여도 사람 번역을 기계 번역으로 덮어쓰지 않는다
     translate_calls = []
@@ -14335,30 +14355,42 @@ def test_youtube_cc_16_6_priority_selection_fallback_alt_and_api(tmp_path, monke
     assert attached["lines"][0]["tr"] == "너를 좋아해"
     assert translate_calls == []
 
-    # 3) 영상 ID별 LRU 캐시 — 같은 영상은 다시 yt-dlp 프로브를 부르지 않는다
+    # 3) 영상 ID별 LRU 캐시 — 같은 영상은 다시 자막 프로브를 부르지 않는다 (Piped 가 비면 yt-dlp 폴백 경로)
     web_dashboard.clear_youtube_cc_cache()
     probes.clear()
+    piped_calls.clear()
+
+    async def empty_piped_probe(video_id):
+        piped_calls.append(video_id)
+        return {}
+
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles_piped", empty_piped_probe)
     first = asyncio.run(web_dashboard.fetch_youtube_cc_lyrics(vid, duration=200))
     second = asyncio.run(web_dashboard.fetch_youtube_cc_lyrics(vid, duration=200))
     assert first["found"] and second["found"]
     assert first["lines"][0]["tr"] == "너를 좋아해"
     assert probes == [vid]
+    assert piped_calls == [vid]
     assert web_dashboard.youtube_cc_cache_size() == 1
 
-    # 4) 자막이 없으면(수동 자막 0) 조용히 LRCLIB · NetEase · QQ 로 폴백한다
+    # 4) 자막이 없으면(수동 자막 0) 조용히 LRCLIB · NetEase · QQ 로 폴백한다 — yt-dlp 6초는 기다리지 않는다 (추가 지연 0)
     web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
     probes.clear()
+    piped_calls.clear()
     lookup_calls.clear()
     monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles", lambda video_id: (probes.append(video_id) or {}))
     fallback = asyncio.run(web_dashboard.fetch_lyrics(title, "웅키", 200, video_id=vid))
     assert fallback["found"] is True and fallback["source"] == "lrclib"
-    assert probes == [vid]
+    assert piped_calls == [vid]
+    assert probes == []   # Bot UI 16.9: Piped 가 3.5초 안에 자막을 못 주면 yt-dlp 폴백을 기다리지 않는다
     assert lookup_calls, "자막이 없으면 기존 LRCLIB 검색을 시도해야 해요"
 
     # 5) 커버 제목이 아니어도 '다른 가사'(alt=N) 후보에는 YouTube 자막이 포함된다 — 모든 유튜브 영상
     web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
     probes.clear()
-    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles", fake_probe)
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles_piped", fake_piped_probe)
     ranked = asyncio.run(web_dashboard._lookup_all_lyrics_candidates([("Cherish", "ILLIT")], 200, video_id=vid))
     assert [c["source"] for c in ranked][0] == "youtube-cc"
     assert "lrclib" in [c["source"] for c in ranked]
@@ -14370,6 +14402,7 @@ def test_youtube_cc_16_6_priority_selection_fallback_alt_and_api(tmp_path, monke
 
     # 6) HTTP API — GET /api/lyrics?video_id=...&translate=1 이 YouTube 자막 + 사람 번역을 돌려준다
     web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
     probes.clear()
     translate_calls.clear()
     bot = DummyBot(tmp_path)
@@ -14453,11 +14486,11 @@ def test_bot_ui_16_7_csp_allows_blob_images_on_page_and_api(tmp_path):
 
 
 def test_bot_ui_16_7_dashboard_slider_drag_keeps_active_layer_until_bitmap_decodes_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
-    idle = _smoke_status_payload("Bot UI 16.8")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
+    idle = _smoke_status_payload("Bot UI 16.9")
     mock = {
         "/api/status": idle,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -14561,11 +14594,11 @@ def test_bot_ui_16_7_dashboard_slider_drag_keeps_active_layer_until_bitmap_decod
 
 
 def test_bot_ui_16_7_dashboard_and_lyrics_fs_share_same_smooth_blur_pipeline_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
-    idle = _smoke_status_payload("Bot UI 16.8")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
+    idle = _smoke_status_payload("Bot UI 16.9")
     mock = {
         "/api/status": idle,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -14654,7 +14687,7 @@ def test_bot_ui_16_7_dashboard_and_lyrics_fs_share_same_smooth_blur_pipeline_qui
 
 
 def test_bot_ui_16_7_mobile_bg_popover_sits_below_header_and_stays_on_screen_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
 
     # 1) CSS — 모바일·폴드에서는 헤더 두 줄(제목 + 버튼) 아래로 내리고 오른쪽 여백 · 화면 폭 제한
     assert "@media (max-width: 1024px) {" in page
@@ -14669,7 +14702,7 @@ def test_bot_ui_16_7_mobile_bg_popover_sits_below_header_and_stays_on_screen_qui
     payload = _lyrics_playing_status_payload(position=1.2)
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=390)
@@ -14972,11 +15005,11 @@ def test_bot_ui_16_7_gemini_parser_speech_register_korean_skip_and_youtube_cc_pr
 
 
 def test_bot_ui_16_7_lyrics_loading_switch_aborts_old_request_and_clears_stale_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
-    idle = _smoke_status_payload("Bot UI 16.8")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
+    idle = _smoke_status_payload("Bot UI 16.9")
     mock = {
         "/api/status": idle,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
@@ -15069,7 +15102,7 @@ def test_bot_ui_16_8_high_res_ambient_tiers_quality_two_pass_blur_and_webp_stati
     import esprima
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=auth, bot_name="리마인")
         # 1) 티어 해상도·품질 — 240×135 업스케일 제거 · 모두 quality 0.92
         assert 'var AMBIENT_TIER_CRISP = { key: "hd", w: 1280, h: 720, blurScale: 0.55 * (1280 / 960), quality: 0.92 };' in page
         assert 'var AMBIENT_TIER_MID = { key: "md", w: 960, h: 540, blurScale: 0.55, quality: 0.92 };' in page
@@ -15169,10 +15202,10 @@ def _16_8_poll_playing_track(ctx):
 
 
 def test_bot_ui_16_8_high_res_blur_tiers_webp_two_pass_and_pad_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.8", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.9", authenticated=True, bot_name="리마인")
     mock = {
-        "/api/status": _smoke_status_payload("Bot UI 16.8"),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.8", "last_seen": None},
+        "/api/status": _smoke_status_payload("Bot UI 16.9"),
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.9", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
 
@@ -15367,3 +15400,367 @@ def test_bot_ui_16_8_youtube_cc_piped_manual_subtitles_before_ytdlp_and_warning_
     assert failed == {}
     assert any("YouTube 자막 Piped 조회 실패" in r.getMessage() and "RuntimeError" in r.getMessage() for r in caplog.records)
     web_dashboard.clear_youtube_cc_cache()
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 16.9 — 모든 유튜브 영상 수동 자막(CC) 무조건 1순위 · 제미나이 번역 경화
+# ---------------------------------------------------------------------------
+def test_bot_ui_16_9_youtube_cc_unconditional_priority_for_all_titles(monkeypatch):
+    import asyncio as _asyncio
+
+    _clear_lyrics_translate_env(monkeypatch)
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+
+    bug_title = "(4K) 신의 뜻대로 ( 神のまにまに | れるりり) / 텐코 시부키 x 아오쿠모 린"
+    vid = "jNQXAC9IVRw"
+    assert "cover" not in bug_title.lower() and "커버" not in bug_title
+
+    # 1) is_youtube_cc_priority_title — `(원곡 | 작곡가)` · ` / ` · ` x ` 표기도 True
+    for title in (
+        bug_title,
+        "신의 뜻대로 (원곡 | れるりり)",
+        "텐코 시부키 x 아오쿠모 린",
+    ):
+        assert web_dashboard.is_youtube_cc_priority_title(title) is True, title
+    for title in (
+        "ILLIT - Cherish (Official Audio)",
+        "IU - Love wins all",
+        "Taylor Swift - Delicate",
+        "aespa - Whiplash",
+        "discover the light",
+        "deliver me",
+        "",
+        None,
+    ):
+        assert web_dashboard.is_youtube_cc_priority_title(title) is False, title
+
+    # Piped 수동 자막 (autoGenerated == False) — 일본어 원문 + 사람이 만든 한국어 번역
+    ja_url = "https://api.piped.private.coffee/api/timedtext?v=" + vid + "&lang=ja"
+    ko_url = "https://api.piped.private.coffee/api/timedtext?v=" + vid + "&lang=ko"
+    vtt_ja = (
+        "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\n神のまにまに\n\n"
+        "00:00:03.500 --> 00:00:06.000\n八百万の痛みや悲しみから\n"
+    )
+    vtt_ko = (
+        "WEBVTT\n\n00:00:01.100 --> 00:00:03.400\n신의 뜻대로\n\n"
+        "00:00:03.600 --> 00:00:05.900\n팔백만의 아픔과 슬픔에서\n"
+    )
+    state = {"subs": True, "lrclib": True}
+    piped_calls = []
+    ytdlp_calls = []
+    lrclib_calls = []
+
+    async def fake_piped(video_id):
+        piped_calls.append(video_id)
+        if not state["subs"]:
+            return {}
+        return web_dashboard._yt_cc_piped_subtitles_from_payload({"subtitles": [
+            {"url": ja_url, "mimeType": "text/vtt", "code": "ja", "autoGenerated": False},
+            {"url": ko_url, "mimeType": "text/vtt", "code": "ko", "autoGenerated": False},
+            {"url": "https://api.piped.private.coffee/api/timedtext?v=" + vid + "&lang=en",
+             "mimeType": "text/vtt", "code": "en", "autoGenerated": True},
+        ]})
+
+    def fake_ytdlp(video_id):
+        ytdlp_calls.append(video_id)
+        return {}
+
+    async def fake_get_text(url):
+        return vtt_ja if url == ja_url else vtt_ko
+
+    async def fake_lrclib(track, artist, duration):
+        lrclib_calls.append((track, artist))
+        if not state["lrclib"]:
+            return web_dashboard._empty_lyrics_result("lrclib")
+        return {
+            "ok": True, "found": True, "synced": True, "source": "lrclib", "duration": 200.0,
+            "lines": [{"time": 1.0, "text": "LRCLIB 가사"}], "plain": "LRCLIB 가사",
+        }
+
+    async def fake_netease(track, artist, duration):
+        return web_dashboard._empty_lyrics_result("netease")
+
+    async def fake_qq(track, artist, duration):
+        return web_dashboard._empty_lyrics_result("qq")
+
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles_piped", fake_piped)
+    monkeypatch.setattr(web_dashboard, "_youtube_cc_probe_subtitles", fake_ytdlp)
+    monkeypatch.setattr(web_dashboard, "_yt_cc_http_get_text", fake_get_text)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics", fake_lrclib)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", fake_netease)
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", fake_qq)
+
+    # 2) 커버·MV 키워드가 없는 제목 + video_id + Piped 수동 자막 → youtube-cc 가 1순위 (사람 한국어 번역 포함)
+    result = _asyncio.run(web_dashboard.fetch_lyrics(bug_title, "텐코 시부키", 200, video_id=vid))
+    assert result["found"] is True and result["source"] == "youtube-cc"
+    assert result["lines"][0] == {"time": 1.0, "text": "神のまにまに", "tr": "신의 뜻대로"}
+    assert result["lines"][1]["tr"] == "팔백만의 아픔과 슬픔에서"
+    assert result["translation_provider"] == "youtube-cc" and result["translated"] is True
+    assert piped_calls == [vid]
+    assert ytdlp_calls == []      # Piped 가 찾았으니 yt-dlp 는 부르지 않는다
+
+    # 3) 같은 제목 + video_id 라도 수동 자막이 없으면 LRCLIB · NetEase · QQ 결과로 조용히 폴백 (yt-dlp 6초 대기 없음)
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+    state["subs"] = False
+    piped_calls.clear()
+    ytdlp_calls.clear()
+    lrclib_calls.clear()
+    fallback = _asyncio.run(web_dashboard.fetch_lyrics(bug_title, "텐코 시부키", 200, video_id=vid))
+    assert fallback["found"] is True and fallback["source"] == "lrclib"
+    assert fallback["lines"][0]["text"] == "LRCLIB 가사"
+    assert piped_calls == [vid]
+    assert ytdlp_calls == []      # Piped 가 비면 yt-dlp 폴백(6초)을 기다리지 않는다 — 추가 지연 0
+    assert lrclib_calls
+
+    # 4) LRCLIB 이 비어도 NetEase 결과로 그대로 폴백
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+    state["lrclib"] = False
+
+    async def fake_netease_found(track, artist, duration):
+        return {
+            "ok": True, "found": True, "synced": True, "source": "netease", "duration": 200.0,
+            "lines": [{"time": 1.0, "text": "NETEASE 가사"}], "plain": "NETEASE 가사",
+        }
+
+    monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", fake_netease_found)
+    netease_out = _asyncio.run(web_dashboard.fetch_lyrics(bug_title, "텐코 시부키", 200, video_id=vid))
+    assert netease_out["found"] is True and netease_out["source"] == "netease"
+
+    web_dashboard.clear_lyrics_cache()
+    web_dashboard.clear_youtube_cc_cache()
+
+
+def test_bot_ui_16_9_gemini_70_line_song_stays_on_gemini_without_truncation(monkeypatch):
+    import asyncio as _asyncio
+
+    _clear_lyrics_translate_env(monkeypatch)
+    web_dashboard.clear_lyrics_translation_cache()
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.8-flash")
+
+    # 70줄 일본어 가사 — 80줄/3600자 한도 안이라 한 묶음으로 끝나야 한다
+    lines = [f"君のことが好きだよ その{i + 1}番目の約束" for i in range(70)]
+    assert len("\n".join(lines)) < web_dashboard.LYRICS_TRANSLATE_LLM_BATCH_CHARS
+
+    posts = []
+    google_calls = []
+
+    async def fake_post(url, payload, headers=None, timeout_seconds=5.0):
+        posts.append((url, payload, dict(headers or {})))
+        prompt = payload["contents"][0]["parts"][0]["text"]
+        count = int(re.search(r"Translate these (\d+) numbered", prompt).group(1))
+        out = [f"제미나이 시적 {i + 1}" for i in range(count)]
+        return {
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": {"parts": [{"text": json.dumps(out, ensure_ascii=False)}]},
+            }]
+        }
+
+    async def fake_get(url, params=None, timeout_seconds=5.0):
+        google_calls.append(url)
+        text_lines = str(params.get("q") or "").split("\n")
+        return [[["\n".join("구글 기계 " + x for x in text_lines), params.get("q"), None, None, 10]], None, "ja"]
+
+    monkeypatch.setattr(web_dashboard, "_lyrics_translate_http_post_json", fake_post)
+    monkeypatch.setattr(web_dashboard, "_lyrics_translate_http_get_json", fake_get)
+
+    outcome = _asyncio.run(web_dashboard.translate_lyrics_lines(lines))
+    assert outcome["ok"] is True and outcome["translated"] is True
+    assert outcome["provider"] == "gemini"          # google 이 한 줄도 섞이지 않는다
+    assert google_calls == []
+    assert outcome["failed"] == 0
+    assert len(outcome["lines"]) == 70
+    assert all(line.startswith("제미나이 시적 ") for line in outcome["lines"])
+    assert len(posts) == 1                           # 70줄 = 한 묶음 (1~2 묶음 안)
+    assert posts[0][1]["generationConfig"]["maxOutputTokens"] >= 8192
+
+    # 긴 줄이 섞여 3600자를 넘으면 2묶음으로 나뉘어도 두 묶음 모두 gemini 로 끝난다
+    web_dashboard.clear_lyrics_translation_cache()
+    long_lines = [
+        f"君のことが好きだよ その{i + 1}番目の約束をずっと忘れないでいてほしい いつまでもそばにいてほしい ずっと一緒にいてね 離れないでいてね"
+        for i in range(70)
+    ]
+    assert len("\n".join(long_lines)) > web_dashboard.LYRICS_TRANSLATE_LLM_BATCH_CHARS
+    posts.clear()
+    google_calls.clear()
+    outcome2 = _asyncio.run(web_dashboard.translate_lyrics_lines(long_lines))
+    assert outcome2["provider"] == "gemini"
+    assert google_calls == []
+    assert 1 <= len(posts) <= 2
+    assert all(p["generationConfig"]["maxOutputTokens"] >= 8192 for _, p, _ in posts)
+    assert outcome2["failed"] == 0
+    assert len(outcome2["lines"]) == 70
+    assert all(line.startswith("제미나이 시적 ") for line in outcome2["lines"])
+    web_dashboard.clear_lyrics_translation_cache()
+
+
+def test_bot_ui_16_9_gemini_retries_split_and_reports_exact_fallback_reason(monkeypatch, caplog):
+    import asyncio as _asyncio
+
+    real_post_json = web_dashboard._lyrics_translate_http_post_json
+    _clear_lyrics_translate_env(monkeypatch)
+    web_dashboard.clear_lyrics_translation_cache()
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-test-key")
+    monkeypatch.setattr(web_dashboard, "LYRICS_TRANSLATE_GEMINI_RETRY_DELAY_SECONDS", 0.0)
+
+    # 1) MAX_TOKENS 로 잘린 첫 응답 → 출력 한도를 2배로 늘려 재시도해 같은 묶음을 gemini 로 되찾는다
+    posts = []
+
+    async def fake_post_truncate_once(url, payload, headers=None, timeout_seconds=5.0):
+        posts.append(payload)
+        prompt = payload["contents"][0]["parts"][0]["text"]
+        count = int(re.search(r"Translate these (\d+) numbered", prompt).group(1))
+        if len(posts) == 1:
+            partial = json.dumps([f"잘린 번역 {i}" for i in range(max(1, count - 3))], ensure_ascii=False)
+            return {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": partial}]}}]}
+        out = [f"제미나이 재시도 {i + 1}" for i in range(count)]
+        return {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(out, ensure_ascii=False)}]}}]}
+
+    monkeypatch.setattr(web_dashboard, "_lyrics_translate_http_post_json", fake_post_truncate_once)
+    lines10 = [f"君のことが好きだよ {i}" for i in range(10)]
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        outcome = _asyncio.run(web_dashboard.translate_lyrics_lines(lines10))
+    assert outcome["provider"] == "gemini"
+    assert outcome["lines"][0] == "제미나이 재시도 1" and outcome["lines"][9] == "제미나이 재시도 10"
+    assert len(posts) == 2
+    assert posts[0]["generationConfig"]["maxOutputTokens"] >= 8192
+    assert posts[1]["generationConfig"]["maxOutputTokens"] == posts[0]["generationConfig"]["maxOutputTokens"] * 2
+    assert any("finishReason=MAX_TOKENS" in r.getMessage() for r in caplog.records)
+
+    # 2) 두 번 모두 MAX_TOKENS 로 잘리면 묶음을 반으로 나눠 제미나이로 끝까지 번역한다 (google 로 반쪽이 넘어가지 않음)
+    web_dashboard.clear_lyrics_translation_cache()
+    posts.clear()
+    google_calls = []
+
+    async def fake_post_too_long(url, payload, headers=None, timeout_seconds=5.0):
+        posts.append(payload)
+        prompt = payload["contents"][0]["parts"][0]["text"]
+        count = int(re.search(r"Translate these (\d+) numbered", prompt).group(1))
+        if count > 4:
+            return {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": '["일부"]'}]}}]}
+        out = [f"나눈 번역 {i + 1}" for i in range(count)]
+        return {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(out, ensure_ascii=False)}]}}]}
+
+    async def fake_get_fail(url, params=None, timeout_seconds=5.0):
+        google_calls.append(url)
+        return None
+
+    monkeypatch.setattr(web_dashboard, "_lyrics_translate_http_post_json", fake_post_too_long)
+    monkeypatch.setattr(web_dashboard, "_lyrics_translate_http_get_json", fake_get_fail)
+    lines8 = [f"君のことが好きだよ {i}" for i in range(8)]
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        outcome_split = _asyncio.run(web_dashboard.translate_lyrics_lines(lines8))
+    assert outcome_split["provider"] == "gemini"
+    assert outcome_split["translated"] is True
+    assert google_calls == []
+    assert outcome_split["lines"] == [f"나눈 번역 {i + 1}" for i in range(4)] + [f"나눈 번역 {i + 1}" for i in range(4)]
+    # 8줄 → 시도 2번(8줄) → 4줄+4줄 성공 = 4번 요청
+    assert len(posts) == 4
+    assert any("잘림 복구" in r.getMessage() for r in caplog.records)
+
+    # 3) HTTP 429 같은 실제 실패는 정확한 이유를 한 줄 경고로 남기고 무료 폴백
+    web_dashboard.clear_lyrics_translation_cache()
+    posts.clear()
+    google_calls.clear()
+
+    async def fake_post_429(url, payload, headers=None, timeout_seconds=5.0):
+        posts.append(payload)
+        web_dashboard._LYRICS_TRANSLATE_HTTP_LAST_ERROR.set("HTTP 429 (RESOURCE_EXHAUSTED · quota exceeded)")
+        return None
+
+    async def fake_get_ok(url, params=None, timeout_seconds=5.0):
+        google_calls.append(url)
+        text_lines = str(params.get("q") or "").split("\n")
+        return [[["\n".join("구글 " + x for x in text_lines), params.get("q"), None, None, 10]], None, params.get("sl")]
+
+    monkeypatch.setattr(web_dashboard, "_lyrics_translate_http_post_json", fake_post_429)
+    monkeypatch.setattr(web_dashboard, "_lyrics_translate_http_get_json", fake_get_ok)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        outcome_429 = _asyncio.run(web_dashboard.translate_lyrics_lines(lines10))
+    assert outcome_429["translated"] is True
+    assert outcome_429["provider"] == "google"
+    assert len(posts) == 2      # 일시 오류 1회 재시도 뒤에도 실패하면 폴백
+    assert google_calls
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("HTTP 429" in m and "재시도" in m for m in messages)
+    assert any("가사 번역 Gemini 실패" in m and "HTTP 429" in m for m in messages)
+    assert any("무료 google 폴백" in m for m in messages)
+
+    # 4) HTTP 헬퍼 — HTTP 429 응답 본문에서 상태·메시지를 뽑아 ContextVar 와 한 줄 경고로 남긴다
+    class FakeResp429:
+        status = 429
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def text(self):
+            return json.dumps({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota exceeded"}})
+
+        async def json(self, content_type=None):
+            return {}
+
+    class FakeSession429:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def post(self, url, json=None, headers=None):
+            return FakeResp429()
+
+    monkeypatch.setattr(web_dashboard.aiohttp, "ClientSession", FakeSession429)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        async def call_post():
+            data = await real_post_json(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+                {}, {"x-goog-api-key": "k"}, 1.0,
+            )
+            return data, web_dashboard._LYRICS_TRANSLATE_HTTP_LAST_ERROR.get()
+
+        data429, diag429 = _asyncio.run(call_post())
+    assert data429 is None
+    assert "HTTP 429" in diag429 and "RESOURCE_EXHAUSTED" in diag429 and "quota exceeded" in diag429
+    assert any("가사 번역 POST 실패" in r.getMessage() and "HTTP 429" in r.getMessage() for r in caplog.records)
+
+    # 타임아웃은 timeout(…s) 으로 구분한다
+    class TimeoutSession:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def post(self, *a, **k):
+            raise _asyncio.TimeoutError()
+
+    monkeypatch.setattr(web_dashboard.aiohttp, "ClientSession", TimeoutSession)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        async def call_timeout():
+            data = await real_post_json(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+                {}, {"x-goog-api-key": "k"}, 12.0,
+            )
+            return data, web_dashboard._LYRICS_TRANSLATE_HTTP_LAST_ERROR.get()
+
+        data_to, diag_to = _asyncio.run(call_timeout())
+    assert data_to is None and "timeout(12s)" in diag_to
+    web_dashboard.clear_lyrics_translation_cache()
