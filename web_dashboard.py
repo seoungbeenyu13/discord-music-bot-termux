@@ -237,7 +237,7 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": (
         "default-src 'none'; style-src 'unsafe-inline' https://cdn.jsdelivr.net; script-src 'unsafe-inline'; "
-        "connect-src 'self' https://cdn.jsdelivr.net; img-src 'self' data: https:; font-src https://cdn.jsdelivr.net data:; form-action 'self'; "
+        "connect-src 'self' https://cdn.jsdelivr.net; img-src 'self' data: blob: https:; font-src https://cdn.jsdelivr.net data:; form-action 'self'; "
         "base-uri 'none'; frame-ancestors 'none'"
     ),
 }
@@ -1200,6 +1200,16 @@ def serialize_track(track: Any) -> Dict[str, Any]:
             duration_text = "알 수 없음"
     else:
         duration_text = "알 수 없음"
+    # Bot UI 16.6/16.7: YouTube 수동 자막(CC) 가사 소스가 영상을 바로 찾도록 영상 ID를 함께 내려 준다
+    #   watch?v= · youtu.be/ · music.youtube.com/watch?v= · /shorts/ · /live/ 주소 모두 영상 ID로 뽑는다.
+    video_id = (
+        extract_youtube_video_id(getattr(track, "webpage_url", None))
+        or extract_youtube_video_id(getattr(track, "original_url", None))
+    )
+    if not video_id:
+        raw_track_id = getattr(track, "id", None)
+        if isinstance(raw_track_id, str) and _YT_VIDEO_ID_RE.match(raw_track_id.strip()):
+            video_id = raw_track_id.strip()
     return {
         "title": title,
         "uploader": uploader,
@@ -1208,8 +1218,7 @@ def serialize_track(track: Any) -> Dict[str, Any]:
         "thumbnail": _safe_http_url(getattr(track, "thumbnail", None)),
         "requester": _requester_name(track) or None,
         "is_live": is_live,
-        # Bot UI 16.6: YouTube 수동 자막(CC) 가사 소스가 영상을 바로 찾도록 영상 ID를 함께 내려 준다
-        "video_id": extract_youtube_video_id(getattr(track, "webpage_url", None)) or None,
+        "video_id": video_id or None,
     }
 
 
@@ -5784,8 +5793,10 @@ _YT_CC_TAG_RE = re.compile(r"<[^>]*>")
 _YT_CC_ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
 _YT_CC_TIMESTAMP_RE = re.compile(r"(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[.,](\d{1,3})")
 _YT_CC_CREDIT_RE = re.compile(
-    r"^\s*(?:자막\s*제작|자막\s*번역|자막\s*편집|자막\s*제공|번역\s*[:：\-–]|자막\s*[:：\-–]|제작\s*[:：\-–]|제공\s*[:：\-–]|"
-    r"subtitle[s]?\s+by|translated\s+by|caption[s]?\s+by|translation\s+by|credit[s]?\b)",
+    r"^\s*(?:자막\s*제작|자막\s*번역|자막\s*편집|자막\s*제공|자막\s*[:：\-–]|번역\s*[:：\-–]|제작\s*[:：\-–]|제공\s*[:：\-–]|"
+    r"한국어\s*자막|日本語\s*字幕|字幕\s*制作|字幕\s*作成|字幕\s*翻訳|翻訳\s*[:：\-–]|"
+    r"subtitle[s]?\s+(?:by|provided)|translated\s+by|caption[s]?\s+by|translation\s+by|credit[s]?\b|"
+    r"korean\s+(?:subtitles?|subs?|captions?)\s+by|lyrics?\s+by\b)",
     re.IGNORECASE,
 )
 _YT_CC_NOISE_TEXT_RE = re.compile(
@@ -5912,6 +5923,52 @@ def _yt_cc_parse_json3(data: Any) -> List[Dict[str, Any]]:
         start = max(0.0, float(start_ms) / 1000.0)
         end = max(start, float(start_ms + dur_ms) / 1000.0)
         cues.append({"start": round(start, 3), "end": round(end, 3), "text": cleaned})
+    # dDurationMs 가 없는 이벤트(롤링 큐)는 다음 큐 시작 시각까지로 끝 시각을 보정한다
+    for i, cue in enumerate(cues):
+        if cue["end"] <= cue["start"]:
+            next_start = cues[i + 1]["start"] if i + 1 < len(cues) else cue["start"] + 2.0
+            cue["end"] = round(max(cue["start"], min(next_start, cue["start"] + 5.0)), 3)
+    return cues
+
+
+def _yt_cc_parse_xml(raw_text: Any, fmt_hint: str = "") -> List[Dict[str, Any]]:
+    """YouTube srv3(`<text start=".." dur="..">`) · TTML(`<p t=".." d="..">`) 자막 파서."""
+    text = str(raw_text or "").strip()
+    if not text or "<" not in text:
+        return []
+    fmt = str(fmt_hint or "").strip().lower()
+    cues: List[Dict[str, Any]] = []
+    for match in re.finditer(r"<(?:text|p)\b([^>]*)>(.*?)</(?:text|p)>", text, re.S | re.I):
+        attrs, body = match.group(1), match.group(2)
+        body = re.sub(r"<br\s*/?>", " ", body, flags=re.I)
+        cleaned = _yt_cc_clean_text(body)
+        if _yt_cc_is_noise_text(cleaned):
+            continue
+        start: Optional[float] = None
+        end: Optional[float] = None
+        if fmt == "ttml":
+            m_t = re.search(r"\bt\s*=\s*[\"'](\d+(?:\.\d+)?)[\"']", attrs)
+            m_d = re.search(r"\bd\s*=\s*[\"'](\d+(?:\.\d+)?)[\"']", attrs)
+            if m_t:
+                start = float(m_t.group(1)) / 1000.0
+                end = start + (float(m_d.group(1)) / 1000.0 if m_d else 0.0)
+            else:
+                m_b = re.search(r"\bbegin\s*=\s*[\"']([^\"']+)[\"']", attrs)
+                m_e = re.search(r"\bend\s*=\s*[\"']([^\"']+)[\"']", attrs)
+                if m_b:
+                    start = _yt_cc_parse_timestamp(m_b.group(1))
+                    end = _yt_cc_parse_timestamp(m_e.group(1)) if m_e else None
+        else:
+            m_s = re.search(r"\bstart\s*=\s*[\"'](\d+(?:\.\d+)?)[\"']", attrs)
+            m_d = re.search(r"\bdur\s*=\s*[\"'](\d+(?:\.\d+)?)[\"']", attrs)
+            if m_s:
+                start = float(m_s.group(1))
+                end = start + (float(m_d.group(1)) if m_d else 0.0)
+        if start is None or not math.isfinite(start):
+            continue
+        if end is None or not math.isfinite(end) or end < start:
+            end = start
+        cues.append({"start": round(max(0.0, start), 3), "end": round(max(0.0, end), 3), "text": cleaned})
     return cues
 
 
@@ -5934,10 +5991,16 @@ def _yt_cc_dedupe_cues(cues: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not math.isfinite(end) or end < start:
             end = start
         cleaned.append({"start": round(start, 3), "end": round(end, 3), "text": text})
-    cleaned.sort(key=lambda item: item["start"])
+    cleaned.sort(key=lambda item: (item["start"], item["end"]))
     result: List[Dict[str, Any]] = []
     for cue in cleaned:
-        if result and _normalize_lyrics_echo(result[-1]["text"]) == _normalize_lyrics_echo(cue["text"]):
+        if (
+            result
+            and _normalize_lyrics_echo(result[-1]["text"]) == _normalize_lyrics_echo(cue["text"])
+            and cue["start"] <= result[-1]["end"] + 0.25
+        ):
+            # 시간이 겹치거나 바로 이어지는 같은 문장(롤링 캡션·중복 큐)만 하나로 합친다 —
+            # 사이에 간격이 있는 같은 후렴 줄은 따로 남긴다.
             result[-1]["end"] = round(max(result[-1]["end"], cue["end"]), 3)
             continue
         result.append(cue)
@@ -5959,6 +6022,9 @@ def parse_youtube_captions(raw: Any, fmt: str = "") -> List[Dict[str, Any]]:
         text = str(raw or "").strip()
         if not text:
             return []
+        if text.startswith(")]}'"):
+            # YouTube JSON3 응답이 `)]}'` XSSI 접두사를 붙여 오는 경우가 있다
+            text = text.split("\n", 1)[1].strip() if "\n" in text else ""
         if fmt_hint == "json3" or text.startswith("{") or text.startswith("["):
             try:
                 data = json.loads(text)
@@ -5966,6 +6032,8 @@ def parse_youtube_captions(raw: Any, fmt: str = "") -> List[Dict[str, Any]]:
                 data = None
             if data is not None:
                 cues = _yt_cc_parse_json3(data)
+        if not cues and (fmt_hint in ("srv3", "ttml") or text.startswith("<")):
+            cues = _yt_cc_parse_xml(text, fmt_hint)
         if not cues:
             cues = _yt_cc_parse_vtt_or_srt(text)
     return _yt_cc_dedupe_cues(cues)
@@ -5984,23 +6052,29 @@ def pair_youtube_captions(
     lines: List[Dict[str, Any]] = [{"time": cue["start"], "text": cue["text"]} for cue in orig]
     if not lines or not ko:
         return lines
-    overlap_pairs: List[Tuple[float, int, int]] = []
-    for i, oc in enumerate(orig):
-        for j, kc in enumerate(ko):
-            overlap = min(oc["end"], kc["end"]) - max(oc["start"], kc["start"])
-            if overlap > 0.05:
-                overlap_pairs.append((overlap, i, j))
-    overlap_pairs.sort(key=lambda item: (-item[0], item[1], item[2]))
-    used_orig: Set[int] = set()
     used_ko: Set[int] = set()
-    for _overlap, i, j in overlap_pairs:
-        if i in used_orig or j in used_ko:
+    used_orig: Set[int] = set()
+    # 1) 시간 구간이 겹치거나 한국어 큐의 한가운데 시각이 원문 구간 안에 있으면 그 원문 줄의 번역으로 묶는다.
+    #   한국어 번역이 한 원문을 여러 큐로 나눠 놓았으면 시작 순서대로 공백으로 이어 붙인다.
+    for i, oc in enumerate(orig):
+        matched: List[int] = []
+        for j, kc in enumerate(ko):
+            if j in used_ko:
+                continue
+            overlap = min(oc["end"], kc["end"]) - max(oc["start"], kc["start"])
+            center = (float(kc["start"]) + float(kc["end"])) / 2.0
+            if overlap > 0.05 or (oc["start"] <= center <= oc["end"]):
+                matched.append(j)
+        if not matched:
             continue
+        matched.sort(key=lambda idx: (ko[idx]["start"], ko[idx]["end"]))
+        tr_text = " ".join(str(ko[j]["text"]).strip() for j in matched if str(ko[j]["text"]).strip()).strip()
+        for j in matched:
+            used_ko.add(j)
         used_orig.add(i)
-        used_ko.add(j)
-        tr_text = str(ko[j]["text"]).strip()
         if tr_text and _normalize_lyrics_echo(tr_text) != _normalize_lyrics_echo(lines[i]["text"]):
             lines[i]["tr"] = tr_text
+    # 2) 겹침이 없어도 시작 시각 차이가 1.5초 이내인 남은 짝을 마저 잇는다
     for i, oc in enumerate(orig):
         if i in used_orig:
             continue
@@ -6166,31 +6240,60 @@ def _youtube_cc_probe_subtitles(video_id: str) -> Dict[str, Dict[str, str]]:
 
 
 def _yt_cc_find_lang(subtitles: Dict[str, Any], base: str) -> str:
-    """`ko` · `ko-KR` · `ko_KR` 처럼 기본 언어 코드가 같은 키를 찾는다."""
-    low = {str(key).lower(): str(key) for key in subtitles}
-    if base in low:
-        return low[base]
-    for key, original in low.items():
-        if key == base or key.startswith(base + "-") or key.startswith(base + "_"):
-            return original
+    """`ko` · `ko-KR` · `ja-JP` · `en-US` · `en-GB` · `zh-Hans` 처럼 BCP-47 변형이 있는 키를
+
+    기본 언어 코드로 찾는다 — 대표 지역 코드를 먼저 보고, 나머지는 짧은 코드 → 사전순으로 고른다.
+    """
+    if not isinstance(subtitles, dict) or not subtitles:
+        return ""
+    low: Dict[str, str] = {}
+    for key in subtitles:
+        norm = str(key or "").strip().lower().replace("_", "-")
+        if norm and norm not in low:
+            low[norm] = str(key)
+    base_low = str(base or "").strip().lower().replace("_", "-")
+    if not base_low:
+        return ""
+    if base_low == "ko":
+        preferred = ["ko", "ko-kr"]
+    elif base_low == "ja":
+        preferred = ["ja", "ja-jp"]
+    elif base_low == "en":
+        preferred = ["en", "en-us", "en-gb", "en-au", "en-ca"]
+    elif base_low in ("zh", "zh-cn", "zh-hans"):
+        preferred = ["zh-hans", "zh-cn", "zh", "zh-sg", "zh-hant", "zh-tw"]
+    else:
+        preferred = [base_low]
+    for code in preferred:
+        if code in low:
+            return low[code]
+    base_head = base_low.split("-")[0]
+    variants = sorted(
+        (code for code in low if code.startswith(base_head + "-") or code == base_head),
+        key=lambda item: (len(item), item),
+    )
+    if variants:
+        return low[variants[0]]
     return ""
 
 
 def _yt_cc_select_languages(subtitles: Dict[str, Any]) -> Dict[str, str]:
-    """수동 자막 중 한국어(ko) + 원문(ja → en → 기타 비한국어) 언어 코드를 고른다."""
+    """수동 자막 중 한국어(ko, ko-KR …) + 원문(ja → en → zh → 기타 비한국어) 언어 코드를 고른다."""
+    if not isinstance(subtitles, dict) or not subtitles:
+        return {"ko": "", "original": ""}
     ko_lang = _yt_cc_find_lang(subtitles, "ko")
     original_lang = ""
-    for base in ("ja", "en"):
+    for base in ("ja", "en", "zh"):
         cand = _yt_cc_find_lang(subtitles, base)
         if cand and cand != ko_lang:
             original_lang = cand
             break
     if not original_lang:
         for code in sorted((str(key) for key in subtitles.keys()), key=lambda s: s.lower()):
-            low = code.lower()
-            if code == ko_lang or low == "ko" or low.startswith("ko-") or low.startswith("ko_"):
+            low = code.lower().replace("_", "-")
+            if code == ko_lang or low == "ko" or low.startswith("ko-"):
                 continue
-            if low in ("live_chat", "live_chat_replay"):
+            if low in ("live_chat", "live_chat_replay", "comments"):
                 continue
             original_lang = code
             break
@@ -6299,7 +6402,9 @@ _LYRICS_TRANSLATE_LLM_SYSTEM_PROMPT = (
     "You are a professional Korean lyric translator. "
     "Translate each numbered lyric line into natural, poetic Korean that keeps the song's emotion, imagery and tone.\n"
     "Rules:\n"
-    "- Keep one consistent voice across every line: use either casual Korean (banmal) or polite Korean (jondaetmal), never mixing the two.\n"
+    "- Pick ONE speech register for the entire song and keep it in EVERY line: either casual Korean (banmal, ~해/~한다) "
+    "or polite Korean (jondaetmal, ~해요/~합니다). Never mix the two in the same song — for example never use ~입니다 in one line and ~해 in another.\n"
+    "- Also keep the same sentence endings and voice (first person narration, address) consistent from line to line.\n"
     "- Translate the meaning poetically. Do not romanize, do not explain, and do not add notes or extra punctuation.\n"
     "- Return EXACTLY the same number of lines as the input, in the same order — one Korean translation per input line.\n"
     "- If an input line is already Korean, return it unchanged.\n"
@@ -6411,6 +6516,104 @@ def lyrics_needs_korean_translation(text: Any) -> bool:
 def _normalize_lyrics_echo(text: Any) -> str:
     """번역문이 원문을 그대로 되풀이한 '에코'인지 비교하기 위한 정규화 (대소문자 · 공백 무시)."""
     return re.sub(r"\s+", " ", str(text or "").strip()).casefold()
+
+
+# Bot UI 16.7: 가사 말투(존댓말 · 반말) 감지와 말투 통일 보정
+#   같은 곡 안에서 ~입니다 와 ~해 가 섞이면 시적인 흐름이 깨진다 — 다수 말투를 기준으로
+#   안전하게 바꿀 수 있는 어미만 보정한다 (뜻·단어는 그대로, 어미만).
+_LYRICS_POLITE_END_RE = re.compile(r"(?:요|니다|니까|세요|십시오|소서)$")
+_LYRICS_CASUAL_END_RE = re.compile(
+    r"(?:한다|된다|이다|아니다|있다|없다|좋다|싶다|같다|하다|겠다|[았었했]다|는다|운다|웃다|간다|온다|본다|준다|난다|산다|든다|"
+    r"이야|거야|잖아|구나|는구나)$"
+)
+_LYRICS_SHORT_CASUAL_END_RE = re.compile(r"[가-힣]+(?:해|야|어|아|네|지|군)$")
+_LYRICS_ENDING_TRAIL_RE = re.compile(r"^(.*?)([\s\.\,\!\?…~〜\"'“”‘’\)\]]*)$", re.S)
+_LYRICS_CASUAL_TO_POLITE_PAIRS = (
+    ("아닙니다", "아니에요"), ("있습니다", "있어요"), ("없습니다", "없어요"),
+    ("좋습니다", "좋아요"), ("싶습니다", "싶어요"), ("같습니다", "같아요"),
+    ("겠습니다", "겠어요"), ("합니다", "해요"), ("입니다", "이에요"),
+    ("아니다", "아니에요"), ("습니다", "어요"),
+    ("했습니다", "했어요"), ("았다", "았어요"), ("었다", "었어요"), ("했다", "했어요"),
+    ("있다", "있어요"), ("없다", "없어요"), ("좋다", "좋아요"), ("싶다", "싶어요"),
+    ("같다", "같아요"), ("겠다", "겠어요"), ("한다", "해요"), ("된다", "돼요"),
+    ("이다", "이에요"), ("하다", "해요"), ("는다", "어요"),
+    ("이야", "이에요"), ("거야", "거예요"), ("잖아", "잖아요"), ("구나", "군요"),
+    ("해", "해요"), ("아", "아요"), ("어", "어요"), ("네", "네요"), ("지", "지요"), ("래", "래요"),
+)
+_LYRICS_POLITE_TO_CASUAL_PAIRS = (
+    ("아닙니다", "아니야"), ("있습니다", "있어"), ("없습니다", "없어"),
+    ("좋습니다", "좋아"), ("싶습니다", "싶어"), ("같습니다", "같아"),
+    ("겠습니다", "겠어"), ("합니다", "해"), ("입니다", "이야"), ("습니다", "는다"),
+    ("이에요", "이야"), ("거에요", "거야"), ("거예요", "거야"), ("잖아요", "잖아"),
+    ("네요", "네"), ("지요", "지"), ("군요", "군"), ("게요", "게"), ("래요", "래"),
+    ("데요", "데"), ("봐요", "봐"), ("줘요", "줘"), ("와요", "와"), ("가요", "가"),
+    ("나요", "나"), ("까요", "까"), ("해요", "해"), ("아요", "아"), ("어요", "어"),
+    ("여요", "여"), ("예요", "야"),
+)
+
+
+def _lyrics_line_speech_register(text: Any) -> str:
+    """가사 한 줄의 끝맺음 말투 — 'polite'(존댓말) · 'casual'(반말) · ''(판단 불가)."""
+    value = str(text or "").strip().strip("\"'“”‘’()[]{}")
+    if not value:
+        return ""
+    if _LYRICS_POLITE_END_RE.search(value):
+        return "polite"
+    if _LYRICS_CASUAL_END_RE.search(value) or _LYRICS_SHORT_CASUAL_END_RE.search(value):
+        return "casual"
+    return ""
+
+
+def lyrics_speech_register_profile(lines: Sequence[Any]) -> Dict[str, int]:
+    """번역 가사 전체의 말투 개수 — `{polite: n, casual: n}`."""
+    profile = {"polite": 0, "casual": 0}
+    for line in lines or []:
+        reg = _lyrics_line_speech_register(line)
+        if reg:
+            profile[reg] += 1
+    return profile
+
+
+def _lyrics_convert_line_register(text: Any, target: str) -> str:
+    """가사 한 줄의 끝맺음 어미만 target 말투('polite' · 'casual')로 바꾼다 (뜻·단어 보존)."""
+    original = str(text or "")
+    if not original.strip():
+        return original
+    match = _LYRICS_ENDING_TRAIL_RE.match(original)
+    if not match:
+        return original
+    core, tail = match.group(1), match.group(2) or ""
+    stripped = core.rstrip()
+    spaces = core[len(stripped):]
+    if not stripped:
+        return original
+    pairs = _LYRICS_CASUAL_TO_POLITE_PAIRS if target == "polite" else _LYRICS_POLITE_TO_CASUAL_PAIRS
+    converted = stripped
+    for src, dst in pairs:
+        if stripped.endswith(src):
+            # 한 글자 어미가 단어 전체를 삼키는 경우(예: '해' 한 글자)는 건드리지 않는다
+            if len(stripped) <= len(src) and len(src) < 2:
+                break
+            converted = stripped[: -len(src)] + dst
+            break
+    return converted + spaces + tail
+
+
+def harmonize_lyrics_speech_register(lines: Sequence[Any]) -> List[str]:
+    """한 곡의 번역 가사 말투를 하나로 맞춘다 — 다수 말투를 기준으로 소수 말투 줄만 어미를 바꾼다."""
+    values = [str(line or "") for line in lines or []]
+    profile = lyrics_speech_register_profile(values)
+    if profile["polite"] <= 0 or profile["casual"] <= 0:
+        return values
+    target = "polite" if profile["polite"] >= profile["casual"] else "casual"
+    out: List[str] = []
+    for value in values:
+        reg = _lyrics_line_speech_register(value)
+        if reg and reg != target:
+            out.append(_lyrics_convert_line_register(value, target))
+        else:
+            out.append(value)
+    return out
 
 
 def _copy_translation_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -6821,15 +7024,28 @@ def _build_lyrics_llm_user_prompt(lines: Sequence[str], source_lang: str) -> str
 
 def _parse_llm_translation_text(raw: Any, expected_count: int) -> Optional[List[str]]:
     """LLM 응답에서 번역문 목록을 꺼낸다 — JSON 배열 · 번호 매긴 줄 · 줄 목록 순.
-    줄 수가 정확히 expected_count 와 같을 때만 돌려주고, 다르면 None (상위에서 다음 제공자로 폴백)."""
+
+    Bot UI 16.7: 마크다운 코드 펜스(닫는 펜스가 빠진 경우 포함)와 앞뒤 설명을 걷어 내고,
+    번호 매긴 줄은 번호가 건너뛰거나 순서만 맞으면 등장 순서대로 받아 준다.
+    줄 수가 정확히 expected_count 와 같을 때만 돌려주고, 다르면 None (상위에서 다음 제공자로 폴백).
+    """
     if expected_count <= 0:
         return []
     text = str(raw or "").strip()
     if not text:
         return None
-    fenced = re.search(r"```(?:json|JSON)?\s*(.*?)```", text, re.S)
+    # 0) 마크다운 코드 펜스 제거 — 닫는 펜스가 빠졌거나 언어 표기가 붙어도 벗겨 낸다
+    fenced = re.search(r"```(?:json|JSON|text|txt)?\s*(.*?)```", text, re.S)
     if fenced:
         text = fenced.group(1).strip()
+    else:
+        opener = re.match(r"^```[A-Za-z0-9_+\-]*\s*\n?", text)
+        if opener:
+            text = text[opener.end():].strip()
+            if text.endswith("```"):
+                text = text[:-3].strip()
+    if not text:
+        return None
 
     def _clean(values: Sequence[Any]) -> Optional[List[str]]:
         if len(values) != expected_count:
@@ -6839,12 +7055,15 @@ def _parse_llm_translation_text(raw: Any, expected_count: int) -> Optional[List[
             return None
         return cleaned
 
-    # 1) JSON 배열 — 또는 translations · lines 같은 배열 필드를 가진 객체
-    json_candidates = [text]
-    first_bracket = text.find("[")
-    last_bracket = text.rfind("]")
-    if 0 <= first_bracket < last_bracket:
-        json_candidates.append(text[first_bracket:last_bracket + 1])
+    # 1) JSON 배열 — 또는 translations · lines 같은 배열 필드를 가진 객체 (앞뒤 설명이 섞여도 괄호 구간만 뽑는다)
+    json_candidates: List[str] = [text]
+    for open_ch, close_ch in (("[", "]"), ("{", "}")):
+        start = text.find(open_ch)
+        end = text.rfind(close_ch)
+        if 0 <= start < end:
+            candidate = text[start:end + 1]
+            if candidate not in json_candidates:
+                json_candidates.append(candidate)
     for candidate in json_candidates:
         try:
             data = json.loads(candidate)
@@ -6863,24 +7082,65 @@ def _parse_llm_translation_text(raw: Any, expected_count: int) -> Optional[List[
                     if cleaned is not None:
                         return cleaned
 
-    # 2) 번호 매긴 줄 ("1. ..." · "1) ..." · "[1] ..." · "1: ...") — 번호가 정확히 1..expected_count 로 다 있어야 한다
+    # 2) 번호 매긴 줄 ("1. …" · "1) …" · "[1] …" · "1: …" · "1、…") — 번호가 정확히 1..expected_count 로 다 있으면 그 순서대로
     numbered: Dict[int, str] = {}
+    order: List[int] = []
     numbered_invalid = False
-    for line in text.splitlines():
-        match = re.match(r"^\s*(?:\[(\d+)\]|(\d+)\s*[.)\]:-])\s*(.+?)\s*$", line)
-        if not match:
+    saw_numbered = False
+    last_idx: Optional[int] = None
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
             continue
+        match = re.match(r"^\s*(?:\[(\d+)\]|(\d+)\s*[.)\]:、．\-]\s*)(.*?)\s*$", raw_line)
+        if not match:
+            if saw_numbered and last_idx is not None and not numbered_invalid:
+                cont = raw_line.strip().strip('"').strip("'").strip()
+                if cont and not re.match(r"^(?:note|참고|메모|설명|이상|끝)\b", cont, re.I):
+                    prev_val = numbered.get(last_idx, "")
+                    numbered[last_idx] = (prev_val + " " + cont).strip() if prev_val else cont
+            continue
+        saw_numbered = True
         idx = int(match.group(1) or match.group(2))
-        value = match.group(3).strip().strip('"').strip("'").strip()
-        if not (1 <= idx <= expected_count) or idx in numbered or not value:
-            numbered_invalid = True
-            break
+        value = (match.group(3) or "").strip().strip('"').strip("'").strip()
+        if idx < 1:
+            continue
+        if idx in numbered:
+            if value and not numbered[idx]:
+                numbered[idx] = value
+            elif value and numbered[idx] != value and idx <= expected_count:
+                numbered_invalid = True
+            last_idx = idx if numbered.get(idx) else None
+            continue
         numbered[idx] = value
-    if not numbered_invalid and len(numbered) == expected_count:
+        order.append(idx)
+        last_idx = idx if value else None
+    if not numbered_invalid and len(numbered) == expected_count and all(numbered.get(i) for i in range(1, expected_count + 1)):
         return [numbered[i] for i in range(1, expected_count + 1)]
+    if (
+        not numbered_invalid
+        and len(order) == expected_count
+        and order == sorted(order)
+        and all(numbered.get(i) for i in order)
+    ):
+        # 번호가 건너뛰거나 범위를 벗어나도 개수와 순서가 맞으면 (예: 1. 가 / 3. 나) 등장 순서대로 받는다
+        return [numbered[i] for i in order]
 
-    # 3) 줄바꿈만으로 나눈 번역 목록 — 줄 수가 정확히 같을 때만
-    plain_lines = [ln.strip().strip('"').strip("'").strip() for ln in text.splitlines() if ln.strip()]
+    # 3) 줄바꿈만으로 나눈 번역 목록 — 줄 수가 정확히 같을 때만 (불릿 · 따옴표 · 첫 줄 설명 문구 제거)
+    plain_lines: List[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        line = re.sub(r"^[-*•·]\s+", "", line).strip().strip('"').strip("'").strip()
+        if not line:
+            continue
+        if (
+            not plain_lines
+            and re.match(r"^(?:here|sure|certainly|of course|translation|번역|다음은|아래는|결과|물론)", line, re.I)
+            and line.endswith((":", "："))
+        ):
+            continue
+        plain_lines.append(line)
     return _clean(plain_lines)
 
 
@@ -7160,6 +7420,8 @@ async def translate_lyrics_lines(texts: Sequence[str], target: str = LYRICS_TRAN
                 # 에코 금지 — 번역문이 원문과 같으면(대소문자 · 공백 무시) tr 을 비운다
                 if value and _normalize_lyrics_echo(value) != _normalize_lyrics_echo(original[i]):
                     result_lines[i] = value
+    # Bot UI 16.7: 한 곡 안에서 존댓말(~입니다)과 반말(~해)이 섞이지 않도록 다수 말투로 어미를 통일한다
+    result_lines = harmonize_lyrics_speech_register(result_lines)
     translated_count = sum(1 for line in result_lines if line)
     source_lang = max(
         groups.keys(), key=lambda lang: (len(groups[lang]), -_LYRICS_FOREIGN_LANGS.index(lang))
@@ -7242,6 +7504,9 @@ async def attach_lyrics_translation(payload: Dict[str, Any], target: str = LYRIC
     if synced_texts:
         for idx, line in enumerate(lines):
             if not isinstance(line, dict):
+                continue
+            # Bot UI 16.7: 사람 번역(tr)이 이미 붙어 있는 줄은 기계 번역으로 덮어쓰지 않는다
+            if str(line.get("tr") or "").strip():
                 continue
             original_text = str(line.get("text") or "").strip()
             text = str(translated_lines[idx]).strip() if idx < len(translated_lines) else ""
@@ -11638,6 +11903,16 @@ html[data-lyrics-tr="0"] .lyric-tr { display: none !important; }
   backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.3);
 }
 .lyrics-bg-pop[hidden] { display: none !important; }
+/* Bot UI 16.7: 모바일·폴드에서는 전체화면 헤더가 두 줄이라 [배경] 팝오버가 [번역] [배경] [축소] 버튼을 덮었다 —
+   버튼 줄 아래로 내리고 오른쪽 여백을 확보해 화면 밖으로 잘리지 않게 한다 (열 때 JS 가 헤더 아래 정확한 위치로 보정). */
+@media (max-width: 1024px) {
+  .lyrics-bg-pop {
+    top: calc(max(14px, env(safe-area-inset-top, 0px)) + 88px);
+    right: max(12px, env(safe-area-inset-right, 0px));
+    width: min(320px, calc(100vw - 24px));
+    max-height: calc(100dvh - 120px); overflow-y: auto;
+  }
+}
 [data-theme="light"] .lyrics-bg-pop { background: rgba(255, 255, 255, 0.94); border-color: rgba(15,23,42,0.14); box-shadow: 0 14px 36px rgba(15,23,42,0.18), inset 0 1px 0 rgba(255,255,255,0.9); }
 .lyrics-bg-pop-row { display: flex; flex-direction: column; gap: 6px; }
 /* Bot UI 16.6: 저사양 모드(lite)에서는 블러가 꺼져 있다는 작은 안내 — 슬라이더 바로 아래 */
@@ -12862,17 +13137,10 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   var ytHdOrder = [];
   var ambientBlurCache = {};
   var ambientBlurOrder = [];
-  // Bot UI 15.1/16.4: 전체화면 가사 전용 초강력 프리블러 배경 상태 — 대시보드 '블러 강도' 슬라이더와 완전히 별개
-  var LYRICS_FS_BG_W = 240;
-  var LYRICS_FS_BG_H = 135;
-  var LYRICS_FS_BG_QUALITY = 0.78;
-  // Bot UI 16.4: 블러가 셉수록 더 작은 캔버스에 굽고 화면에 크게 늘려 '크리미한' Apple Music 번짐을 만든다
-  //   0~49% → 240×135 · 50~79% → 160×90 · 80~100% → 120×68 (정적 비트맵 1장 · GPU 비용 0)
-  var LYRICS_FS_BG_TIERS = [
-    { max: 49, w: 240, h: 135 },
-    { max: 79, w: 160, h: 90 },
-    { max: 100, w: 120, h: 68 }
-  ];
+  // Bot UI 16.7: 전체화면 가사 배경도 뮤직 대시보드와 똑같은 블러 파이프라인을 쓴다 —
+  //   ambientTierFor(0% HD 원본 · 1~9% 960×540 · 10~24% 640×360 · 25%+ 240×135) + ambientBlurPx
+  //   (960 캔버스 기준 1%당 0.55px · 화면 폭 비율로 환산하면 티어를 넘어도 같은 기울기라 0→100% 끊김 없이 부드럽다).
+  var LYRICS_FS_BG_QUALITY = 0.88;
   var lyricsFsBg = { layer: null, sourceUrl: "", objectUrl: "", renderKey: "", seq: 0, raw: false, bitmapKey: "", luminance: null };
 
   // ----- Bot UI 12.0: 테마 (다크 · 라이트 · 시스템) -----
@@ -15226,7 +15494,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       player.shuffle ? "1" : "0",
       String(player.queue_count || 0),
       String(player.volume),
-      cur ? [cur.title || "", cur.uploader || "", cur.duration_seconds === null || cur.duration_seconds === undefined ? "" : String(cur.duration_seconds), cur.duration_text || "", cur.thumbnail || "", cur.requester || "", cur.is_live ? "1" : "0"].join("\u0001") : "",
+      cur ? [cur.title || "", cur.uploader || "", cur.duration_seconds === null || cur.duration_seconds === undefined ? "" : String(cur.duration_seconds), cur.duration_text || "", cur.thumbnail || "", cur.requester || "", cur.is_live ? "1" : "0", cur.video_id || ""].join("\u0001") : "",
       queueKey
     ].join("\u0003");
     if (playerKey === playerRenderKey) {
@@ -15548,6 +15816,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     plain: "",
     activeIndex: -1,
     fetchSeq: 0,
+    controller: null,
     bgPopOpen: false,
     lastUserScrollAt: 0,
     programmaticUntil: 0,
@@ -15622,7 +15891,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (!cur) { return ""; }
     var dur = Number(cur.duration_seconds);
     var durKey = (isFinite(dur) && dur > 0) ? String(Math.round(dur)) : "0";
-    return String(cur.title || "") + "|" + String(cur.uploader || "") + "|" + durKey;
+    // Bot UI 16.7: 같은 제목·가수·길이라도 유튜브 영상이 바뀌면 다른 곡이다 (YouTube 수동 자막 가사 정확도)
+    return String(cur.title || "") + "|" + String(cur.uploader || "") + "|" + durKey + "|" + String(cur.video_id || "");
   }
 
   function isPhoneLyricsLayout() {
@@ -15961,6 +16231,11 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     }
     lyrics.key = key;
     lyrics.fetchSeq += 1;
+    // Bot UI 16.7: 곡이 바뀌면 진행 중이던 예전 가사 요청을 즉시 취소해 새 곡 가사가 빨리 뜨게 한다
+    if (lyrics.controller && typeof lyrics.controller.abort === "function") {
+      try { lyrics.controller.abort(); } catch (err) {}
+    }
+    lyrics.controller = null;
     var seq = lyrics.fetchSeq;
     lyrics.loading = true;
     resetLyricsContent();
@@ -15968,19 +16243,25 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     // Bot UI 16.0: 번역 켜짐/꺼짐에 따라 클라이언트 캐시도 따로 — 번역 켜면 translate=1 로 요청
     var cacheKey = key + "|" + (lyricsTranslateOn ? "tr" : "raw");
     var cached = Object.prototype.hasOwnProperty.call(lyrics.clientCache, cacheKey) ? lyrics.clientCache[cacheKey] : null;
-    if (cached) { applyLyricsResult(cached, key); return; }
+    if (cached) { lyrics.loading = false; applyLyricsResult(cached, key); return; }
     setLyricsMode("loading", "가사를 불러오는 중…");
     var params = buildLyricsQueryParams(cur, 0);
     var res = null;
     var body = null;
+    lyrics.controller = (typeof AbortController === "function") ? new AbortController() : null;
     try {
-      res = await fetch("/api/lyrics?" + params, { credentials: "same-origin", headers: { "Accept": "application/json" } });
+      res = await fetch("/api/lyrics?" + params, {
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" },
+        signal: lyrics.controller ? lyrics.controller.signal : undefined
+      });
       try { body = await res.json(); } catch (err) { body = null; }
     } catch (err) {
       res = null;
       body = null;
     }
     if (seq !== lyrics.fetchSeq || key !== lyrics.key) { return; }
+    lyrics.controller = null;
     if (!res || !res.ok || !body || body.ok === false) {
       applyLyricsResult({ ok: false }, key);
       return;
@@ -16055,6 +16336,10 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       if (lyrics.mode === "synced") { lyrics.activeIndex = -1; updateActiveLyric(true); }
     } else {
       lyrics.fetchSeq += 1;
+      if (lyrics.controller && typeof lyrics.controller.abort === "function") {
+        try { lyrics.controller.abort(); } catch (err) {}
+      }
+      lyrics.controller = null;
       lyrics.loading = false;
       if (lyrics.mode === "loading") { setLyricsMode("idle", ""); }
       setLyricsBgPop(false);
@@ -16064,7 +16349,17 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   function setLyricsBgPop(open) {
     open = !!open && !!lyricsBgPop;
     lyrics.bgPopOpen = open;
-    if (open) { updateLyricsFsLiteHint(); }
+    if (open) {
+      updateLyricsFsLiteHint();
+      // Bot UI 16.7: 모바일에서 헤더 버튼 줄을 덮지 않도록 헤더 바로 아래(+8px)로 위치를 맞춘다
+      var head = $("lyrics-fs-head");
+      if (lyricsBgPop && head && typeof head.getBoundingClientRect === "function") {
+        try {
+          var rect = head.getBoundingClientRect();
+          if (rect && rect.bottom > 0) { lyricsBgPop.style.top = Math.round(rect.bottom + 8) + "px"; }
+        } catch (err) {}
+      }
+    }
     if (lyricsBgPop) {
       if (open) { lyricsBgPop.removeAttribute("hidden"); lyricsBgPop.hidden = false; lyricsBgPop.classList.add("open"); }
       else { lyricsBgPop.classList.remove("open"); lyricsBgPop.hidden = true; lyricsBgPop.setAttribute("hidden", ""); }
@@ -17193,6 +17488,37 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     // Bot UI 16.3: revokeAllAmbientBlobs 가 전체화면 가사 레이어도 비웠다 — 열려 있으면 정적 원본 썸네일을 다시 깐다
     if (document.documentElement.getAttribute("data-lyrics-fs") === "1") { syncLyricsFsBackdrop(ambientResolvedUrl); }
   }
+  // Bot UI 16.7: 새로 구운 blob: 비트맵이 실제로 디코드(load)된 뒤에만 레이어를 바꾼다 —
+  //   슬라이더를 끄는 동안 이전 배경이 잠깐 검게 비는 깜빡임을 막고, 깨진 이미지는 바꾸지 않는다.
+  function confirmAmbientImageDecoded(url, cb) {
+    if (!url) { cb(false); return; }
+    if (typeof Image !== "function") { cb(true); return; }
+    var img = null;
+    var settled = false;
+    var timer = null;
+    function done(ok) {
+      if (settled) { return; }
+      settled = true;
+      if (timer) { clearTimeout(timer); }
+      cb(!!ok);
+    }
+    try { img = new Image(); } catch (err) { cb(true); return; }
+    timer = setTimeout(function () { done(true); }, 2000);
+    img.onload = function () {
+      if (img && typeof img.decode === "function") {
+        try {
+          var promise = img.decode();
+          if (promise && typeof promise.then === "function") {
+            promise.then(function () { done(true); }, function () { done(true); });
+            return;
+          }
+        } catch (err) {}
+      }
+      done(true);
+    };
+    img.onerror = function () { done(false); };
+    try { img.src = url; } catch (err) { done(false); }
+  }
   // Bot UI 13.4: 앨범 아트를 블러 강도에 맞는 티어 캔버스(960×540 · 640×360 · 240×135)에 한 번만 그리고
   // base64 data: URL 대신 Blob(object URL) 으로 굽는다 — JS 힙·Blink 문자열 풀에 거대한 문자열이 중복되지 않고
   // 화면에서 내려가면 URL.revokeObjectURL 로 즉시 메모리를 돌려준다. 구형 브라우저만 toDataURL 로 폴백.
@@ -17253,7 +17579,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
                 if (!result) { result = canvas.toDataURL("image/jpeg", tier.quality); }   // toBlob 실패 시에만 data: URL 폴백
               } catch (err) { result = null; }   // 오염(tainted) 캔버스면 여기서 SecurityError
               releaseCanvas();
-              finish(result || null);
+              if (!result) { finish(null); return; }
+              confirmAmbientImageDecoded(result, function (ok) { finish(ok ? result : null); });
             }, "image/jpeg", tier.quality);
             return;
           } catch (err) {
@@ -17266,7 +17593,8 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
         try {
           var dataUrl = canvas.toDataURL("image/jpeg", tier.quality);  // 오염(tainted) 캔버스면 여기서 SecurityError
           releaseCanvas();
-          finish(dataUrl || null);
+          if (!dataUrl) { finish(null); return; }
+          confirmAmbientImageDecoded(dataUrl, function (ok) { finish(ok ? dataUrl : null); });
         } catch (err) {
           releaseCanvas();
           finish(null);
@@ -17285,24 +17613,21 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   // Bot UI 15.1/16.4: 전체화면 가사 전용 초강력 프리블러 배경 — 대시보드 '블러 강도' 슬라이더와 무관하게
   // 블러가 셉수록 더 작은 캔버스(240×135 → 160×90 → 120×68)에 굽고 화면에 크게 늘려 크리미하게 뭉갠다.
   // html[data-lyrics-fs="1"] 일 때만 그리고, 곡이 바뀌거나 내려가면 blob: URL 을 즉시 회수한다.
+  // Bot UI 16.7: 전체화면 가사 배경은 대시보드와 같은 티어·블러 반지름 공식을 그대로 쓴다
   function lyricsFsBgTierFor(pct) {
-    var v = Math.max(0, Math.min(100, Number(pct) || 0));
-    for (var i = 0; i < LYRICS_FS_BG_TIERS.length; i++) {
-      if (v <= LYRICS_FS_BG_TIERS[i].max) { return LYRICS_FS_BG_TIERS[i]; }
-    }
-    return LYRICS_FS_BG_TIERS[LYRICS_FS_BG_TIERS.length - 1];
+    return ambientTierFor(Math.max(0, Math.min(100, Number(pct) || 0)));
   }
-  // Bot UI 16.4: 블러 강도(%) → 캔버스 블러 반지름(px) — 0%는 0(블러 없음), 1~100%는 4~28px (4 + pct * 0.24)
-  function lyricsFsBgBlurRadius(pct) {
+  function lyricsFsBgBlurRadius(pct, tier) {
     var v = Math.max(0, Math.min(100, Number(pct) || 0));
-    if (v <= 0) { return 0; }
-    return 4 + v * 0.24;
+    if (!tier || v <= 0) { return 0; }
+    return ambientBlurPx(v, tier);
   }
-  // Bot UI 16.4: 현재 블러 설정의 비트맵 키 — 해상도·반지름이 바뀌면 캐시된 blob 을 그대로 쓰지 않고 다시 굽는다
+  // 현재 블러 설정의 비트맵 키 — 해상도·반지름이 바뀌면 캐시된 blob 을 그대로 쓰지 않고 다시 굽는다
   function lyricsFsBitmapKey(source) {
     var pct = lyricsBgBlurPx();
     var tier = lyricsFsBgTierFor(pct);
-    return String(source || "") + "|" + tier.w + "x" + tier.h + "|" + lyricsFsBgBlurRadius(pct).toFixed(2);
+    if (!tier) { return String(source || "") + "|off|fs"; }
+    return String(source || "") + "|" + tier.key + "|" + lyricsFsBgBlurRadius(pct, tier).toFixed(2) + "|fs";
   }
   function lyricsFsScrimAlpha() {
     var raw = document.documentElement.style.getPropertyValue("--lyrics-bg-dim");
@@ -17345,6 +17670,23 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       if (old) { safeRevokeObjectURL(old); }
       return;
     }
+    // Bot UI 16.7: 원본(https:) 썸네일을 바꿀 때도 디코드를 기다린다 — 이전 배경이 검게 비지 않는다
+    //   (저사양 모드는 정적으로 바로 깔기 때문에 건너뛴다)
+    if (/^https?:/i.test(String(objectUrl))) {
+      if (lyricsFsBg.objectUrl === objectUrl) { layer.classList.add("is-ready"); applyLyricsFsInk(); return; }
+      if (isAmbientLite()) { applyLyricsFsLayerNow(objectUrl); return; }
+      confirmAmbientImageDecoded(objectUrl, function (ok) {
+        if (!ok || lyricsFsBg.sourceUrl !== objectUrl) { return; }
+        if (lyricsFsBg.objectUrl === objectUrl) { layer.classList.add("is-ready"); applyLyricsFsInk(); return; }
+        applyLyricsFsLayerNow(objectUrl);
+      });
+      return;
+    }
+    applyLyricsFsLayerNow(objectUrl);
+  }
+  function applyLyricsFsLayerNow(objectUrl) {
+    var layer = lyricsFsLayer();
+    if (!layer) { return; }
     var prev = lyricsFsBg.objectUrl;
     layer.style.backgroundImage = "url('" + String(objectUrl).replace(/['\"]/g, "") + "')";
     lyricsFsBg.objectUrl = objectUrl;
@@ -17394,9 +17736,11 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   function renderLyricsFsBitmap(url, cb) {
     var blurPct = lyricsBgBlurPx();
     var tier = lyricsFsBgTierFor(blurPct);
+    // 0% — 대시보드와 같이 캔버스를 건너뛰고 HD 원본을 그대로 쓴다
+    if (!tier) { cb(null, null); return; }
     var cw = tier.w;
     var ch = tier.h;
-    var blurPx = lyricsFsBgBlurRadius(blurPct);
+    var blurPx = lyricsFsBgBlurRadius(blurPct, tier);
     var canvas = document.createElement("canvas");
     canvas.width = cw;
     canvas.height = ch;
@@ -17431,12 +17775,12 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
         try {
           var sw = img.naturalWidth || img.width || cw;
           var sh = img.naturalHeight || img.height || ch;
-          var pad = Math.ceil(blurPx * 2) + 4;
+          var pad = Math.ceil(blurPx * 2) + 2;
           var scale = Math.max((cw + pad * 2) / sw, (ch + pad * 2) / sh);
           var dw = sw * scale;
           var dh = sh * scale;
-          if (blurPx > 0) { ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.4)"; }
-          else { ctx.filter = "saturate(1.4)"; }
+          if (blurPx > 0) { ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.65)"; }
+          else { ctx.filter = "saturate(1.65)"; }
           ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
           ctx.filter = "none";
           avgLum = measureLyricsFsLuminance(canvas);
@@ -17451,11 +17795,12 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
               var result = null;
               try {
                 if (blob && typeof URL.createObjectURL === "function") { result = URL.createObjectURL(blob); }
-                if (!result) { result = canvas.toDataURL("image/jpeg", LYRICS_FS_BG_QUALITY); }
+                if (!result) { result = canvas.toDataURL("image/jpeg", tier.quality); }
               } catch (err) { result = null; }
               releaseCanvas();
-              finish(result, avgLum);
-            }, "image/jpeg", LYRICS_FS_BG_QUALITY);
+              if (!result) { finish(null, null); return; }
+              confirmAmbientImageDecoded(result, function (ok) { finish(ok ? result : null, avgLum); });
+            }, "image/jpeg", tier.quality);
             return;
           } catch (err) {
             releaseCanvas();
@@ -17464,9 +17809,10 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
           }
         }
         try {
-          var dataUrl = canvas.toDataURL("image/jpeg", LYRICS_FS_BG_QUALITY);
+          var dataUrl = canvas.toDataURL("image/jpeg", tier.quality);
           releaseCanvas();
-          finish(dataUrl, avgLum);
+          if (!dataUrl) { finish(null, null); return; }
+          confirmAmbientImageDecoded(dataUrl, function (ok) { finish(ok ? dataUrl : null, avgLum); });
         } catch (err) {
           releaseCanvas();
           finish(null, null);
@@ -17490,6 +17836,16 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
     if (isAmbientLite()) { return; }
     var source = lyricsFsBg.sourceUrl;
     var key = lyricsFsBitmapKey(source);
+    // Bot UI 16.7: 0% — 대시보드처럼 캔버스를 건너뛰고 HD 원본을 그대로 쓴다
+    if (!lyricsFsBgTierFor(lyricsBgBlurPx())) {
+      lyricsFsBg.seq += 1;
+      lyricsFsBg.renderKey = "";
+      lyricsFsBg.raw = false;
+      lyricsFsBg.bitmapKey = key;
+      lyricsFsBg.luminance = null;
+      applyLyricsFsLayer(source);
+      return;
+    }
     var seq = ++lyricsFsBg.seq;
     lyricsFsBg.renderKey = key;
     renderLyricsFsBitmap(source, function (objectUrl, luminance) {
@@ -17542,6 +17898,19 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       return;
     }
     var key = lyricsFsBitmapKey(source);
+    // Bot UI 16.7: 0% — 대시보드처럼 HD 원본을 그대로 깐다 (캔버스·블러 없음)
+    if (!lyricsFsBgTierFor(lyricsBgBlurPx())) {
+      lyricsFsBg.renderKey = "";
+      lyricsFsBg.raw = false;
+      if (lyricsFsBg.objectUrl !== source || lyricsFsBg.bitmapKey !== key) {
+        lyricsFsBg.bitmapKey = key;
+        lyricsFsBg.luminance = null;
+        applyLyricsFsLayer(source);
+      }
+      layer.classList.add("is-ready");
+      applyLyricsFsInk();
+      return;
+    }
     if (lyricsFsBg.raw) {
       // 저사양 모드에서 돌아왔거나 비트맵 실패 폴백 — 원본 표시를 내리고 프리블러 비트맵을 새로 굽는다
       lyricsFsBg.raw = false;
