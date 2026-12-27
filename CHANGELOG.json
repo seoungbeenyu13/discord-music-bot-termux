@@ -2,6 +2,26 @@
   "app": "Bot UI",
   "entries": [
     {
+      "id": "v15.3",
+      "version": "15.3",
+      "tag": "업데이트",
+      "title": "[Bot UI 15.3] 📱 폴드 120fps GPU 드로어 · 🫧 리퀴드 글래스 복원 · 📜 드로어 연 채 스크롤 픽스",
+      "date": "2026-12-27",
+      "summary": "갤럭시 Z 폴드 펼침 화면의 세 가지 실기기 문제를 모두 고쳤어요. 먼저 옆 바(드로어)를 열고 닫을 때 뚝뚝 끊기던 애니메이션을 고쳤어요 — 원인은 바 너비와 오른쪽 판 여백을 매 프레임 다시 계산하던 것이라, 오른쪽 판을 항상 64px 레일 옆에 고정하고 플로팅 드로어는 GPU 합성 transform(translate3d)과 opacity로만 280ms One UI 곡선(cubic-bezier(0.22, 1, 0.36, 1))으로 미끄러지게 바꿨어요. 딤 배경도 opacity 240ms로만 페이드하고, 저사양 모드에서는 즉시 스냅돼요. 둘째로 폴드에서 사라졌던 리퀴드 글래스 질감을 되살렸어요 — 카드·뉴스·상태·관리 통계·드로어·검색 알약이 반투명 프로스트 표면(rgba(24,26,32,0.58) 다크 / rgba(255,255,255,0.62) 라이트)에 -webkit-backdrop-filter와 backdrop-filter 블러(기본 14px · saturate 1.45)와 위쪽 스펙큘러 림 하이라이트를 입혀요. 설정의 유리 투명도·유리 블러 슬라이더가 폴드 표면에도 그대로 반영되고, 무채색 원형 라인 아이콘은 그대로 유지했어요. 셋째로 드로어를 펼친 상태에서 오른쪽 판이 스크롤되지 않던 문제를 고쳤어요 — 드로어 안(세로 스크롤 허용)과 드로어 뒤 딤 배경 위에서 세로로 쓸어도 오른쪽 판·가사·대기열 목록이 그대로 부드럽게 스크롤되고, 배경을 톡 누르면 닫혀요. PC(≥1025px)와 휴대폰(≤640px) 레이아웃은 한 줄도 바꾸지 않았어요.",
+      "changes": [
+        "폴드(641~1024px) 드로어 애니메이션 120fps 픽스 — `html[data-fold-rail] .main-col { margin-left: 64px; transition: none; }` 로 오른쪽 판을 항상 64px 고정(열고 닫을 때 reflow 0). `html[data-fold-rail] .sidebar` 의 `transition: width / margin-left / padding / top / left / bottom / border-radius` 를 전부 제거하고, 펼침 드로어는 `@keyframes foldDrawerIn { from { transform: translate3d(-108%, 0, 0); opacity: 0; } to { transform: translate3d(0, 0, 0); opacity: 1; } }` · `animation: foldDrawerIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both` · `will-change: transform`(플로팅 드로어에만)로 GPU 합성만 사용한다",
+        "닫힘도 GPU 슬라이드 — `applyFoldRail()` 이 닫을 때 `html[data-fold-rail] .sidebar.fold-rail-closing` 클래스를 280ms 붙여 `transform: translate3d(-108%, 0, 0); opacity: 0; transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms ...` 로 왼쪽 밖으로 미끄러뜨린 뒤 64px 레일로 전환한다. `html[data-perf=\\\"lite\\\"][data-fold-rail]` 는 `transition: none !important; animation: none !important;` 즉시 스냅. 딤 배경(`#fold-rail-backdrop`)은 `transition: opacity 240ms ease` 로 opacity 만 전환한다",
+        "폴드 Liquid Glass 복원 — `@media (min-width: 641px) and (max-width: 1024px)` 안에 `--glass-alpha-base: 0.58`(다크) / `0.62`(라이트) · `--glass-alpha-scale: 1` · `--glass-alpha: calc(var(--glass-alpha-base) * var(--glass-alpha-scale))` · `--glass-blur-px: 14px` 토큰을 두고, 카드(`.content .card`) · 뉴스(`.news-list` · `.news-detail`) · 상태(`.status-page`) · 관리 통계(`.stat-card`) · 레일/드로어(`.sidebar`) · 검색 알약(`.search-form`) · 검색 아이콘(`.fold-rail-search`)에 `background: rgba(24, 26, 32, var(--glass-alpha, 0.58))`(라이트 `rgba(255, 255, 255, var(--glass-alpha, 0.62))`) · `border: 1px solid rgba(255,255,255,0.14)`(라이트 `rgba(255,255,255,0.72)`) · `box-shadow: ... inset 0 1px 0 rgba(255,255,255,0.22)`(라이트 `0.9`) · `-webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45)` 와 `backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45)` 를 적용한다",
+        "유리 투명도·유리 블러 슬라이더 연동 — `applyGlassOpacity()` 가 `--glass-alpha-scale` 을 `유리 투명도 / 72` 로 갱신(기본 72% = 1 · 리셋 시 제거)해 폴드 표면 알파가 다크 0.58 · 라이트 0.62 기준으로 부드럽게 조절된다. 유리 블러 슬라이더의 `--glass-blur-px` 도 그대로 쓰이고, `html[data-perf=\\\"lite\\\"]` 는 `-webkit-backdrop-filter: none !important; backdrop-filter: none !important; box-shadow: none !important; background-color: var(--surface-topbar-solid) !important` 로 100% 블러·그림자 없는 불투명 단색",
+        "드로어 열린 채 스크롤 픽스 — 펼침 드로어 `aside.sidebar` 에 `overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y;` 를 주고 내부 `.nav` 의 이중 스크롤을 풀었다. `.fold-rail-backdrop` 위에서 세로로 쓸면 `foldPaneScrollerAt()` 이 `document.elementsFromPoint()` 로 아래의 스크롤 컨테이너(`.content` · `.lyrics-list` · `.track-list`)를 찾아 `touchmove` 델타를 `scrollTop` 에 그대로 전달하고 `preventDefault()` 로 브라우저 팬과 경쟁하지 않는다(`touch-action: none; overscroll-behavior: contain`). 배경을 톡 누르면 기존대로 닫힌다",
+        "오른쪽 판·가사 스크롤 컨테이너 보강 — `.main-col` · `.content` 에 `touch-action: pan-y` 추가, `data-fold-rail=\\\"open\\\"` 상태에서도 오른쪽 판을 잠그는 `overflow: hidden` 규칙이 없음을 확인·유지했다. 닫힘 슬라이드 중에는 `html[data-fold-rail=\\\"collapsed\\\"] .sidebar:not(.fold-rail-closing)` 로 접힘 자식 규칙을 건너뛰어 레이아웃이 팝하지 않고 매끄럽게 빠져나간다",
+        "무채색 미니멀 원형 라인 SVG 아이콘 유지 — 15.2 의 뉴트럴 원형 배경(`rgba(255,255,255,0.08)` / `rgba(0,0,0,0.06)`) · `stroke-width: 1.8` · 무채색(`#f2f4f8` / `#1c1e24`) 아이콘은 그대로 두었다",
+        "PC(≥1025px) · 휴대폰(≤640px) 불변 — 새 규칙은 모두 `@media (min-width: 641px) and (max-width: 1024px)` 블록 안에만 들어간다",
+        "테스트 — `tests/test_web_dashboard.py` 에 15.3 폴드 회귀 테스트 추가: `width` · `margin-left` · `padding` 전환 부재와 transform `translate3d` GPU 애니메이션, Liquid Glass `-webkit-backdrop-filter` + `backdrop-filter` + `saturate(1.45)` + `inset 0 1px 0` 림(라이트 포함 · lite 비활성), `overflow-y: auto` · `overscroll-behavior: contain` · `touch-action: pan-y`, QuickJS 에서 닫힘 `.fold-rail-closing` 타이머와 배경 터치 스크롤 포워딩을 검증한다",
+        "버전 15.3 — VERSION · bot.py DEFAULT_BOT_UI_VERSION(𝟏𝟓.𝟑) · README · .env.example · CHANGELOG.json · 대시보드 미니앱 메타 갱신"
+      ]
+    },
+    {
       "id": "v15.2",
       "version": "15.2",
       "tag": "업데이트",

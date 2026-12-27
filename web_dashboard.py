@@ -7393,7 +7393,17 @@ __ADMIN_STYLE__
    오른쪽 62% = 여유 있고 균형 잡힌 둥근 콘텐츠 카드. 그라데이션(--glass-sheen) 없이
    단색·반투명 표면만 써서 저사양 모드에서도 GPU 부담이 없다. */
 @media (min-width: 641px) and (max-width: 1024px) {
-  :root { --side-w: max(240px, 38%); }
+  /* Bot UI 15.3: 폴드 전용 Liquid Glass 토큰 — 기본 알파는 다크 0.58 · 라이트 0.62,
+     유리 투명도 슬라이더가 --glass-alpha-scale (72% = 1) 을 조절해 --glass-alpha 가 따라간다.
+     블러 반지름은 --glass-blur-px (유리 블러 슬라이더와 동기화 · 기본 14px). PC·휴대폰에는 적용되지 않는다. */
+  :root {
+    --side-w: 64px;
+    --glass-alpha-base: 0.58;
+    --glass-alpha-scale: 1;
+    --glass-alpha: calc(var(--glass-alpha-base) * var(--glass-alpha-scale));
+    --glass-blur-px: 14px;
+  }
+  [data-theme="light"] { --glass-alpha-base: 0.62; }
 
   /* 1) 왼쪽 판 — One UI 설정 앱처럼 여유 있는 내비게이션 레일 (테두리 최소 · 아래 검색 알약 자리 확보) */
   .sidebar { padding: 14px 12px 72px; gap: 12px; }
@@ -7466,7 +7476,8 @@ __ADMIN_STYLE__
   [data-theme="light"] .sidebar .nav-btn.active { background: #e6ebf3; color: #0f172a; }
 
   /* 3) 오른쪽 판 상단 — 한 줄 음성 컨트롤만 남기고 검색은 왼쪽 판 아래 알약으로 이동 */
-  .main-col { margin-left: var(--side-w); padding-bottom: calc(var(--player-h, 72px) + 48px); }
+  /* Bot UI 15.3: 드로어가 열리고 닫혀도 .main-col 은 항상 64px 고정 — 오른쪽 판 재배치(reflow) 0 */
+  .main-col { margin-left: 64px; padding-bottom: calc(var(--player-h, 72px) + 48px); touch-action: pan-y; }
   .topbar {
     position: static; display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap;
     gap: 8px; padding: 12px 16px 2px; background: transparent; border-bottom: 0; box-shadow: none;
@@ -7484,17 +7495,19 @@ __ADMIN_STYLE__
     position: fixed; left: 14px; bottom: calc(var(--player-h, 72px) + 14px);
     width: calc(var(--side-w) - 28px); z-index: 28;
   }
-  /* Bot UI 15.2: 홈 화면 블러 픽스 — 불투명 단색 덮어쓰기를 걷어내고 반투명 유리에 진짜 backdrop 블러를 얹는다 */
+  /* Bot UI 15.3: 폴드 Liquid Glass 검색 알약 — 반투명 프로스트 표면 + saturate(1.45) 블러 + 스펙큘러 림 */
   .topbar .search-shell .search-form {
     display: flex; align-items: center; gap: 4px; height: 42px; padding: 3px 3px 3px 12px;
-    border: 0; border-radius: 999px; background: var(--surface-card);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.20), 0 8px 22px rgba(0,0,0,0.26);
-    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
-    backdrop-filter: blur(var(--glass-blur-px, 12px));
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 999px;
+    background: rgba(24, 26, 32, var(--glass-alpha, 0.58));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 0 8px 22px rgba(0,0,0,0.26);
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
   }
   [data-theme="light"] .topbar .search-shell .search-form {
-    background: var(--surface-card);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 6px 18px rgba(15,23,42,0.12), inset 0 0 0 1px rgba(15,23,42,0.04);
+    background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
+    border-color: rgba(255,255,255,0.72);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 6px 18px rgba(15,23,42,0.12);
   }
   .topbar .search-shell .search-form::before { content: "🔍"; flex: 0 0 auto; font-size: 0.82rem; line-height: 1; opacity: 0.72; }
   .topbar .search-shell .search-input {
@@ -7515,8 +7528,8 @@ __ADMIN_STYLE__
     bottom: calc(var(--player-h, 72px) + 14px); width: auto; max-height: min(66vh, 520px);
     padding: 12px 14px; border: 1px solid var(--border-strong); border-radius: 20px;
     background: var(--surface-dropdown); box-shadow: var(--shadow-dropdown);
-    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
-    backdrop-filter: blur(var(--glass-blur-px, 12px));
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
   }
   .topbar .search-shell .search-results-panel .track-list { max-height: min(46vh, 360px); }
 
@@ -7524,17 +7537,21 @@ __ADMIN_STYLE__
   .content {
     padding: 10px 16px 28px; gap: 14px; max-width: none;
     scroll-padding-bottom: calc(var(--player-h, 72px) + 28px);
+    touch-action: pan-y;
   }
   .content .panel { gap: 14px; }
+  /* Bot UI 15.3: 폴드 Liquid Glass 카드 — rgba(24,26,32,0.58) / 라이트 rgba(255,255,255,0.62) 프로스트 + saturate(1.45) 블러 + 스펙큘러 림 */
   .content .card {
-    padding: 14px 16px; border-radius: 22px; border: 1px solid var(--glass-edge);
-    box-shadow: 0 8px 24px rgba(0,0,0,0.20), var(--glass-rim);
-    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
-    backdrop-filter: blur(var(--glass-blur-px, 12px));
+    padding: 14px 16px; border-radius: 22px; border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(24, 26, 32, var(--glass-alpha, 0.58));
+    box-shadow: 0 8px 24px rgba(0,0,0,0.20), inset 0 1px 0 rgba(255,255,255,0.22);
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
   }
   [data-theme="light"] .content .card {
-    background: var(--surface-card);
-    box-shadow: 0 6px 20px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.95), inset 0 0 0 1px rgba(15,23,42,0.03);
+    background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
+    border-color: rgba(255,255,255,0.72);
+    box-shadow: 0 6px 20px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.9);
   }
   .content .card-head { margin-bottom: 6px; }
   .content .card-head h2 { font-size: 0.92rem; }
@@ -7602,29 +7619,49 @@ __ADMIN_STYLE__
      html[data-fold-rail="collapsed"] = 64px 세로 아이콘 레일(기본값 — 화면을 넓게 쓴다)
      html[data-fold-rail="open"]      = min(300px, 38vw) 둥근 플로팅 드로어
      PC(≥1025px) · 휴대폰(≤640px)에는 이 규칙이 전혀 적용되지 않는다. */
-  html[data-fold-rail] { --glass-blur-px: 12px; }
   html[data-fold-rail="collapsed"] { --side-w: 64px; }
   html[data-fold-rail="open"] { --side-w: min(300px, 38vw); }
 
-  /* GPU 합성 transform · width 전환 — 오른쪽 판은 margin-left 로 부드럽게 넓어진다 */
+  /* Bot UI 15.3: 오른쪽 판은 항상 margin-left: 64px 고정 — width·margin-left·padding 전환을 완전히 제거했다.
+     드로어는 오른쪽 판 위를 GPU 합성 transform: translate3d(...) + opacity 로만 미끄러진다 (reflow 0). */
   html[data-fold-rail] .main-col {
-    margin-left: var(--side-w);
-    transition: margin-left 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    margin-left: 64px;
+    transition: none;
   }
+  /* 폴드 레일·드로어 공통 Liquid Glass 표면 + 세로 스크롤 허용 */
   html[data-fold-rail] .sidebar {
-    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
-    backdrop-filter: blur(var(--glass-blur-px, 12px));
-    transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), top 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-      left 0.28s cubic-bezier(0.22, 1, 0.36, 1), bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-      padding 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-      box-shadow 0.24s ease, background-color 0.24s ease;
+    background: rgba(24, 26, 32, var(--glass-alpha, 0.58));
+    border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 6px 0 22px rgba(0,0,0,0.22);
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    overflow-y: auto; overflow-x: hidden;
+    -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y;
+    scrollbar-width: none;
   }
-  /* 폴드 카드·목록도 반투명 유리 + 실제 블러 (라이트 테마 불투명 #ffffff 덮어쓰기 제거) */
+  [data-theme="light"][data-fold-rail] .sidebar {
+    background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
+    border-color: rgba(255,255,255,0.72);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 6px 0 22px rgba(15,23,42,0.08);
+  }
+  /* 폴드 뉴스·상태·관리 통계 카드도 같은 Liquid Glass 표면으로 맞춘다 */
   html[data-fold-rail] .content .news-list,
   html[data-fold-rail] .content .news-detail,
-  html[data-fold-rail] .content .status-page {
-    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
-    backdrop-filter: blur(var(--glass-blur-px, 12px));
+  html[data-fold-rail] .content .status-page,
+  html[data-fold-rail] .content .stat-card {
+    background: rgba(24, 26, 32, var(--glass-alpha, 0.58));
+    border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.20), inset 0 1px 0 rgba(255,255,255,0.22);
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+  }
+  [data-theme="light"][data-fold-rail] .content .news-list,
+  [data-theme="light"][data-fold-rail] .content .news-detail,
+  [data-theme="light"][data-fold-rail] .content .status-page,
+  [data-theme="light"][data-fold-rail] .content .stat-card {
+    background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
+    border-color: rgba(255,255,255,0.72);
+    box-shadow: 0 6px 20px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.9);
   }
 
   /* ☰ 토글 버튼 — 접힘에서는 레일 맨 위 가운데, 펼침에서는 드로어 왼쪽 위 */
@@ -7640,55 +7677,58 @@ __ADMIN_STYLE__
   html[data-theme="light"] .fold-rail-toggle { color: #0f172a; }
   html[data-fold-rail="open"] .fold-rail-toggle { margin: 0 0 0 2px; align-self: flex-start; }
 
-  /* 펼침 드로어 뒤 딤 배경 — 바깥(오른쪽 판)을 누르면 닫힌다 */
+  /* Bot UI 15.3: 펼침 드로어 뒤 딤 배경 — opacity 로만 페이드(240ms). 탭하면 닫히고,
+     세로 스크롤은 JS 터치 포워딩으로 오른쪽 판에 그대로 전달된다 (touch-action: none 은 브라우저 팬과의 경쟁을 막는다) */
   .fold-rail-backdrop {
     display: block; position: fixed; inset: 0 0 var(--player-h, 72px) 0; z-index: 19;
     background: rgba(0, 0, 0, 0.34); opacity: 0; pointer-events: none;
-    transition: opacity 0.22s ease;
+    transition: opacity 240ms ease;
+    touch-action: none; overscroll-behavior: contain;
   }
   html[data-theme="light"] .fold-rail-backdrop { background: rgba(15, 23, 42, 0.26); }
   html[data-fold-rail="open"] .fold-rail-backdrop { opacity: 1; pointer-events: auto; }
 
   /* ── 접힘: 64px 세로 아이콘 레일 (☰ + 5 색 원형 아이콘 + 맨 아래 🔍) ── */
-  html[data-fold-rail="collapsed"] .sidebar {
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) {
     width: 64px; padding: 10px 8px 66px; gap: 6px; align-items: center;
-    border-right: 1px solid var(--glass-edge); border-radius: 0 18px 18px 0;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 6px 0 22px rgba(0,0,0,0.22);
+    border: 0; border-right: 1px solid rgba(255,255,255,0.14); border-radius: 0 18px 18px 0;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 6px 0 22px rgba(0,0,0,0.22);
   }
-  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar {
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 6px 0 22px rgba(15,23,42,0.08);
+  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) {
+    border-right-color: rgba(255,255,255,0.72);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 6px 0 22px rgba(15,23,42,0.08);
   }
-  html[data-fold-rail="collapsed"] .sidebar .brand,
-  html[data-fold-rail="collapsed"] .sidebar .side-foot,
-  html[data-fold-rail="collapsed"] .sidebar .side-label,
-  html[data-fold-rail="collapsed"] .sidebar .guild-wrap,
-  html[data-fold-rail="collapsed"] .sidebar .side-guide { display: none; }
-  html[data-fold-rail="collapsed"] .sidebar .nav {
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .brand,
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .side-foot,
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .side-label,
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .guild-wrap,
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .side-guide { display: none; }
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav {
     order: 1; align-items: center; gap: 8px; width: 100%; margin-top: 6px; overflow: visible;
   }
-  html[data-fold-rail="collapsed"] .sidebar .nav-btn {
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn {
     width: 48px; height: 48px; min-height: 48px; padding: 0; gap: 0; justify-content: center; border-radius: 50%;
   }
   /* 라벨 글자는 0px 로 접어 시각적으로만 숨기고(스크린리더 유지) — 빨간 알림 점은 버튼 모서리에 그대로 남긴다 */
-  html[data-fold-rail="collapsed"] .sidebar .nav-btn .nav-text {
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn .nav-text {
     display: block; position: static; flex: 0 0 0; width: 0; min-width: 0; gap: 0; font-size: 0; line-height: 0; overflow: visible;
   }
-  html[data-fold-rail="collapsed"] .sidebar .nav-btn .nav-label { font-size: 0; line-height: 0; }
-  html[data-fold-rail="collapsed"] .sidebar .nav-btn .nav-dot {
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn .nav-label { font-size: 0; line-height: 0; }
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn .nav-dot {
     position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; flex: 0 0 9px; margin: 0;
     box-shadow: 0 0 0 2px var(--surface-sidebar);
   }
-  html[data-fold-rail="collapsed"] .sidebar .nav-btn svg {
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn svg {
     width: 40px; height: 40px; flex: 0 0 40px; padding: 10px;
     border-radius: 50%; color: #f2f4f8; background: rgba(255,255,255,0.08); stroke-width: 1.8;
   }
-  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar .nav-btn svg {
+  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn svg {
     color: #1c1e24; background: rgba(0,0,0,0.06);
   }
-  html[data-fold-rail="collapsed"] .sidebar .nav-btn.active svg { color: #ffffff; background: rgba(255,255,255,0.18); }
-  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar .nav-btn.active svg { color: #0f1115; background: rgba(0,0,0,0.11); }
-  html[data-fold-rail="collapsed"] .sidebar .nav-btn.active { background: var(--surface-tint); }
-  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar .nav-btn.active { background: #e6ebf3; }
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn.active svg { color: #ffffff; background: rgba(255,255,255,0.18); }
+  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn.active svg { color: #0f1115; background: rgba(0,0,0,0.11); }
+  html[data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn.active { background: var(--surface-tint); }
+  html[data-theme="light"][data-fold-rail="collapsed"] .sidebar:not(.fold-rail-closing) .nav-btn.active { background: #e6ebf3; }
 
   /* 접힌 레일에서는 검색 알약 대신 44px 🔍 아이콘 하나 — 누르면 드로어가 열리며 검색창으로 포커스 */
   html[data-fold-rail="collapsed"] .topbar .search-shell { left: 10px; width: 44px; }
@@ -7696,40 +7736,72 @@ __ADMIN_STYLE__
   .fold-rail-search {
     display: none; align-items: center; justify-content: center;
     width: 44px; height: 44px; flex: 0 0 44px; padding: 0; margin: 0;
-    appearance: none; border: 0; border-radius: 50%; cursor: pointer;
-    background: var(--surface-card); color: #f2f4f8; line-height: 1;
+    appearance: none; border: 1px solid rgba(255,255,255,0.14); border-radius: 50%; cursor: pointer;
+    background: rgba(24, 26, 32, var(--glass-alpha, 0.58)); color: #f2f4f8; line-height: 1;
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 0 6px 16px rgba(0,0,0,0.28);
-    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
-    backdrop-filter: blur(var(--glass-blur-px, 12px));
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
   }
   .fold-rail-search svg { width: 20px; height: 20px; stroke-width: 1.8; }
   html[data-theme="light"] .fold-rail-search { color: #1c1e24; }
   html[data-fold-rail="collapsed"] .fold-rail-search { display: inline-flex; }
   html[data-theme="light"] .fold-rail-search {
-    background: var(--surface-card); box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 4px 12px rgba(15,23,42,0.12);
+    background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
+    border-color: rgba(255,255,255,0.72);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 4px 12px rgba(15,23,42,0.12);
   }
 
-  /* ── 펼침: 화면 위에 떠오르는 둥근 One UI 플로팅 드로어 ── */
-  html[data-fold-rail="open"] .sidebar {
+  /* ── Bot UI 15.3: 펼침 = 오른쪽 판 위를 GPU transform + opacity 로만 미끄러지는 Liquid Glass 플로팅 드로어 ──
+     열림: foldDrawerIn 키프레임(translate3d -108% → 0, opacity 0 → 1, 280ms One UI 곡선)
+     닫힘: .fold-rail-closing 클래스로 translate3d(-108%) · opacity 0 으로 슬라이드한 뒤 280ms 후 64px 레일로 전환 */
+  html[data-fold-rail="open"] .sidebar,
+  html[data-fold-rail] .sidebar.fold-rail-closing {
     top: 10px; left: 10px; bottom: calc(var(--player-h, 72px) + 10px);
     width: min(300px, 38vw); max-height: calc(100vh - var(--player-h, 72px) - 20px);
-    padding: 12px 12px 72px; gap: 10px; z-index: 24;
-    border: 1px solid var(--glass-edge); border-radius: 22px;
-    background: var(--surface-sidebar);
-    -webkit-backdrop-filter: blur(var(--glass-blur-px, 12px));
-    backdrop-filter: blur(var(--glass-blur-px, 12px));
-    box-shadow: 0 20px 48px rgba(0,0,0,0.46), inset 0 1px 0 rgba(255,255,255,0.16);
+    padding: 12px 12px 72px; gap: 10px; z-index: 24; align-items: stretch;
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 22px;
+    background: rgba(24, 26, 32, var(--glass-alpha, 0.58));
+    -webkit-backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    backdrop-filter: blur(var(--glass-blur-px, 14px)) saturate(1.45);
+    box-shadow: 0 20px 48px rgba(0,0,0,0.46), inset 0 1px 0 rgba(255,255,255,0.22);
+    overflow-y: auto; overflow-x: hidden;
+    -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y;
   }
-  html[data-theme="light"][data-fold-rail="open"] .sidebar {
-    box-shadow: 0 18px 44px rgba(15,23,42,0.18), inset 0 1px 0 rgba(255,255,255,0.95), inset 0 0 0 1px rgba(15,23,42,0.04);
+  [data-theme="light"][data-fold-rail="open"] .sidebar,
+  [data-theme="light"][data-fold-rail] .sidebar.fold-rail-closing {
+    background: rgba(255, 255, 255, var(--glass-alpha, 0.62));
+    border-color: rgba(255,255,255,0.72);
+    box-shadow: 0 18px 44px rgba(15,23,42,0.18), inset 0 1px 0 rgba(255,255,255,0.9);
+  }
+  html[data-fold-rail="open"] .sidebar {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+    will-change: transform;
+    animation: foldDrawerIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  /* 펼침 드로어는 aside.sidebar 하나가 통째로 세로 스크롤된다 (안쪽 .nav 이중 스크롤 방지) */
+  html[data-fold-rail="open"] .sidebar .nav { flex: 0 0 auto; overflow-y: visible; }
+  html[data-fold-rail] .sidebar.fold-rail-closing {
+    transform: translate3d(-108%, 0, 0);
+    opacity: 0;
+    pointer-events: none;
+    will-change: transform;
+    animation: none;
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes foldDrawerIn {
+    from { transform: translate3d(-108%, 0, 0); opacity: 0; }
+    to { transform: translate3d(0, 0, 0); opacity: 1; }
   }
   html[data-fold-rail="open"] .topbar .search-shell .search-results-panel { left: calc(var(--side-w) + 26px); }
 
-  /* 저사양(html[data-perf="lite"]): 폴드 15.2 는 즉시 스냅 · 그림자·블러·그라데이션 0 · 불투명 단색 */
+  /* 저사양(html[data-perf="lite"]): 폴드 15.3 은 즉시 스냅 · 그림자·블러·그라데이션 0 · 불투명 단색 */
   html[data-perf="lite"][data-fold-rail] .sidebar,
+  html[data-perf="lite"][data-fold-rail] .sidebar.fold-rail-closing,
   html[data-perf="lite"][data-fold-rail] .main-col { transition: none !important; animation: none !important; }
   html[data-perf="lite"][data-fold-rail] .sidebar,
   html[data-perf="lite"][data-fold-rail] .content .card,
+  html[data-perf="lite"][data-fold-rail] .content .stat-card,
   html[data-perf="lite"][data-fold-rail] .content .news-list,
   html[data-perf="lite"][data-fold-rail] .content .news-detail,
   html[data-perf="lite"][data-fold-rail] .content .status-page,
@@ -7741,6 +7813,10 @@ __ADMIN_STYLE__
   }
   html[data-perf="lite"][data-fold-rail] .sidebar,
   html[data-perf="lite"][data-fold-rail] .content .card,
+  html[data-perf="lite"][data-fold-rail] .content .stat-card,
+  html[data-perf="lite"][data-fold-rail] .content .news-list,
+  html[data-perf="lite"][data-fold-rail] .content .news-detail,
+  html[data-perf="lite"][data-fold-rail] .content .status-page,
   html[data-perf="lite"][data-fold-rail] .topbar .search-shell .search-form,
   html[data-perf="lite"][data-fold-rail] .topbar .search-shell .search-results-panel,
   html[data-perf="lite"][data-fold-rail] .fold-rail-search {
@@ -9597,6 +9673,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
       GLASS_SURFACES.dark.concat(GLASS_SURFACES.light).forEach(function (row) {
         rootStyle.removeProperty(row[0]);
       });
+      rootStyle.removeProperty("--glass-alpha-scale");   // Bot UI 15.3: 폴드 유리 투명도 기본값(다크 0.58 · 라이트 0.62)으로 복귀
     } else {
       var theme = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
       var scale = value / GLASS_OPACITY_DEFAULT;
@@ -9604,6 +9681,7 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
         var alpha = Math.max(0, Math.min(1, row[4] * scale));
         rootStyle.setProperty(row[0], "rgba(" + row[1] + "," + row[2] + "," + row[3] + "," + alpha.toFixed(3) + ")");
       });
+      rootStyle.setProperty("--glass-alpha-scale", scale.toFixed(3));   // Bot UI 15.3: 폴드 Liquid Glass 표면 알파도 같은 비율로 조절
     }
     if (glassOpacitySlider) { glassOpacitySlider.value = String(value); }
     if (glassOpacityValue) { glassOpacityValue.textContent = value + "%"; }
@@ -10447,6 +10525,9 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   var foldRailToggle = $("fold-rail-toggle");
   var foldRailBackdrop = $("fold-rail-backdrop");
   var foldRailSearchBtn = $("fold-rail-search");
+  var foldRailSidebar = document.querySelector(".sidebar");
+  var foldRailCloseTimer = null;
+  var foldBackdropTouch = null;
   // 슬라이더·입력·가로 조작 컨트롤 위에서 시작한 손짓은 스와이프로 잡지 않는다 (왼쪽 스와이프 공통 무시 목록)
   var FOLD_RAIL_SWIPE_IGNORE = "input, textarea, select, [contenteditable='true'], [role='slider'], .pb-progress, .progress-wrap, .ambient-range";
   // 오른쪽 스와이프(열기)는 빈 공간에서만 — 버튼·링킬·가사 줄·목록·드롭다운 위에서는 열지 않는다
@@ -10466,11 +10547,57 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   function saveFoldRailPref(mode) {
     try { window.localStorage.setItem(FOLD_RAIL_KEY, mode); } catch (err) {}
   }
+  function clearFoldRailClosing() {
+    if (foldRailCloseTimer) { clearTimeout(foldRailCloseTimer); foldRailCloseTimer = null; }
+    if (foldRailSidebar && foldRailSidebar.classList) { foldRailSidebar.classList.remove("fold-rail-closing"); }
+  }
+  // Bot UI 15.3: 딤 배경 아래에서 세로 스크롤을 이어받을 컨테이너를 찾는다 —
+  // .content 전체 스크롤(소식·상태·관리) 또는 가사·대기열처럼 안쪽에서 스크롤되는 목록
+  function foldPaneScrollerAt(x, y) {
+    var list = null;
+    if (typeof document.elementsFromPoint === "function") {
+      try { list = document.elementsFromPoint(x, y); } catch (err) { list = null; }
+    }
+    if (list && list.length) {
+      for (var i = 0; i < list.length; i++) {
+        var el = list[i];
+        if (!el || el === foldRailBackdrop || el === document.body || el === document.documentElement) { continue; }
+        if (el.closest && el.closest(".sidebar")) { continue; }
+        if (!(el.scrollHeight > el.clientHeight + 1)) { continue; }
+        var oy = "";
+        try {
+          var cs = window.getComputedStyle(el);
+          oy = (cs && (cs.overflowY || (cs.getPropertyValue && cs.getPropertyValue("overflow-y")))) || "";
+        } catch (err) { oy = ""; }
+        if (oy && oy !== "auto" && oy !== "scroll") { continue; }
+        return el;
+      }
+    }
+    return document.querySelector(".content");
+  }
   function applyFoldRail(mode, persist) {
+    var prev = foldRailState;
     var next = mode === "open" ? "open" : "collapsed";
     foldRailState = next;
     var root = document.documentElement;
-    if (isFoldRailViewport()) {
+    var foldViewport = isFoldRailViewport();
+    if (next === "open" || !foldViewport) {
+      clearFoldRailClosing();
+    } else if (prev === "open" && foldViewport) {
+      // Bot UI 15.3: 닫힘 — 떠 있던 드로어를 GPU transform·opacity 로 왼쪽 밖으로 미끄러뜨린 뒤 64px 레일로 바꾼다
+      // (저사양 모드 html[data-perf="lite"] 는 즉시 스냅)
+      clearFoldRailClosing();
+      if (root.getAttribute("data-perf") !== "lite" && foldRailSidebar && foldRailSidebar.classList) {
+        foldRailSidebar.classList.add("fold-rail-closing");
+        foldRailCloseTimer = setTimeout(function () {
+          foldRailCloseTimer = null;
+          if (foldRailState === "collapsed" && foldRailSidebar && foldRailSidebar.classList) {
+            foldRailSidebar.classList.remove("fold-rail-closing");
+          }
+        }, 280);
+      }
+    }
+    if (foldViewport) {
       root.setAttribute("data-fold-rail", next);
     } else {
       root.removeAttribute("data-fold-rail");
@@ -10492,6 +10619,35 @@ html[data-perf="lite"] .lyrics-fs-exit, html[data-perf="lite"] .lyrics-fs-btn { 
   }
   if (foldRailBackdrop) {
     foldRailBackdrop.addEventListener("click", function () { applyFoldRail("collapsed", true); });
+    // Bot UI 15.3: 드로어가 열린 동안 딤 배경 위에서 세로로 쓸어도 오른쪽 판(또는 가사·대기열 목록)이 그대로 스크롤된다
+    foldRailBackdrop.addEventListener("touchstart", function (ev) {
+      foldBackdropTouch = null;
+      if (!isFoldRailViewport() || foldRailState !== "open") { return; }
+      var p = foldSwipePoint(ev, false);
+      if (!p) { return; }
+      foldBackdropTouch = { startX: p.x, startY: p.y, lastY: p.y, scroller: foldPaneScrollerAt(p.x, p.y), moved: false };
+    }, { passive: true });
+    foldRailBackdrop.addEventListener("touchmove", function (ev) {
+      var st = foldBackdropTouch;
+      if (!st || !isFoldRailViewport() || foldRailState !== "open") { return; }
+      var p = foldSwipePoint(ev, false);
+      if (!p) { return; }
+      var dx = p.x - st.startX;
+      var dyFromStart = p.y - st.startY;
+      if (!st.moved) {
+        if (Math.abs(dx) < 4 && Math.abs(dyFromStart) < 4) { return; }
+        if (Math.abs(dx) > Math.abs(dyFromStart)) { foldBackdropTouch = null; return; }
+        st.moved = true;
+      }
+      var dy = st.lastY - p.y;
+      st.lastY = p.y;
+      if (dy && st.scroller) {
+        st.scroller.scrollTop += dy;
+        if (ev.preventDefault) { ev.preventDefault(); }
+      }
+    }, { passive: false });
+    foldRailBackdrop.addEventListener("touchend", function () { foldBackdropTouch = null; }, { passive: true });
+    foldRailBackdrop.addEventListener("touchcancel", function () { foldBackdropTouch = null; }, { passive: true });
   }
   if (foldRailSearchBtn) {
     foldRailSearchBtn.addEventListener("click", function () {
