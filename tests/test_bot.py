@@ -3762,7 +3762,7 @@ def test_import_with_termux_prefix_env_keeps_question_mark_prefix_and_help(monke
     )
     lines = result.stdout.strip().splitlines()
     assert lines[0] == "?"
-    assert lines[1] == "음악 명령어 · Bot UI 16.3"
+    assert lines[1] == "음악 명령어 · Bot UI 16.4"
     assert lines[2].startswith("?재생")
     assert lines[-1] == "OK"
 
@@ -3856,7 +3856,7 @@ def test_help_embed_uses_question_mark_prefix():
     args, kwargs = ctx.sent[-1]
     embed = kwargs["embed"]
     # 도움말은 제목과 명령어 목록만 담는다 (설명 문단·푸터 없음)
-    assert embed.title == "음악 명령어 · Bot UI 16.3"
+    assert embed.title == "음악 명령어 · Bot UI 16.4"
     assert isinstance(kwargs["view"], bot_module.HelpView)
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
@@ -3906,21 +3906,21 @@ HELP_FEATURE_FIELDS = {
 
 
 def test_bot_ui_10_0_version_file_default_greeting_and_version_command():
-    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "16.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "16.3"
-    assert bot_module.load_bot_ui_version() == "16.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 16.3"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*"
+    assert (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip() == "16.4"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "16.4"
+    assert bot_module.load_bot_ui_version() == "16.4"
+    assert bot_module.format_bot_ui_version() == "Bot UI 16.4"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*"
 
     ctx = FakeContext(FakeGuild(125, FakeVoiceClient()), channel=FakeChannel())
     asyncio.run(bot_module.version_command.callback(ctx))
-    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*",), {})
+    assert ctx.sent[-1] == (("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*",), {})
 
 
 def test_build_help_embed_music_lists_only_music_commands():
     embed = bot_module.build_help_embed("music")
 
-    assert embed.title == "음악 명령어 · Bot UI 16.3"
+    assert embed.title == "음악 명령어 · Bot UI 16.4"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3944,7 +3944,7 @@ def test_build_help_embed_music_lists_only_music_commands():
 def test_build_help_embed_features_lists_only_feature_commands():
     embed = bot_module.build_help_embed("features")
 
-    assert embed.title == "기능 명령어 · Bot UI 16.3"
+    assert embed.title == "기능 명령어 · Bot UI 16.4"
     assert embed.description is None
     assert getattr(embed.footer, "text", None) in (None, "")
     fields = _embed_fields(embed)
@@ -3978,7 +3978,7 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.primary
     edited = interaction.response.edited[-1]
     assert edited["view"] is view
-    assert edited["embed"].title == "기능 명령어 · Bot UI 16.3"
+    assert edited["embed"].title == "기능 명령어 · Bot UI 16.4"
     assert set(_embed_fields(edited["embed"])) == HELP_FEATURE_FIELDS
 
     interaction2 = FakeInteraction(FakeGuild(126, FakeVoiceClient()))
@@ -3989,24 +3989,24 @@ def test_help_view_buttons_switch_tabs_and_active_style():
     assert features_button.style == discord.ButtonStyle.secondary
     edited2 = interaction2.response.edited[-1]
     assert edited2["view"] is view
-    assert edited2["embed"].title == "음악 명령어 · Bot UI 16.3"
+    assert edited2["embed"].title == "음악 명령어 · Bot UI 16.4"
     assert set(_embed_fields(edited2["embed"])) == HELP_MUSIC_FIELDS
 
 
 @pytest.mark.parametrize(
     "category,expected_category,expected_title,expected_fields",
     [
-        ("", "music", "음악 명령어 · Bot UI 16.3", HELP_MUSIC_FIELDS),
-        ("음악", "music", "음악 명령어 · Bot UI 16.3", HELP_MUSIC_FIELDS),
-        ("노래", "music", "음악 명령어 · Bot UI 16.3", HELP_MUSIC_FIELDS),
-        ("music", "music", "음악 명령어 · Bot UI 16.3", HELP_MUSIC_FIELDS),
-        ("기능", "features", "기능 명령어 · Bot UI 16.3", HELP_FEATURE_FIELDS),
-        ("기타", "features", "기능 명령어 · Bot UI 16.3", HELP_FEATURE_FIELDS),
-        ("유틸", "features", "기능 명령어 · Bot UI 16.3", HELP_FEATURE_FIELDS),
-        ("info", "features", "기능 명령어 · Bot UI 16.3", HELP_FEATURE_FIELDS),
-        ("tools", "features", "기능 명령어 · Bot UI 16.3", HELP_FEATURE_FIELDS),
-        ("util", "features", "기능 명령어 · Bot UI 16.3", HELP_FEATURE_FIELDS),
-        ("알수없는값", "music", "음악 명령어 · Bot UI 16.3", HELP_MUSIC_FIELDS),
+        ("", "music", "음악 명령어 · Bot UI 16.4", HELP_MUSIC_FIELDS),
+        ("음악", "music", "음악 명령어 · Bot UI 16.4", HELP_MUSIC_FIELDS),
+        ("노래", "music", "음악 명령어 · Bot UI 16.4", HELP_MUSIC_FIELDS),
+        ("music", "music", "음악 명령어 · Bot UI 16.4", HELP_MUSIC_FIELDS),
+        ("기능", "features", "기능 명령어 · Bot UI 16.4", HELP_FEATURE_FIELDS),
+        ("기타", "features", "기능 명령어 · Bot UI 16.4", HELP_FEATURE_FIELDS),
+        ("유틸", "features", "기능 명령어 · Bot UI 16.4", HELP_FEATURE_FIELDS),
+        ("info", "features", "기능 명령어 · Bot UI 16.4", HELP_FEATURE_FIELDS),
+        ("tools", "features", "기능 명령어 · Bot UI 16.4", HELP_FEATURE_FIELDS),
+        ("util", "features", "기능 명령어 · Bot UI 16.4", HELP_FEATURE_FIELDS),
+        ("알수없는값", "music", "음악 명령어 · Bot UI 16.4", HELP_MUSIC_FIELDS),
     ],
 )
 def test_help_command_opens_category_with_toggle_view(
@@ -13380,10 +13380,10 @@ def test_setup_termux_installs_nodejs_and_ytdlp_default():
 
 def test_version_file_exists_with_10_2():
     version_path = PROJECT_ROOT / "VERSION"
-    assert version_path.read_text(encoding="utf-8") == "16.3\n"
-    assert bot_module.load_bot_ui_version() == "16.3"
-    assert bot_module.format_bot_ui_version() == "Bot UI 16.3"
-    assert bot_module.DEFAULT_BOT_UI_VERSION == "16.3"
+    assert version_path.read_text(encoding="utf-8") == "16.4\n"
+    assert bot_module.load_bot_ui_version() == "16.4"
+    assert bot_module.format_bot_ui_version() == "Bot UI 16.4"
+    assert bot_module.DEFAULT_BOT_UI_VERSION == "16.4"
 
 
 def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
@@ -13398,10 +13398,10 @@ def test_load_bot_ui_version_reads_strips_and_falls_back(tmp_path, monkeypatch):
     assert bot_module.load_bot_ui_version() == "13.4"
 
     version_file.write_text("   \n", encoding="utf-8")
-    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "16.3"
+    assert bot_module.load_bot_ui_version() == bot_module.DEFAULT_BOT_UI_VERSION == "16.4"
 
     missing = tmp_path / "missing" / "VERSION"
-    assert bot_module.load_bot_ui_version(str(missing)) == "16.3"
+    assert bot_module.load_bot_ui_version(str(missing)) == "16.4"
 
 
 def test_to_bold_digits_and_format_startup_greeting():
@@ -13414,12 +13414,12 @@ def test_to_bold_digits_and_format_startup_greeting():
     assert bot_module.format_startup_greeting("6.1") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟏*"
     assert bot_module.format_startup_greeting("7.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
     # version 생략 시 VERSION 파일(13.1)을 읽는다
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*"
     assert bot_module.format_startup_greeting("9.0") == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
 
 
 def test_format_bot_ui_brand_matches_welcome_style():
-    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*"
+    assert bot_module.format_bot_ui_brand() == "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*"
     assert bot_module.format_bot_ui_brand("9.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟗.𝟎*"
     assert bot_module.format_bot_ui_brand("6.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟔.𝟎*"
     assert bot_module.format_bot_ui_brand("7.0") == "𝓑𝓸𝓽 𝓤𝓘 *𝟕.𝟎*"
@@ -13472,7 +13472,7 @@ def test_version_command_replies_with_styled_bot_ui_version_only():
     asyncio.run(bot_module.version_command.callback(ctx))
 
     args, kwargs = ctx.sent[-1]
-    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*",)
+    assert args == ("𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*",)
     assert kwargs == {}
     assert not _contains_emoji(args[0])
 
@@ -13511,7 +13511,7 @@ def test_readme_documents_version_command():
     assert "`?버전`" in version_row
     assert "`?version`" in version_row
     assert "`?ver`" in version_row
-    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*" in version_row
+    assert "𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*" in version_row
 
 
 def test_status_record_preserves_startup_channel_id_across_writes(tmp_path):
@@ -13549,7 +13549,7 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
     monkeypatch.setattr(bot_module, "BRIEFING_CHANNEL_ID", "")
     bot = _make_greeting_bot(tmp_path)
-    # Bot UI 16.3: 이 테스트는 환영 메시지만 본다 — 현재 버전은 이미 업데이트 안내했다고 표시해 둔다
+    # Bot UI 16.4: 이 테스트는 환영 메시지만 본다 — 현재 버전은 이미 업데이트 안내했다고 표시해 둔다
     bot_module.save_announced_version(bot_module.load_bot_ui_version(), bot.status_file_path)
     channel = FakeChannel(1111)
     _patch_on_ready_deps(monkeypatch, bot, {1111: channel})
@@ -13559,8 +13559,8 @@ def test_on_ready_sends_startup_greeting_once_and_skips_on_reconnect(tmp_path, m
     asyncio.run(bot.on_ready())  # 게이트웨이 재연결 시뮬레이션
 
     assert len(channel.sent) == 1
-    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*"
-    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*"
+    assert channel.sent[0]["content"] == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*"
+    assert bot_module.format_startup_greeting() == "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*"
     assert bot._startup_greeting_sent is True
 
 
@@ -13581,7 +13581,7 @@ def test_on_ready_startup_greeting_channel_priority(
     if welcome_env is not None:
         monkeypatch.setenv("WELCOME_CHANNEL_ID", welcome_env)
     bot = _make_greeting_bot(tmp_path)
-    # Bot UI 16.3: 이 테스트는 환영 메시지 채널 우선순위만 본다 — 업데이트 안내는 따로 검증한다
+    # Bot UI 16.4: 이 테스트는 환영 메시지 채널 우선순위만 본다 — 업데이트 안내는 따로 검증한다
     bot_module.save_announced_version(bot_module.load_bot_ui_version(), bot.status_file_path)
     if saved_startup is not None:
         bot_module.save_startup_channel_id(saved_startup, bot.status_file_path)
@@ -13613,7 +13613,7 @@ def test_on_ready_startup_greeting_channel_priority(
         )
     else:
         assert channels[expected].sent == [
-            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*"}
+            {"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*"}
         ]
         assert all(
             not ch.sent for cid, ch in channels.items() if cid != expected
@@ -13684,7 +13684,7 @@ def test_status_and_help_display_bot_ui_version(tmp_path, monkeypatch):
     _set_status_fake_metrics(monkeypatch)
 
     embed = bot.build_status_embed()
-    assert _embed_fields(embed)["버전"] == "Bot UI 16.3"
+    assert _embed_fields(embed)["버전"] == "Bot UI 16.4"
 
     # VERSION 파일이 바뀌면 다음 조회부터 새 버전이 표시된다
     changed = tmp_path / "VERSION"
@@ -13703,11 +13703,11 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "VERSION" in readme
     assert "Bot UI" in readme
-    assert "16.3" in readme
+    assert "16.4" in readme
     assert "7.1" not in readme
-    assert "6.3" not in readme.replace("16.3", "")
-    assert "6.2" not in readme.replace("16.3", "")
-    assert "5.3" not in readme.replace("16.3", "").replace("15.3", "")
+    assert "6.3" not in readme.replace("16.4", "")
+    assert "6.2" not in readme.replace("16.4", "")
+    assert "5.3" not in readme.replace("16.4", "").replace("15.3", "")
     assert "X.0 → X.1 → X.2 → X.3 → X.4 → X.5 → (X+1).0" in readme
     assert ".5" in readme
     assert "WELCOME_CHANNEL_ID" in readme
@@ -13717,7 +13717,7 @@ def test_readme_and_env_example_document_bot_ui_version_and_welcome_channel():
 
     env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "WELCOME_CHANNEL_ID=" in env_example
-    assert "*𝟏𝟔.𝟑*" in env_example
+    assert "*𝟏𝟔.𝟒*" in env_example
     assert "*𝟔.𝟑*" not in env_example
 
 
@@ -14948,14 +14948,14 @@ def test_fetch_git_update_subjects_and_format_update_notes_show_reason_for_updat
 
 def test_build_recent_updates_embed_is_clean_three_bullets_and_empty_message():
     embed = bot_module.build_recent_updates_embed(["첫째", "둘째", "셋째", "넷째"])
-    assert embed.title == "최근 업데이트 내용 (Bot UI 16.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 16.4)"
     assert embed.description == "- 첫째\n- 둘째\n- 셋째"
     assert getattr(embed.footer, "text", None) in (None, "")
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
 
     empty = bot_module.build_recent_updates_embed([])
-    assert empty.title == "최근 업데이트 내용 (Bot UI 16.3)"
+    assert empty.title == "최근 업데이트 내용 (Bot UI 16.4)"
     assert empty.description == "최근 업데이트 내역을 불러오지 못했어요."
     assert not _contains_emoji(empty.description)
 
@@ -15001,7 +15001,7 @@ def test_recent_updates_command_sends_clean_three_line_embed(monkeypatch):
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 16.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 16.4)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.title)
     assert not _contains_emoji(embed.description)
@@ -15047,7 +15047,7 @@ def test_spaced_recent_update_command_does_not_hit_wiki_or_web_search(monkeypatc
     args, kwargs = ctx.sent[-1]
     assert args in ((), (None,))
     embed = kwargs["embed"]
-    assert embed.title == "최근 업데이트 내용 (Bot UI 16.3)"
+    assert embed.title == "최근 업데이트 내용 (Bot UI 16.4)"
     assert embed.description == "- 첫째 변경\n- 둘째 변경\n- 셋째 변경"
     assert not _contains_emoji(embed.description)
 
@@ -18969,28 +18969,29 @@ def test_crossfade_prefetch_fade_handoff_and_skip_restore(monkeypatch, tmp_path)
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 15.3 — 크로스페이드 프리페치 리드 타임 (max(crossfade + 6, 10)초) · 타이밍 로그 · 탐색 입력 seek
+# Bot UI 15.3/16.4 — 크로스페이드 프리페치 리드 타임 (max(crossfade + 6, 20)초) · 타이밍 로그 · 탐색 입력 seek
 # ---------------------------------------------------------------------------
-def test_crossfade_prefetch_lead_seconds_default_3s_is_ten_seconds_and_scales():
+def test_crossfade_prefetch_lead_seconds_default_3s_is_twenty_seconds_and_scales():
     lead = bot_module.crossfade_prefetch_lead_seconds
-    # 기본 3초 크로스페이드는 그대로 유지된다
+    # 기본 3초 크로스페이스는 그대로 유지된다
     assert bot_module.CROSSFADE_DEFAULT_SECONDS == 3
     assert bot_module.clamp_crossfade_seconds(None) == 3
-    # max(crossfade + 6, 10): 3초 → 10초 · 5초 → 11초 · 10초 → 16초
-    assert lead(bot_module.CROSSFADE_DEFAULT_SECONDS) == 10.0
-    assert lead(0) == 10.0
-    assert lead(1) == 10.0
-    assert lead(3) == 10.0
-    assert lead(4) == 10.0
-    assert lead(5) == 11.0
-    assert lead(10) == 16.0
-    assert lead("loud") == 10.0
-    assert lead(None) == 10.0
-    assert lead(float("nan")) == 10.0
-    assert lead(-5) == 10.0
+    # Bot UI 16.4: 10초 → 20초 상향 — max(crossfade + 6, 20): 0~10초 모두 20초
+    assert bot_module.CROSSFADE_PREFETCH_LEAD_SECONDS == 20.0
+    assert lead(bot_module.CROSSFADE_DEFAULT_SECONDS) == 20.0
+    assert lead(0) == 20.0
+    assert lead(1) == 20.0
+    assert lead(3) == 20.0
+    assert lead(4) == 20.0
+    assert lead(5) == 20.0
+    assert lead(10) == 20.0
+    assert lead("loud") == 20.0
+    assert lead(None) == 20.0
+    assert lead(float("nan")) == 20.0
+    assert lead(-5) == 20.0
 
 
-def test_crossfade_prefetch_lead_time_default_3s_starts_at_ten_seconds_and_logs_timing(
+def test_crossfade_prefetch_lead_time_default_3s_starts_at_twenty_seconds_and_logs_timing(
     monkeypatch, tmp_path, caplog
 ):
     monkeypatch.setattr(bot_module.discord, "FFmpegPCMAudio", FakeFFmpegPCMAudio)
@@ -19006,7 +19007,7 @@ def test_crossfade_prefetch_lead_time_default_3s_starts_at_ten_seconds_and_logs_
         first = make_track(
             title="현재 곡",
             stream_url="https://rr1.googlevideo.com/videoplayback?c=WEB_SAFARI&itag=251&id=leadfirst",
-            duration=12.0,
+            duration=22.5,  # 곡이 끝나기 20초 전(경과 2.5초)에 프리페치가 시작된다
         )
         second = make_track(
             title="다음 곡",
@@ -19036,20 +19037,20 @@ def test_crossfade_prefetch_lead_time_default_3s_starts_at_ten_seconds_and_logs_
         session = state.crossfade_session
         assert session is not None
 
-        # 첫 폴(0.25초) 뒤 남은 시간 ≈ 11.7초 > 10초 → 아직 프리페치를 시작하지 않는다
+        # 첫 폴(0.25초) 뒤 남은 시간 ≈ 22.2초 > 20초 → 아직 프리페치를 시작하지 않는다
         await asyncio.sleep(0.45)
         assert session.prefetch_started is False
         assert session.prepared_ready is False
         assert resolve_calls == [] and extract_calls == []
 
-        # 곡 끝나기 10초 전(경과 2.0초)에 프리페치가 시작된다
-        for _ in range(20):
+        # 곡 끝나기 20초 전(경과 2.5초)에 프리페치가 시작된다
+        for _ in range(40):
             await asyncio.sleep(0.1)
             if session.prefetch_started:
                 break
         assert session.prefetch_started is True
         assert session.prefetch_remaining_at_start is not None
-        assert 9.0 <= session.prefetch_remaining_at_start <= 10.05
+        assert 19.0 <= session.prefetch_remaining_at_start <= 20.05
 
         # 프리페치 완료 대기 (페이드 시작 전 — 프리페치만 검증하고 취소)
         for _ in range(40):
@@ -19067,7 +19068,7 @@ def test_crossfade_prefetch_lead_time_default_3s_starts_at_ten_seconds_and_logs_
 
         logs = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "크로스페이드 프리페치 시작 [prefetch_start]" in logs
-        assert "lead_s=10.0" in logs
+        assert "lead_s=20.0" in logs
         assert "fade_s=3" in logs
         assert "크로스페이드 프리페치 준비 완료 [prefetch_ready]" in logs
         assert "resolve_ms=" in logs
@@ -19151,7 +19152,7 @@ def test_seek_current_uses_input_seek_before_i_reuses_direct_url_and_logs(
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 16.3 — 업데이트 뒤 디스코드 새 버전 안내 (Bot UI v{VERSION} 업데이트 안내)
+# Bot UI 16.4 — 업데이트 뒤 디스코드 새 버전 안내 (Bot UI v{VERSION} 업데이트 안내)
 # ---------------------------------------------------------------------------
 def test_update_announcement_posts_once_to_notice_channel_with_clean_changelog(tmp_path, monkeypatch):
     monkeypatch.delenv("WELCOME_CHANNEL_ID", raising=False)
@@ -19162,7 +19163,7 @@ def test_update_announcement_posts_once_to_notice_channel_with_clean_changelog(t
     monkeypatch.setenv("WELCOME_CHANNEL_ID", "2222")
 
     version = bot_module.load_bot_ui_version()
-    assert version == "16.3"
+    assert version == "16.4"
     assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == ""
 
     asyncio.run(bot.on_ready())
@@ -19171,13 +19172,13 @@ def test_update_announcement_posts_once_to_notice_channel_with_clean_changelog(t
     embeds = [m.get("embed") for m in channel.sent if m.get("embed") is not None]
     assert len(embeds) == 1
     embed = embeds[0]
-    assert embed.title == "Bot UI v16.3 업데이트 안내"
-    assert embed.description and ("가사" in embed.description and "번역" in embed.description)
+    assert embed.title == "Bot UI v16.4 업데이트 안내"
+    assert embed.description and ("가사" in embed.description and "검색" in embed.description)
     assert embed.fields, "바뀐 내용 필드가 있어야 해요"
     field = embed.fields[0]
     assert field.name == "바뀐 내용"
     assert field.value.startswith("• ")
-    # CHANGELOG.json 16.3 의 정리된 평문 불릿 — 별표·백틱·CSS·태그 없음
+    # CHANGELOG.json 16.4 의 정리된 평문 불릿 — 별표·백틱·CSS·태그 없음
     assert "싱크" in field.value and "검색" in field.value
     assert "**" not in field.value and "`" not in field.value
     assert "html[" not in field.value and "{" not in field.value
@@ -19195,7 +19196,7 @@ def test_update_announcement_posts_once_to_notice_channel_with_clean_changelog(t
     _patch_on_ready_deps(monkeypatch, bot2, {2222: channel2})
     asyncio.run(bot2.on_ready())
     assert [m for m in channel2.sent if m.get("embed") is not None] == []
-    assert [m for m in channel2.sent if m.get("content")] == [{"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*"}]
+    assert [m for m in channel2.sent if m.get("content")] == [{"content": "환영합니다 𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*"}]
 
     # 하트비트로 .bot_status.json 을 다시 써도 announced_version 이 지워지지 않는다
     bot_module.write_status_record(bot.status_file_path, last_alive_at=123.0)
@@ -19215,7 +19216,7 @@ def test_update_announcement_fires_again_when_version_changes_and_skips_without_
     assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == ""
     assert bot._update_announcement_sent is True
 
-    # 2) 이전 버전(15.3)을 안내한 상태에서 VERSION(16.3)이 다르면 다시 안내한다
+    # 2) 이전 버전(15.3)을 안내한 상태에서 VERSION(16.4)이 다르면 다시 안내한다
     bot_module.save_announced_version("15.3", bot.status_file_path)
     bot2 = _make_greeting_bot(tmp_path)
     channel = FakeChannel(3333)
@@ -19224,8 +19225,8 @@ def test_update_announcement_fires_again_when_version_changes_and_skips_without_
     asyncio.run(bot2.on_ready())
     embeds = [m["embed"] for m in channel.sent if m.get("embed") is not None]
     assert len(embeds) == 1
-    assert embeds[0].title == "Bot UI v16.3 업데이트 안내"
-    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "16.3"
+    assert embeds[0].title == "Bot UI v16.4 업데이트 안내"
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "16.4"
 
 
 def test_update_announcement_send_failure_is_caught_and_not_marked(tmp_path, monkeypatch, caplog):
@@ -19256,4 +19257,107 @@ def test_update_announcement_send_failure_is_caught_and_not_marked(tmp_path, mon
     _patch_on_ready_deps(monkeypatch, bot2, {555: channel})
     asyncio.run(bot2.on_ready())
     assert len([m for m in channel.sent if m.get("embed") is not None]) == 1
-    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "16.3"
+    assert bot_module.extract_announced_version(bot_module.read_status_record(bot.status_file_path)) == "16.4"
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 16.4 — 대기열 #1 즉시 프리페치 · 20초 프리페치 리드 · 중복/취소 가드
+# ---------------------------------------------------------------------------
+def test_bot_16_4_queue_head_prefetch_runs_immediately_without_duplicates_and_cancels_on_change(
+    monkeypatch, tmp_path
+):
+    bot_module.clear_direct_stream_cache()
+    bot = bot_module.MusicBot()
+    bot.status_file_path = str(tmp_path / "bot_head_status.json")
+    vc = FakeVoiceClient()
+    guild = FakeGuild(170, vc)
+    state = bot.get_state(170)
+
+    def info_for(url):
+        vid = url.rsplit("=", 1)[-1]
+        return {
+            "id": vid,
+            "title": "미리 푼 " + vid,
+            "webpage_url": url,
+            "duration": 200,
+            "uploader": "채널",
+            "thumbnail": "https://i.ytimg.com/vi/%s/hq.jpg" % vid,
+            "formats": [{
+                "url": "https://rr1.googlevideo.com/videoplayback?c=WEB&itag=251&id=" + vid,
+                "acodec": "opus",
+                "vcodec": "none",
+                "http_headers": {"User-Agent": "UA"},
+            }],
+        }
+
+    gate = threading.Event()
+    started = []
+
+    def fake_extract(target, options=None, *, remember_client=False):
+        started.append(target)
+        gate.wait(timeout=5)
+        return info_for(target)
+
+    monkeypatch.setattr(bot, "_extract_info_sync", fake_extract)
+
+    url1 = "https://www.youtube.com/watch?v=headone"
+    url2 = "https://www.youtube.com/watch?v=headtwo"
+    playing = make_track(title="지금 재생 중", duration=120.0)
+    state.current = playing
+    lazy1 = make_track(
+        title="방금 추가된 1번 곡", stream_url="", webpage_url=url1, duration=200.0, uploader="가수1"
+    )
+    state.queue.append(lazy1)
+
+    async def scenario():
+        # 1) 대기열 #1 이 지연 Track 이면 20초 리드를 기다리지 않고 바로 미리 푼다
+        task = bot._prefetch_queue_head_now(guild.id, state)
+        assert task is not None and not task.done()
+        await asyncio.sleep(0.05)
+        assert started == [url1]
+        # 2) 같은 Track 객체에는 중복 태스크를 만들지 않는다
+        assert bot._prefetch_queue_head_now(guild.id, state) is task
+        # 3) queue #1 이 바뀌면 이전 태스크를 취소하고 새 곡을 미리 푼다
+        state.queue.clear()
+        lazy2 = make_track(
+            title="바뀐 1번 곡", stream_url="", webpage_url=url2, duration=210.0, uploader="가수2"
+        )
+        state.queue.append(lazy2)
+        task2 = bot._prefetch_queue_head_now(guild.id, state)
+        assert task2 is not task
+        await asyncio.sleep(0.05)
+        assert started == [url1, url2]
+        assert task.cancelled() or task.done()
+        gate.set()
+        await asyncio.wait_for(asyncio.shield(task2), timeout=2.0)
+        # 4) 미리 푼 스트림이 Track 에 바로 채워져 다시 해석하지 않는다
+        assert lazy2.stream_url == "https://rr1.googlevideo.com/videoplayback?c=WEB&itag=251&id=headtwo"
+        assert lazy2.needs_stream_resolution is False
+        # 5) resolve_track_stream 도 캐시를 먼저 써서 yt-dlp 를 다시 부르지 않는다
+        lazy3 = make_track(title="캐시 곡", stream_url="", webpage_url=url2, duration=210.0)
+        await bot.resolve_track_stream(lazy3)
+        assert lazy3.stream_url == lazy2.stream_url
+        assert started.count(url2) == 1
+        # 6) 재생 중인 곡이 없으면(대기열 #1 이어도 다음 곡이 아니다) 미리 풀지 않는다
+        state.current = None
+        state.queue.clear()
+        state.queue.append(lazy1)
+        assert bot._prefetch_queue_head_now(guild.id, state) is None
+        # 7) 원래 재생 중 곡이 있으면 다시 즉시 프리페치 — 이미 스트림을 채운 곡은 건너뛴다
+        state.current = playing
+        state.queue.clear()
+        state.queue.append(lazy2)
+        assert bot._prefetch_queue_head_now(guild.id, state) is None  # 이미 직통 URL 보유
+        for t in list(bot._background_tasks):
+            t.cancel()
+        await asyncio.sleep(0.02)
+        bot_module.clear_direct_stream_cache()
+
+    asyncio.run(scenario())
+
+    # 8) 호출 지점 — advance(새 곡 시작 뒤) · handle_play(대기열 추가 뒤) · cancel_crossfade(복원)
+    src = (PROJECT_ROOT / "bot.py").read_text(encoding="utf-8")
+    assert src.count('self._prefetch_queue_head_now(getattr(guild, "id", None), state)') >= 2
+    assert 'self._prefetch_queue_head_now(getattr(session, "guild_id", None), state)' in src
+    # 9) 20초 리드 + 대기열 #1 즉시 프리페치 스레드 안전 호출(이벤트 루프 밖)은 조용히 None
+    bot_module.clear_direct_stream_cache()

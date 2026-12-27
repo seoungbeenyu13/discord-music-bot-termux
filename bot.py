@@ -71,7 +71,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Bot UI 이름·버전 (VERSION 파일: 자잘한 패치 +0.1(.5까지), 큰 기능 업데이트 +1.0)
 BOT_UI_NAME = "Bot UI"
-DEFAULT_BOT_UI_VERSION = "16.3"
+DEFAULT_BOT_UI_VERSION = "16.4"
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 
@@ -104,7 +104,7 @@ BOT_UI_DISPLAY_NAME = _to_script_text(BOT_UI_NAME)
 
 
 def load_bot_ui_version(path: Optional[str] = None) -> str:
-    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(16.3)."""
+    """`VERSION` 파일에서 Bot UI 버전을 읽는다. 없거나 비어 있으면 기본값(16.4)."""
     target = path or VERSION_FILE
     try:
         with open(target, "r", encoding="utf-8") as fh:
@@ -115,13 +115,13 @@ def load_bot_ui_version(path: Optional[str] = None) -> str:
 
 
 def format_bot_ui_version(version: Optional[str] = None) -> str:
-    """`Bot UI 16.3` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
+    """`Bot UI 16.4` 처럼 평문 버전 표기를 만든다 (?상태·?도움말 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_NAME} {ver}"
 
 
 def format_bot_ui_brand(version: Optional[str] = None) -> str:
-    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟑*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
+    """`𝓑𝓸𝓽 𝓤𝓘 *𝟏𝟔.𝟒*` 처럼 스타일을 입힌 Bot UI 버전 표기를 만든다 (?버전 용)."""
     ver = (version or "").strip() or load_bot_ui_version()
     return f"{BOT_UI_DISPLAY_NAME} *{_to_bold_digits(ver)}*"
 
@@ -187,10 +187,10 @@ CROSSFADE_MIN_SECONDS = 0
 CROSSFADE_MAX_SECONDS = 10
 CROSSFADE_RANGE_ERROR = "0~10 사이의 숫자를 입력해 주세요."
 CROSSFADE_STATUS_KEY = "crossfade_seconds"
-# Bot UI 15.1: 다음 곡 프리페치 리드 타임 — 곡이 끝나기 max(crossfade + 6, 10)초 전에 시작한다.
-# (기존 crossfade + 3초는 Termux 에서 유튜브 스트림 해석 + ffmpeg 기동 + 선버퍼링에 4~6초가
-#  걸려 페이드 시작 시각을 넘기면 전환이 늦어졌다 — 넉넉히 10초 전에는 시작해 미리 준비해 둔다)
-CROSSFADE_PREFETCH_LEAD_SECONDS = 10.0
+# Bot UI 15.1/16.4: 다음 곡 프리페치 리드 타임 — 곡이 끝나기 max(crossfade + 6, 20)초 전에 시작한다.
+# (Bot UI 16.4: 10초 → 20초. 새로 추가한 곡의 스트림 해석·ffmpeg 기동·선버퍼링이 3초 크로스페이드
+#  창이 열기 전에 이미 끝나 있도록 넉넉히 20초 전에 시작한다)
+CROSSFADE_PREFETCH_LEAD_SECONDS = 20.0
 CROSSFADE_PREFETCH_EXTRA_SECONDS = 6.0
 # 재생 중 곡의 남은 시간을 확인하는 주기 (가벼운 asyncio.sleep — 오디오 스레드를 막지 않는다)
 CROSSFADE_POLL_INTERVAL_SECONDS = 0.25
@@ -243,10 +243,10 @@ def format_crossfade_label(seconds: object) -> str:
 
 
 def crossfade_prefetch_lead_seconds(crossfade_seconds: object) -> float:
-    """곡이 끝나기 몇 초 전에 다음 곡 프리페치를 시작할지 — max(crossfade + 6, 10)초.
+    """곡이 끝나기 몇 초 전에 다음 곡 프리페치를 시작할지 — max(crossfade + 6, 20)초.
 
-    기본 3초 페이드면 10초 전, 10초 페이드면 16초 전에 프리페치를 시작해
-    스트림 해석·ffmpeg 기동·선버퍼링(4~6초)이 끝난 뒤 여유 있게 3초 페이드를 시작한다.
+    Bot UI 16.4: 기본 20초 전(10초 → 20초 상향). 10초 페이드여도 fade + 6 = 16초 < 20초라
+    항상 20초 이상 전에 스트림 해석·ffmpeg 기동·선버퍼링을 시작해 3초 페이드 창 전에 준비를 끝낸다.
     """
     try:
         fade = float(crossfade_seconds)  # type: ignore[arg-type]
@@ -6840,6 +6840,9 @@ class GuildState:
     player_edit_requested_at: float = 0.0
     player_edit_inflight: bool = False
     player_edit_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Bot UI 16.4: 대기열 #1 즉시 프리페치 — 같은 Track 객체엔 중복 태스크를 만들지 않고 #1 이 바뀌면 취소한다
+    queue_head_prefetch_track: Optional["Track"] = None
+    queue_head_prefetch_task: Optional[asyncio.Task] = None
 
 
 # ---------------------------------------------------------------------------
@@ -8943,6 +8946,11 @@ class MusicBot(commands.Bot):
                         state.queue.appendleft(candidate)
                     except Exception:
                         pass
+                    # Bot UI 16.4: 대기열 #1 으로 되돌아온 후보도 바로 미리 풀기 대상이다
+                    try:
+                        self._prefetch_queue_head_now(getattr(session, "guild_id", None), state)
+                    except Exception:
+                        pass
                 else:
                     self._cleanup_track(candidate)
         session.candidate_track = None
@@ -9875,6 +9883,121 @@ class MusicBot(commands.Bot):
         except Exception:
             return None
 
+    # ----- Bot UI 16.4: 대기열 #1 즉시 프리페치 -----
+    def _apply_prefetched_stream_entry(self, track: Track, entry: ResolvedStreamEntry) -> bool:
+        """미리 푼 스트림 캐시 항목을 지연 Track 에 채워 넣는다 (다시 yt-dlp 를 부르지 않는다)."""
+        if track is None or entry is None or entry.result is None:
+            return False
+        url = (entry.result.url or "").strip()
+        if not url:
+            return False
+        track.stream_url = url
+        track.http_headers = dict(entry.result.http_headers or {})
+        if entry.result.player_client is not None:
+            track.stream_player_client = entry.result.player_client
+        track.stream_from_cache = True
+        if (not track.title or track.title == "제목 없음") and entry.title:
+            track.title = entry.title
+        if track.duration is None and entry.duration is not None:
+            track.duration = entry.duration
+        if not track.uploader and entry.uploader:
+            track.uploader = entry.uploader
+        if not track.thumbnail and entry.thumbnail:
+            track.thumbnail = entry.thumbnail
+        if entry.is_live:
+            track.is_live = True
+        return True
+
+    def _prefetch_queue_head_now(
+        self, guild_id: Optional[int] = None, state: Optional[GuildState] = None
+    ) -> Optional[asyncio.Task]:
+        """Bot UI 16.4: 대기열 맨 앞(#1) 곡이 바뀌면 20초 리드 타임을 기다리지 않고 그 곡의 스트림을 즉시 미리 푼다.
+
+        - 현재 재생 중인 곡이 있고 대기열 #1 이 있을 때만 동작한다.
+        - 같은 Track 객체면 중복 태스크를 만들지 않고 돌려주며, #1 이 바뀌면 이전 태스크를 깔끔히 취소한다.
+        - 이미 재생 가능한 직통 stream_url 이 있는 곡(해석할 것 없음)은 건너뛴다.
+        """
+        if state is None and guild_id is not None:
+            try:
+                state = self.get_state(guild_id)
+            except Exception:
+                return None
+        if state is None:
+            return None
+        current = getattr(state, "current", None)
+        try:
+            head = state.queue[0] if (current is not None and len(state.queue) > 0) else None
+        except Exception:
+            head = None
+        prev_track = getattr(state, "queue_head_prefetch_track", None)
+        prev_task = getattr(state, "queue_head_prefetch_task", None)
+        if head is None or head is not prev_track:
+            # #1 이 바뀌었거나 비었다 — 이전에 걸어 둔 즉시 프리페치를 취소한다
+            if prev_task is not None and not prev_task.done():
+                try:
+                    prev_task.cancel()
+                except Exception:
+                    pass
+            state.queue_head_prefetch_task = None
+            state.queue_head_prefetch_track = None
+            if head is None:
+                return None
+        elif prev_task is not None and not prev_task.done():
+            return prev_task  # 같은 곡 객체 — 중복 태스크 금지
+        url = (getattr(head, "webpage_url", "") or "").strip()
+        if not url:
+            return None
+        # 이미 재생 가능한 직통 stream_url 이 있으면 해석할 것이 없다 (재해석 호출 0번)
+        if not getattr(head, "needs_stream_resolution", False) and is_http_stream_url(
+            getattr(head, "stream_url", "")
+        ):
+            return None
+        try:
+            task = asyncio.create_task(self._run_queue_head_prefetch(state, head))
+        except RuntimeError:
+            return None
+        state.queue_head_prefetch_track = head
+        state.queue_head_prefetch_task = task
+        self._track_background_task(task)
+
+        def _done(
+            finished: asyncio.Task,
+            target_state: GuildState = state,
+            target_track: Track = head,
+        ) -> None:
+            if getattr(target_state, "queue_head_prefetch_task", None) is finished:
+                target_state.queue_head_prefetch_task = None
+                if getattr(target_state, "queue_head_prefetch_track", None) is target_track:
+                    target_state.queue_head_prefetch_track = None
+            if not finished.cancelled():
+                try:
+                    finished.exception()
+                except Exception:
+                    pass
+
+        task.add_done_callback(_done)
+        return task
+
+    async def _run_queue_head_prefetch(
+        self, state: GuildState, track: Track
+    ) -> Optional[ResolvedStreamEntry]:
+        """대기열 #1 곡의 스트림을 지금 푼다 — prefetch_track_stream 캐시를 채우고 Track 에도 바로 반영한다."""
+        url = (getattr(track, "webpage_url", "") or "").strip()
+        if not url:
+            return None
+        entry = await self.prefetch_track_stream(url)
+        if entry is None:
+            return None
+        try:
+            head = state.queue[0] if len(state.queue) > 0 else None
+        except Exception:
+            head = None
+        if head is not track:
+            return entry  # 그새 #1 이 바뀌었다 — 캐시만 남기고 Track 은 건드리지 않는다
+        if getattr(track, "needs_stream_resolution", False):
+            self._apply_prefetched_stream_entry(track, entry)
+        return entry
+
     async def _wait_for_prefetched_track(
         self, url: str
     ) -> Optional[ResolvedStreamEntry]:
@@ -10185,6 +10308,10 @@ class MusicBot(commands.Bot):
             return track
         if not track.webpage_url:
             raise MusicError("재생할 수 있는 영상 주소가 없어요.")
+        # Bot UI 16.4: 대기열 #1 즉시 프리페치가 채워 둔 스트림이 있으면 다시 해석하지 않고 그대로 쓴다
+        prefetched = get_cached_resolved_stream_entry(track.webpage_url)
+        if prefetched is not None and self._apply_prefetched_stream_entry(track, prefetched):
+            return track
 
         async with self._extract_semaphore:
             try:
@@ -11449,6 +11576,8 @@ class MusicBot(commands.Bot):
                     self._start_crossfade_watch(
                         guild, state, track, raw_source, token, token_box
                     )
+                    # Bot UI 16.4: 대기열 #1 이 새로 생겼으면 20초 리드 타임을 기다리지 않고 바로 미리 푼다
+                    self._prefetch_queue_head_now(getattr(guild, "id", None), state)
                     # Bot UI 12.4: 곡이 시작되자마자 웹 대시보드에 새 상태를 푸시한다
                     self._notify_dashboard_status(guild.id)
                     # 단계별 소요 시간을 Termux 로그 한 줄로 남긴다 (다음 ?재생 때 병목 진단용)
@@ -11731,6 +11860,8 @@ class MusicBot(commands.Bot):
             and not vc.is_paused()
         )
         state.queue.extend(tracks)
+        # Bot UI 16.4: 이미 재생 중일 때 새 곡이 대기열 #1 이 되면 20초를 기다리지 않고 바로 스트림을 미리 푼다
+        self._prefetch_queue_head_now(getattr(guild, "id", None), state)
 
         # advance() 는 파이프 생성·선버퍼링으로 몇 초 걸릴 수 있으므로
         # 확인 메시지를 먼저 보내 디스코드가 오래 조용하지 않게 한다.

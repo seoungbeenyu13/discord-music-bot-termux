@@ -536,7 +536,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         assert "no-store" in resp.headers["Cache-Control"]
         page = await resp.text()
         assert "Bot UI" in page
-        assert "v16.3" in page
+        assert "v16.4" in page
         assert "Web Controller" in page
         assert "접속 서버" in page
         assert "음성 채널 선택" in page
@@ -623,7 +623,7 @@ def test_public_dashboard_and_status_work_without_login(tmp_path, monkeypatch):
         payload = json.loads(raw_text)
         assert payload["ok"] is True
         assert payload["authenticated"] is False
-        assert payload["version"] == "Bot UI 16.3"
+        assert payload["version"] == "Bot UI 16.4"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -776,7 +776,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
 
         assert payload["ok"] is True
         assert payload["authenticated"] is True
-        assert payload["version"] == "Bot UI 16.3"
+        assert payload["version"] == "Bot UI 16.4"
         assert payload["ping_ms"] == 42
         assert payload["ping_text"] == "42 ms"
         assert payload["uptime_seconds"] >= 3725
@@ -840,7 +840,7 @@ def test_login_unlocks_admin_page_and_hides_gate(tmp_path, monkeypatch):
         page_resp = await client.get("/")
         assert page_resp.status == 200
         page = await page_resp.text()
-        assert "Bot UI" in page and "v16.3" in page
+        assert "Bot UI" in page and "v16.4" in page
         assert SECRET_PASSWORD not in page
         assert SECRET_TOKEN_SENTINEL not in page
         for label in (
@@ -1035,7 +1035,7 @@ def test_public_status_payload_keeps_status_tab_values_and_omits_admin_fields(
     assert payload["low_battery_warning"] is False
     assert "low_battery_pct" not in payload
     assert payload["authenticated"] is False
-    assert payload["version"] == "Bot UI 16.3"
+    assert payload["version"] == "Bot UI 16.4"
     assert payload["playing_count"] == 1
     # 공개 상태 탭(가동일수·가동시간·핑)에 필요한 값은 내려온다
     assert payload["ping_ms"] == 42
@@ -2225,7 +2225,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "WEB_DASHBOARD_PASSWORD",
         "DASHBOARD_PASSWORD=",
-        "Bot UI 16.3",
+        "Bot UI 16.4",
     ):
         assert name in env_example, name
     # .env.example 에 실제 비밀번호 값이 하드코딩돼 있지 않고 빈 자리표시자만 있다
@@ -2244,7 +2244,7 @@ def test_dashboard_documents_env_gitignore_and_readme():
         "WEB_DASHBOARD_PORT",
         "cloudflared",
         "trycloudflare.com",
-        "Bot UI 16.3",
+        "Bot UI 16.4",
         "web_dashboard.py",
         "공개 / 관리자 권한 분리",
         "관리자 로그인",
@@ -2429,7 +2429,7 @@ def test_mobile_tabs_are_wired_and_hidden_overlays_do_not_block_taps():
         assert "MINI_HIDE_DELTA = 8" in page and "MINI_TOP_ZONE = 40" in page
         assert 'nowSheet.classList.contains("open")' in page
 
-        # 모바일 NOW PLAYING(아트 84px)과 하단 여백 200px (Bot UI 16.3)
+        # 모바일 NOW PLAYING(아트 84px)과 하단 여백 200px (Bot UI 16.4)
         assert "width: 84px; height: 84px; flex: 0 0 84px;" in page
         assert "padding-bottom: calc(200px + env(safe-area-inset-bottom, 0px))" in page
         assert "height: calc(54px + env(safe-area-inset-bottom, 0px))" in page
@@ -2465,7 +2465,7 @@ def test_action_returns_fresh_status_and_polling_is_fast(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         assert "status" in body
-        assert body["status"]["version"] == "Bot UI 16.3"
+        assert body["status"]["version"] == "Bot UI 16.4"
         assert body["status"]["player"]["is_paused"] is True
         assert body["status"]["bot_name"] == "Bot UI"
 
@@ -3162,7 +3162,7 @@ def test_run_bot_update_reports_stages_and_commits(tmp_path, monkeypatch):
     assert result["ok"] is True and result["status"] == "updated"
     assert result["commits"] == ["새 기능", "버그 수정"]
     assert stages[-1]["commits"] == ["새 기능", "버그 수정"]
-    assert stages[-1]["version"] == "16.3"
+    assert stages[-1]["version"] == "16.4"
     assert bot.restart_calls == 1
 
 
@@ -3223,24 +3223,22 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
         body = await resp.json()
         assert body["ok"] is True
         entries = body["entries"]
-        # Bot UI 16.3: 최신 16.3 항목이 맨 위에 온다 — 읽기 쉬운 평문 한국어
-        assert entries[0]["version"] == "16.3"
-        assert entries[0]["id"] == "v16.3"
-        assert entries[0]["title"].startswith("[Bot UI 16.3]")
-        assert "가사" in entries[0]["title"] and "원곡" in entries[0]["title"]
-        assert any("원곡" in c and "일본어" in c for c in entries[0]["changes"])
-        assert any("翻唱" in c and "图源" in c for c in entries[0]["changes"])
-        assert any("겹치지 않으면" in c for c in entries[0]["changes"])
-        assert any("저사양" in c and "정적" in c for c in entries[0]["changes"])
-        assert any("스크롤바" in c for c in entries[0]["changes"])
-        assert any("싱크" in c and "단추" in c for c in entries[0]["changes"])
-        assert any("휴대폰" in c and "여백" in c for c in entries[0]["changes"])
-        assert any("절전" in c for c in entries[0]["changes"])
+        # Bot UI 16.4: 최신 16.4 항목이 맨 위에 온다 — 읽기 쉬운 평문 한국어
+        assert entries[0]["version"] == "16.4"
+        assert entries[0]["id"] == "v16.4"
+        assert entries[0]["title"].startswith("[Bot UI 16.4]")
+        assert "가사" in entries[0]["title"] and "검색" in entries[0]["title"]
+        assert any("동시에" in c and "가사" in c for c in entries[0]["changes"])
+        assert any("추가" in c and "대기열" in c for c in entries[0]["changes"])
+        assert any("20초" in c and "미리" in c for c in entries[0]["changes"])
+        assert any("진하기" in c and "100" in c for c in entries[0]["changes"])
+        assert any("블러" in c for c in entries[0]["changes"])
+        assert any("밝은" in c and "또렷" in c for c in entries[0]["changes"])
         assert entries[0]["date"] == "2026-12-27"
         assert entries[0]["tag"] == "업데이트" and entries[0]["custom"] is False
         assert len(entries[0]["changes"]) >= 8
-        # 이 아래는 16.2 이전부터 쓰던 순서 그대로 — 16.3 항목 하나가 맨 위에 더해진 만큼 한 칸씩 당겨 본다
-        entries = entries[1:]
+        # 이 아래는 16.3 · 16.2 이전부터 쓰던 순서 그대로 — 16.4 항목 하나가 맨 위에 더해진 만큼 한 칸씩 당겨 본다
+        entries = [e for e in entries[1:] if e.get("version") != "16.3"]
         # Bot UI 16.2: 두 번째 항목 — 시적인 가사 번역 · 다른 가사 후보 · 폴드 검색 겹침 수정
         assert entries[0]["version"] == "16.2"
         assert entries[0]["id"] == "v16.2"
@@ -3548,7 +3546,7 @@ def test_changelog_api_returns_ordered_entries_starting_with_15_4(tmp_path):
         for entry in entries:
             assert entry["title"] and entry["date_text"] and entry["date_full"]
             assert isinstance(entry["changes"], list) and entry["changes"]
-        assert body["latest_version"] == "16.3"
+        assert body["latest_version"] == "16.4"
 
     run_with_client(server, scenario)
 
@@ -3979,7 +3977,7 @@ def test_discord_login_gate_shows_full_screen_before_dashboard(tmp_path, monkeyp
         assert 'href="/api/auth/login"' in gate
         assert "Discord로 로그인" in gate
         assert "Discord 계정으로 로그인하면 내 서버와 음악을 바로 제어할 수 있어요." in gate
-        assert "리마인" in gate and "v16.3" in gate
+        assert "리마인" in gate and "v16.4" in gate
         assert "https://cdn.discordapp.com/avatars/155/abc.png" in gate
         assert 'id="login-theme-toggle"' in gate
         assert "다크" in gate and "라이트" in gate
@@ -6173,7 +6171,7 @@ def test_dashboard_13_3_scroll_ram_optimizations_containment_lite_font_and_idle_
         topbar = page.split(".topbar {", 1)[1].split("}", 1)[0]
         assert "contain:" not in topbar
 
-        # 3) Bot UI 16.3: 저사양 모드도 글꼴은 그대로 — Malgun Gothic 강제 교체(glyph 재래스터 스파이크) 제거
+        # 3) Bot UI 16.4: 저사양 모드도 글꼴은 그대로 — Malgun Gothic 강제 교체(glyph 재래스터 스파이크) 제거
         assert 'html[data-perf="lite"] body, html[data-perf="lite"] button' not in page
         assert "Malgun Gothic" not in page
 
@@ -6367,7 +6365,7 @@ def test_dashboard_13_4_admin_update_dot_and_update_hint_frontend():
         assert '🪫 서버 배터리 잔량이 15% 이하입니다' in warn_fn
         assert "applyBatteryWarning(data);" in page.split("function applyStatus(data) {", 1)[1].split("\n  }", 1)[0]
 
-        # 3) 모바일(≤640px) 여백 개선 — 28px 빼기 아이콘 · 84px 아트 · 24px 배지 · 14px 16px 카드 · 200px 하단 여백 (Bot UI 16.3)
+        # 3) 모바일(≤640px) 여백 개선 — 28px 빼기 아이콘 · 84px 아트 · 24px 배지 · 14px 16px 카드 · 200px 하단 여백 (Bot UI 16.4)
         mobile = page.split("@media (max-width: 640px) {", 1)[1].split("/* ── Bot UI 12.0: 소식 탭", 1)[0]
         btn_x = mobile.split(".track-row .btn-x {", 1)[1].split("}", 1)[0]
         assert "width: 28px; height: 28px; flex: 0 0 28px; padding: 0; font-size: 13px;" in btn_x
@@ -8589,8 +8587,10 @@ def test_dashboard_15_0_lyrics_api_mocked_multisource_fallback_and_caching(tmp_p
         assert len(calls) == 1
         assert calls[0][0] == web_dashboard.LYRICS_API_GET_URL
         assert calls[0][1] == {"track_name": "밤편지", "artist_name": "IU", "duration": 283}
-        # LRCLIB 에서 찾았으면 다른 소스는 부르지 않는다
-        assert fallback_calls == []
+        # Bot UI 16.4: LRCLIB · NetEase · QQ 를 병렬로 부르되, LRCLIB 이 먼저/가장 좋은 후보를 주면 source 는 lrclib
+        assert body["source"] == "lrclib"
+        # LRCLIB 이 ±6초 이내 싱크를 찾았으므로 LRCLIB 검색을 더 부르지는 않는다 (호출 1번 그대로)
+        assert len(calls) == 1
 
         # 2) 같은 곡 두 번째 요청은 메모리 캐시에서 즉시 돌아온다 (lrclib.net 재호출 0)
         resp2 = await client.get(
@@ -8623,8 +8623,8 @@ def test_dashboard_15_0_lyrics_api_mocked_multisource_fallback_and_caching(tmp_p
             params for src, url, params in fallback_calls
             if src == "qq" and url == web_dashboard.LYRICS_QQ_SEARCH_URL
         ]
-        assert netease_search and netease_search[0].get("s") == "가수 없는곡"
-        assert qq_search and qq_search[0].get("w") == "가수 없는곡"
+        assert any(p.get("s") == "가수 없는곡" for p in netease_search)
+        assert any(p.get("w") == "가수 없는곡" for p in qq_search)
         # 부정 캐시 — 같은 곡을 다시 물어도 어떤 가사 서버도 또 부르지 않는다
         calls_after_miss = len(calls)
         fallback_after_miss = len(fallback_calls)
@@ -8775,7 +8775,7 @@ def test_lyrics_multisource_fallback_netease_qq_strict_matching_and_timeouts(mon
                 "result": {
                     "songs": [
                         # 한국어 곡명 대신 영문 곡명 + 중국어 아티스트명 · alias 에 한국어 표기 (실제 NetEase 응답 모양)
-                        # Bot UI 16.3: 제목 겹침을 엄격히 보므로 한국어 별칭이 있어야 매칭된다
+                        # Bot UI 16.4: 제목 겹침을 엄격히 보므로 한국어 별칭이 있어야 매칭된다
                         {
                             "id": 2735465685,
                             "name": "Endangered Love",
@@ -8845,7 +8845,10 @@ def test_lyrics_multisource_fallback_netease_qq_strict_matching_and_timeouts(mon
             {"time": 27.02, "text": "사랑의 종말론"},
         ]
         assert all("作词" not in line["text"] and "作曲" not in line["text"] for line in result["lines"])
-        assert qq_calls == []   # NetEase 에서 찾았으면 QQ 는 부르지 않는다
+        # Bot UI 16.4: 세 소스를 병렬로 부른다 — QQ 도 동시에 조회되지만, 같은 순위(±2.5초 싱크)면
+        # 소스 순서(LRCLIB → NetEase → QQ)가 이겨서 NetEase 가 공식 우선이다
+        assert qq_calls, "QQ 도 병렬로 조회된다"
+        assert result["source"] == "netease"
         assert any(
             url == web_dashboard.LYRICS_NETEASE_SEARCH_URL and params.get("s") == "이찬혁 멸종위기사랑"
             for url, params in netease_calls
@@ -9011,7 +9014,7 @@ def test_dashboard_15_0_lyrics_below_queue_fullscreen_sidebar_and_settings_marku
         lite_fs_rule = page.split('html[data-perf="lite"] #lyrics-panel.lyrics-card.is-fullscreen {', 1)[1].split("}", 1)[0]
         assert "background-color: var(--surface-topbar-solid) !important;" in lite_fs_rule
         fs_list_rule = page.split("#lyrics-panel.lyrics-card.is-fullscreen .lyrics-list,", 1)[1].split("}", 1)[0]
-        # Bot UI 16.3: 퍼센트 padding-block(가로 기준 → PC 에서 456px 빈칸) 대신 뷰포트 높이 기준 · 화면 오른쪽 끝까지 폭 100%
+        # Bot UI 16.4: 퍼센트 padding-block(가로 기준 → PC 에서 456px 빈칸) 대신 뷰포트 높이 기준 · 화면 오른쪽 끝까지 폭 100%
         assert "width: 100%; max-width: none; margin: 0;" in fs_list_rule
         assert "padding-block: clamp(64px, 28vh, 220px);" in fs_list_rule
         assert "padding-block: clamp(64px, 28dvh, 220px);" in fs_list_rule
@@ -9028,14 +9031,14 @@ def test_dashboard_15_0_lyrics_below_queue_fullscreen_sidebar_and_settings_marku
         assert "font-weight: 700;" in fs_title_rule
         assert "line-height: 1.3;" in fs_title_rule
         assert "text-overflow: ellipsis;" in fs_title_rule
-        # 전체화면 전용 프리블러 배경 JS — 대시보드 블러 강도와 별개로 240×135 · blur 52px 캔버스를 굽고 objectURL 회수
+        # 전체화면 전용 프리블러 배경 JS — 대시보드 블러 강도와 별개로 블러 세기별 캔버스 티어(240×135 → 160×90 → 120×68)를 굽고 objectURL 회수
         assert "var LYRICS_FS_BG_W = 240;" in page
         assert "var LYRICS_FS_BG_H = 135;" in page
-        assert "var LYRICS_FS_BG_BLUR_PX = 52;" in page
+        assert "var LYRICS_FS_BG_TIERS = [" in page
         assert "function renderLyricsFsBitmap(url, cb) {" in page
         assert "function syncLyricsFsBackdrop(resolvedUrl) {" in page
         assert "function dropLyricsFsBackdrop() {" in page
-        assert 'ctx.filter = "blur(" + blurPx + "px) saturate(1.35)";' in page
+        assert 'ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.4)";' in page
         assert "function isLyricsFsActive() {" in page
         assert 'return document.documentElement.getAttribute("data-lyrics-fs") === "1";' in page
 
@@ -9121,6 +9124,23 @@ def _lyrics_run_pending(ctx, limit=300):
             raise AssertionError(f"pending job error: {exc}")
         if not ran:
             break
+
+
+def _run_short_timers(ctx, max_ms=100):
+    """QuickJS 스텁 타이머 중 max_ms 이하 짜리를 한 번 실행한다 (Bot UI 16.4 60ms 렌더 디바운스용)."""
+    ctx.eval(
+        "(function () {"
+        "  var list = window.__timers.list.slice();"
+        "  for (var i = 0; i < list.length; i++) {"
+        "    var t = list[i];"
+        "    if (!t.interval && t.ms <= " + str(int(max_ms)) + " && t.fn) {"
+        "      window.clearTimeout(t.id);"
+        "      t.fn();"
+        "    }"
+        "  }"
+        "})();"
+    )
+    _lyrics_run_pending(ctx)
 
 
 def test_dashboard_15_0_lyrics_default_open_fullscreen_sidebar_live_tick_and_seek_smoke():
@@ -9860,7 +9880,7 @@ def test_dashboard_15_1_fullscreen_lyrics_dedicated_preblur_bg_and_objecturl_rev
     )
     ctx_lite.eval("__el('lyrics-fullscreen-btn').click()")
     assert ctx_lite.eval("document.documentElement.getAttribute('data-lyrics-fs')") == "1"
-    # Bot UI 16.3: 저사양 모드에서도 캔버스·블러 없이 원본 썸네일을 정적으로 깐다 (objectURL 생성 0)
+    # Bot UI 16.4: 저사양 모드에서도 캔버스·블러 없이 원본 썸네일을 정적으로 깐다 (objectURL 생성 0)
     assert ctx_lite.eval("__el('ambient-lyrics').classList.contains('is-ready')") is True
     assert json.loads(ctx_lite.eval("JSON.stringify(window.__objURLs.created)")) == []
     assert ctx_lite.eval("String(__el('ambient-lyrics').style.backgroundImage)").find("https://example.com/art1.jpg") >= 0
@@ -10622,13 +10642,13 @@ def test_sanitize_changelog_text_strips_markdown_and_changelog_recent_entries_ar
     assert web_dashboard.sanitize_changelog_text(None) == ""
     assert web_dashboard.sanitize_changelog_text("여러    칸   공백") == "여러 칸 공백"
 
-    # 2) CHANGELOG.json 최근 항목(16.3 ~ 13.5)은 평문 한국어만 — ** · ` · CSS 조각 · 함수 이름 없음
+    # 2) CHANGELOG.json 최근 항목(16.4 ~ 13.5)은 평문 한국어만 — ** · ` · CSS 조각 · 함수 이름 없음
     root = Path(web_dashboard.__file__).resolve().parent
     data = _json.loads((root / "CHANGELOG.json").read_text(encoding="utf-8"))
     recent = [e for e in data["entries"] if e.get("version") in {
-        "16.3", "16.2", "16.1", "16.0", "15.5", "15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5"
+        "16.4", "16.3", "16.2", "16.1", "16.0", "15.5", "15.4", "15.3", "15.2", "15.1", "15.0", "14.5", "14.4", "14.3", "14.2", "14.1", "14.0", "13.5"
     }]
-    assert len(recent) == 17
+    assert len(recent) == 18
     for entry in recent:
         blob = entry["title"] + "\n" + entry.get("summary", "") + "\n" + "\n".join(entry.get("changes") or [])
         for forbidden in ("**", "`", "html[", "data-fold-rail", "fetch_lyrics", "@media", "px;", "{", "}", "();"):
@@ -10747,7 +10767,7 @@ def test_build_update_announcement_embed_version_title_summary_and_clean_bullets
     assert len(embed_big.fields[0].value.split("\n")) <= web_dashboard.UPDATE_ANNOUNCE_MAX_BULLETS
     assert len(embed_big.fields[0].value) <= web_dashboard.UPDATE_ANNOUNCE_FIELD_VALUE_LIMIT
     long_bullets = {"summary": "요약", "changes": ["가" * 300 for _ in range(10)]}
-    embed_long = web_dashboard.build_update_announcement_embed("16.3", long_bullets)
+    embed_long = web_dashboard.build_update_announcement_embed("16.4", long_bullets)
     assert len(embed_long.fields[0].value) <= web_dashboard.UPDATE_ANNOUNCE_FIELD_VALUE_LIMIT
 
 
@@ -10762,7 +10782,7 @@ def test_dashboard_15_5_fold_player_bar_scroll_hide_readout_rail_scrub_and_pill_
     fold_end = "/* ── 휴대폰 (≤ 640px)"
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=auth, bot_name="리마인")
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
         before_fold = page.split(fold_head, 1)[0]
         mobile_css = page.split(fold_end, 1)[1]
@@ -10837,7 +10857,7 @@ def test_dashboard_15_5_fold_player_bar_scroll_hide_readout_rail_scrub_and_pill_
 
 
 def test_dashboard_15_5_fold_player_bar_scroll_hide_and_rail_scrub_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(),
         "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.0", "last_seen": None},
@@ -11052,7 +11072,7 @@ def test_lyrics_15_5_parenthetical_original_title_candidates_and_fetch_fallback(
     # 1) 스크린샷 실기기 제목: `(4K) 신의 뜻대로 ( 神のまにまに | れるりり) / 텐코 시부키 x 아오쿠모 린`
     title = "(4K) 신의 뜻대로 ( 神のまにまに | れるりり) / 텐코 시부키 x 아오쿠모 린"
     candidates = web_dashboard.build_lyrics_query_candidates(title, "슬라+")
-    # Bot UI 16.3: 괄호 속 일본어 원곡(神のまにまに | れるりり)이 최우선 후보
+    # Bot UI 16.4: 괄호 속 일본어 원곡(神のまにまに | れるりり)이 최우선 후보
     assert candidates[0] == ("神のまにまに", "れるりり")
     assert ("신의 뜻대로", "") in candidates
     assert len(candidates) == len(set(candidates))
@@ -11184,7 +11204,7 @@ def test_lyrics_16_0_korean_translation_detect_batch_cache_and_korean_skip(monke
     texts = ["君のことが好きだよ", "ずっとそばにいて", "사랑해"]
     first = asyncio.run(web_dashboard.translate_lyrics_lines(texts))
     assert first["ok"] is True and first["translated"] is True and first["failed"] == 0
-    # Bot UI 16.3: 줄별 언어 감지 — 한국어 줄("사랑해")은 번역하지 않고 빈 tr 로 둔다 (에코 금지)
+    # Bot UI 16.4: 줄별 언어 감지 — 한국어 줄("사랑해")은 번역하지 않고 빈 tr 로 둔다 (에코 금지)
     assert first["lines"] == ["뜻: 君のことが好きだよ", "뜻: ずっとそばにいて", ""]
     assert first["source_lang"] == "ja"
     assert calls[0][1].get("sl") == "ja"   # 명시적 원문 언어 (sl=auto 금지)
@@ -11363,7 +11383,7 @@ def test_dashboard_16_0_lyrics_translate_api_and_endpoint(tmp_path, monkeypatch)
 
 
 def test_dashboard_16_0_lyrics_translation_frontend_toggle_and_tr_lines_smoke():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     translated_mock = {
         "ok": True, "found": True, "synced": True, "source": "netease",
         "translated": True, "target_lang": "ko", "detected_lang": "ja",
@@ -11442,36 +11462,36 @@ def test_dashboard_16_0_lyrics_translation_frontend_toggle_and_tr_lines_smoke():
 
 
 def test_dashboard_16_0_lyrics_bg_blur_and_dim_sliders_independent_smoke():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
 
-    # 1) 마크업 — ⚙️ 설정 › 가사 스타일 안에 가사 배경 블러(52%) · 가사 배경 진하기(55%)
+    # 1) 마크업 — ⚙️ 설정 › 가사 스타일 안에 가사 배경 블러(52%) · 가사 배경 진하기(45%)
     right_col = page.split('<div class="settings-col">', 2)[2].split('<div class="settings-section">\n    <h3>계정</h3>', 1)[0]
     assert 'id="lyrics-blur-slider" min="0" max="100" step="1" value="52" aria-label="가사 배경 블러"' in right_col
     assert 'id="lyrics-blur-value">52%<' in right_col
-    assert 'id="lyrics-dim-slider" min="0" max="100" step="1" value="55" aria-label="가사 배경 진하기"' in right_col
-    assert 'id="lyrics-dim-value">55%<' in right_col
+    assert 'id="lyrics-dim-slider" min="0" max="100" step="1" value="45" aria-label="가사 배경 진하기"' in right_col
+    assert 'id="lyrics-dim-value">45%<' in right_col
     assert right_col.index('id="lyric-size-slider"') < right_col.index('id="lyrics-blur-slider"') < right_col.index('id="lyric-style-reset-btn"')
     assert 'var LYRICS_BLUR_KEY = "botui_lyrics_blur";' in page
     assert 'var LYRICS_DIM_KEY = "botui_lyrics_dim";' in page
-    assert "var LYRICS_BLUR_DEFAULT = 52;" in page and "var LYRICS_DIM_DEFAULT = 55;" in page
+    assert "var LYRICS_BLUR_DEFAULT = 52;" in page and "var LYRICS_DIM_DEFAULT = 45;" in page
     # 전체화면 가사 스크림은 전용 변수(--lyrics-bg-dim)만 따라간다 — 대시보드 --ambient-opacity 와 무관
     assert 'html[data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(6, 8, 14, var(--lyrics-bg-dim, 0.55)); }' in page
     assert 'html[data-theme="light"][data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(242, 246, 252, var(--lyrics-bg-dim, 0.55)); }' in page
     assert "function refreshLyricsFsBackdrop()" in page
-    assert "var blurPx = lyricsBgBlurPx();" in page
+    assert "var blurPct = lyricsBgBlurPx();" in page
     assert "function lyricsBgBlurPx()" in page
 
     idle_mock = {
-        "/api/status": _smoke_status_payload("Bot UI 16.3"),
+        "/api/status": _smoke_status_payload("Bot UI 16.4"),
         "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.0", "last_seen": None},
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=idle_mock)
     assert errors == [], f"boot threw: {errors}"
-    # 기본값
+    # 기본값 — 진하기 45% → 스크림 알파 0.55 (Bot UI 16.4: 진하기 반전 — 값이 클수록 배경이 선명하다)
     assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-blur')") == "52px"
     assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.55"
     assert ctx.eval("__text('lyrics-blur-value')") == "52%"
-    assert ctx.eval("__text('lyrics-dim-value')") == "55%"
+    assert ctx.eval("__text('lyrics-dim-value')") == "45%"
 
     # 2) 대시보드 블러를 0% 로 내려도 가사 블러는 자기 값 그대로 (완전 별개)
     ctx.eval(
@@ -11491,32 +11511,32 @@ def test_dashboard_16_0_lyrics_bg_blur_and_dim_sliders_independent_smoke():
     assert ctx.eval("__text('lyrics-blur-value')") == "80%"
     assert ctx.eval("document.documentElement.style.getPropertyValue('--ambient-blur')") == "0px"
 
-    # 4) 가사 배경 진하기 30% → --lyrics-bg-dim 0.30 (--ambient-opacity 는 그대로)
+    # 4) 가사 배경 진하기 30% → 스크림 알파 (100 - 30) / 100 = 0.70 (--ambient-opacity 는 그대로)
     ctx.eval(
         "var __od = __el('lyrics-dim-slider'); __od.value = '30';"
         "__od.dispatchEvent({ type: 'input', target: __od });"
     )
-    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.30"
+    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.70"
     assert ctx.eval("localStorage.getItem('botui_lyrics_dim')") == "30"
     assert ctx.eval("__text('lyrics-dim-value')") == "30%"
     assert ctx.eval("document.documentElement.style.getPropertyValue('--ambient-opacity')") == ""
 
-    # 5) 가사 스타일 기본값 버튼 → 블러 52% · 진하기 55% 복귀, 저장 삭제
+    # 5) 가사 스타일 기본값 버튼 → 블러 52% · 진하기 45% 복귀, 저장 삭제
     ctx.eval("__el('lyric-style-reset-btn').click()")
     assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-blur')") == "52px"
     assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.55"
     assert ctx.eval("localStorage.getItem('botui_lyrics_blur')") is None
     assert ctx.eval("localStorage.getItem('botui_lyrics_dim')") is None
     assert ctx.eval("__text('lyrics-blur-value')") == "52%"
-    assert ctx.eval("__text('lyrics-dim-value')") == "55%"
+    assert ctx.eval("__text('lyrics-dim-value')") == "45%"
 
-    # 6) 저장된 값으로 부팅하면 바로 적용
+    # 6) 저장된 값으로 부팅하면 바로 적용 — 진하기 40% → 스크림 알파 0.60
     ctx2, errors2 = _run_dashboard_boot_in_quickjs(
         page, local_storage={"botui_lyrics_blur": "20", "botui_lyrics_dim": "40"}, mock_responses=idle_mock
     )
     assert errors2 == [], errors2
     assert ctx2.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-blur')") == "20px"
-    assert ctx2.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.40"
+    assert ctx2.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.60"
     assert ctx2.eval("__el('lyrics-blur-slider').value") == "20"
     assert ctx2.eval("__el('lyrics-dim-slider').value") == "40"
 
@@ -11550,6 +11570,8 @@ def test_dashboard_16_0_lyrics_bg_blur_and_dim_sliders_independent_smoke():
         "var __lb3 = __el('lyrics-blur-slider'); __lb3.value = '80';"
         "__lb3.dispatchEvent({ type: 'input', target: __lb3 });"
     )
+    # Bot UI 16.4: 블러 슬라이더 input 은 60ms 디바운스 뒤 새 설정으로 다시 굽는다
+    _run_short_timers(ctx3, 100)
     created = json.loads(ctx3.eval("JSON.stringify(window.__objURLs.created)"))
     assert created == ["blob:lfs-1", "blob:lfs-2"], created
     assert "blob:lfs-1" in json.loads(ctx3.eval("JSON.stringify(window.__objURLs.revoked)"))
@@ -11559,7 +11581,7 @@ def test_dashboard_16_0_lyrics_bg_blur_and_dim_sliders_independent_smoke():
         "var __od3 = __el('lyrics-dim-slider'); __od3.value = '30';"
         "__od3.dispatchEvent({ type: 'input', target: __od3 });"
     )
-    assert ctx3.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.30"
+    assert ctx3.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.70"
     assert json.loads(ctx3.eval("JSON.stringify(window.__objURLs.created)")) == ["blob:lfs-1", "blob:lfs-2"]
 
 
@@ -11567,7 +11589,7 @@ def test_dashboard_16_0_ambient_static_no_drift_and_idle_hides_ambient():
     import esprima
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=auth, bot_name="리마인")
         style = page.split("<style>", 1)[1].split("</style>", 1)[0]
 
         # 1) 앰비언트 배경은 고정(fixed) 레이어 — transform: none · animation: none (드리프트 0)
@@ -11625,7 +11647,7 @@ def test_dashboard_16_0_ambient_static_no_drift_and_idle_hides_ambient():
             esprima.parseScript(script)
 
     # 6) QuickJS — 탭 숨김 → 즉시 data-idle · 타이머 정지 / 복귀 → 해제 · 폴링·가사 틱 재개 · 상태 동기화
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
         "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.0", "last_seen": None},
@@ -11667,7 +11689,7 @@ def test_dashboard_16_0_ambient_static_no_drift_and_idle_hides_ambient():
 
 
 def test_dashboard_16_0_uptime_bars_fold_swipe_zindex_mobile_scroll_and_autoscroll_smoke():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     fold_head = "@media (min-width: 641px) and (max-width: 1024px) {"
     fold_end = "/* ── 휴대폰 (≤ 640px)"
     fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
@@ -11763,7 +11785,7 @@ def test_dashboard_16_0_uptime_bars_fold_swipe_zindex_mobile_scroll_and_autoscro
 
 def test_dashboard_16_0_settings_modal_scroll_logout_and_fold_bottom_no_dead_strip():
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=auth, bot_name="리마인")
         fold_head = "@media (min-width: 641px) and (max-width: 1024px) {"
         fold_end = "/* ── 휴대폰 (≤ 640px)"
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
@@ -11809,9 +11831,9 @@ def test_dashboard_16_0_settings_modal_scroll_logout_and_fold_bottom_no_dead_str
         assert "bottom: calc(var(--player-h, 72px) + 10px);" in rail_shell
 
     # 4) QuickJS — 가라데이션 값 실시간 반영 · 기본값 리셋 · 퍼스널 스토리지 복원
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     idle_mock = {
-        "/api/status": _smoke_status_payload("Bot UI 16.3"),
+        "/api/status": _smoke_status_payload("Bot UI 16.4"),
         "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.0", "last_seen": None},
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=idle_mock)
@@ -11831,7 +11853,7 @@ def test_dashboard_16_0_settings_modal_scroll_logout_and_fold_bottom_no_dead_str
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 16.3 — 폴드 검색 버튼·검색창 복구 · 가사 싱크 조절 · 전체화면 가사 배경 팝오버 · 가사 후보 길이 근접 순위
+# Bot UI 16.4 — 폴드 검색 버튼·검색창 복구 · 가사 싱크 조절 · 전체화면 가사 배경 팝오버 · 가사 후보 길이 근접 순위
 # ---------------------------------------------------------------------------
 def test_dashboard_16_1_fold_search_button_and_pill_visible_above_drawer():
     import esprima
@@ -11840,7 +11862,7 @@ def test_dashboard_16_1_fold_search_button_and_pill_visible_above_drawer():
     fold_end = "/* ── Bot UI 15.1: 데스크톱·폴드(>640px)"
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=auth, bot_name="리마인")
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
 
         # 1) 16.0 회귀 픽스 — 검색 위젯(z 45)이 드로어(z 40) · 딤 배경(z 30)보다 항상 위에 있다
@@ -11895,10 +11917,10 @@ def test_dashboard_16_1_fold_search_button_and_pill_visible_above_drawer():
             esprima.parseScript(script)
 
     # 4) QuickJS — 접힌 레일에서 🔍 클릭 → 드로어 열림 · 검색 제출 → 결과 표시
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.4", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
         "/api/search": {
             "ok": True,
@@ -11928,10 +11950,10 @@ def test_dashboard_16_1_fold_search_button_and_pill_visible_above_drawer():
 
 
 def test_dashboard_16_3_lyrics_offset_controls_removed_and_legacy_storage_ignored_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     music_panel = page.split('id="panel-music"', 1)[1].split("</section>", 1)[0]
 
-    # 1) Bot UI 16.3: 수동 가사 싱크 조절(− · 0.0s · +)은 인라인 헤더 · 전체화면 헤더 · 배경 팝오버 어디에도 없다
+    # 1) Bot UI 16.4: 수동 가사 싱크 조절(− · 0.0s · +)은 인라인 헤더 · 전체화면 헤더 · 배경 팝오버 어디에도 없다
     assert "lyrics-offset-ctl" not in page
     assert "data-lyrics-offset" not in page
     assert "lyrics-offset-readout" not in page
@@ -11952,7 +11974,7 @@ def test_dashboard_16_3_lyrics_offset_controls_removed_and_legacy_storage_ignore
 
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.4", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
         "/api/action": {"ok": True, "action": "seek", "message": "위치를 옮겼어요."},
     }
@@ -12006,7 +12028,7 @@ def test_dashboard_16_3_lyrics_offset_controls_removed_and_legacy_storage_ignore
 
 
 def test_dashboard_16_1_fullscreen_lyrics_bg_popover_sliders_sync_and_close_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     music_panel = page.split('id="panel-music"', 1)[1].split("</section>", 1)[0]
     fs_head = music_panel.split('id="lyrics-fs-head"', 1)[1].split("</div>\n          <p", 1)[0]
 
@@ -12017,10 +12039,10 @@ def test_dashboard_16_1_fullscreen_lyrics_bg_popover_sliders_sync_and_close_quic
     assert 'class="lyrics-bg-pop" id="lyrics-bg-pop" role="dialog" aria-label="가사 배경 설정" hidden' in music_panel
     assert 'id="lyrics-fs-blur-slider" min="0" max="100" step="1" value="52" aria-label="가사 배경 블러"' in music_panel
     assert 'id="lyrics-fs-blur-value">52%<' in music_panel
-    assert 'id="lyrics-fs-dim-slider" min="0" max="100" step="1" value="55" aria-label="가사 배경 진하기"' in music_panel
-    assert 'id="lyrics-fs-dim-value">55%<' in music_panel
+    assert 'id="lyrics-fs-dim-slider" min="0" max="100" step="1" value="45" aria-label="가사 배경 진하기"' in music_panel
+    assert 'id="lyrics-fs-dim-value">45%<' in music_panel
     pop_html = music_panel.split('id="lyrics-bg-pop"', 1)[1]
-    # Bot UI 16.3: 팝오버에서 수동 싱크 조절 제거 — 블러 · 진하기 · 다른 가사만 남는다
+    # Bot UI 16.4: 팝오버에서 수동 싱크 조절 제거 — 블러 · 진하기 · 다른 가사만 남는다
     assert "싱크 조절" not in pop_html and 'data-lyrics-offset' not in pop_html
     assert 'id="lyrics-alt-next-btn"' in pop_html
     # CSS — 플로팅 유리 팝오버 · hidden 일 때 display:none · 저사양은 블러/그림자 없음
@@ -12036,7 +12058,7 @@ def test_dashboard_16_1_fullscreen_lyrics_bg_popover_sliders_sync_and_close_quic
     payload["player"]["current"]["thumbnail"] = "https://example.com/art1.jpg"
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.4", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock)
@@ -12067,17 +12089,17 @@ def test_dashboard_16_1_fullscreen_lyrics_bg_popover_sliders_sync_and_close_quic
         "var __sd = __el('lyrics-dim-slider'); __sd.value = '30';"
         "__sd.dispatchEvent({ type: 'input', target: __sd });"
     )
-    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.30"
+    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.70"
     assert ctx.eval("localStorage.getItem('botui_lyrics_dim')") == "30"
     assert ctx.eval("__el('lyrics-fs-dim-slider').value") == "30"
     assert ctx.eval("__text('lyrics-fs-dim-value')") == "30%"
     assert ctx.eval("__text('lyrics-dim-value')") == "30%"
-    # 기본값 리셋 → 두 화면 슬라이더 모두 52% · 55% 복귀
+    # 기본값 리셋 → 두 화면 슬라이더 모두 52% · 45% 복귀
     ctx.eval("__el('lyric-style-reset-btn').click()")
     assert ctx.eval("__el('lyrics-fs-blur-slider').value") == "52"
-    assert ctx.eval("__el('lyrics-fs-dim-slider').value") == "55"
+    assert ctx.eval("__el('lyrics-fs-dim-slider').value") == "45"
     assert ctx.eval("__text('lyrics-fs-blur-value')") == "52%"
-    assert ctx.eval("__text('lyrics-fs-dim-value')") == "55%"
+    assert ctx.eval("__text('lyrics-fs-dim-value')") == "45%"
 
     # 4) 팝오버 안쪽 탭은 열린 채 유지 · 바깥 탭 → 닫힘
     ctx.eval("document.dispatchEvent({ type: 'click', target: __el('lyrics-bg-pop') });")
@@ -12204,7 +12226,7 @@ def test_lyrics_16_1_duration_similarity_ranking_prefers_close_sync_candidate(mo
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 16.3 — 시적인 다중 제공자 가사 번역 · 줄별 언어 감지 · 다른 가사 후보(alt)
+# Bot UI 16.4 — 시적인 다중 제공자 가사 번역 · 줄별 언어 감지 · 다른 가사 후보(alt)
 #               · 폴드 검색 겹침 문맥 픽스 · 전체화면 가사 배경 · 가사 스크롤 유예 · 리소스 다이어트
 # ---------------------------------------------------------------------------
 def _clear_lyrics_translate_env(monkeypatch):
@@ -12236,7 +12258,7 @@ def test_lyrics_16_2_mixed_korean_english_per_line_language_and_no_echo(monkeypa
         assert url == web_dashboard.LYRICS_TRANSLATE_API_URL
         assert params.get("client") == "gtx" and params.get("tl") == "ko" and params.get("dt") == "t"
         sl = params.get("sl")
-        # Bot UI 16.3: sl=auto 금지 — 줄별로 감지한 명시적 원문 언어만 보낸다
+        # Bot UI 16.4: sl=auto 금지 — 줄별로 감지한 명시적 원문 언어만 보낸다
         assert sl in ("ja", "en", "zh-CN"), sl
         lines = str(params.get("q") or "").split("\n")
         translated = "\n".join("[" + sl + "] " + line for line in lines)
@@ -12545,7 +12567,7 @@ def test_lyrics_16_2_alternate_candidates_alt_cycling_and_api(tmp_path, monkeypa
 
 
 def test_dashboard_16_2_lyrics_echo_scroll_grace_tick_and_alt_popover_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     mixed = {
         "ok": True, "found": True, "synced": True, "source": "netease",
         "translated": True, "target_lang": "ko", "detected_lang": "en",
@@ -12558,7 +12580,7 @@ def test_dashboard_16_2_lyrics_echo_scroll_grace_tick_and_alt_popover_quickjs():
     }
     mock = {
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.4", "last_seen": None},
         "/api/lyrics": mixed,
     }
 
@@ -12673,7 +12695,7 @@ def test_dashboard_16_2_lyrics_echo_scroll_grace_tick_and_alt_popover_quickjs():
     }
     ctx2, errors2 = _run_dashboard_boot_in_quickjs(page, mock_responses={
         "/api/status": _lyrics_playing_status_payload(position=1.2),
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.4", "last_seen": None},
         "/api/lyrics": plain_mock,
     })
     assert errors2 == [], f"boot threw: {errors2}"
@@ -12688,7 +12710,7 @@ def test_dashboard_16_2_fold_topbar_stacking_and_performance_diet_css():
     fold_end = "/* ── Bot UI 15.1: 데스크톱·폴드(>640px)"
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=auth, bot_name="리마인")
         fold_css = page.split(fold_head, 1)[1].split(fold_end, 1)[0]
 
         # 1) 폴드 .topbar — flex 자식의 z-index: 25 겹침 문맥을 z-index: auto 로 없앤다 (21862.jpg 픽스)
@@ -12761,21 +12783,21 @@ def test_dashboard_16_2_fold_topbar_stacking_and_performance_diet_css():
         assert "z-index: 2;" in scrim
         assert 'html[data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(6, 8, 14, var(--lyrics-bg-dim, 0.55)); }' in page
         assert 'html[data-theme="light"][data-lyrics-fs="1"] .ambient-bg .ambient-scrim { background: rgba(242, 246, 252, var(--lyrics-bg-dim, 0.55)); }' in page
-        # Blur 0% 에서도 캔버스 필터가 유효하고, 비트맵 실패 시 원본 썸네일로 폴백한다
-        assert 'if (blurPx > 0) { ctx.filter = "blur(" + blurPx + "px) saturate(1.35)"; }' in page
-        assert 'else { ctx.filter = "saturate(1.35)"; }' in page
-        assert page.count("if (!objectUrl) { applyLyricsFsLayer(source); return; }") == 2
+        # Blur 0% 에서도 캔버스 필터가 유효하고, 비트맵 실패 시 원본 썸네일로 폴백한다 (raw=true 로 남겨 다음 동기화에서 재시도)
+        assert 'if (blurPx > 0) { ctx.filter = "blur(" + blurPx.toFixed(2) + "px) saturate(1.4)"; }' in page
+        assert 'else { ctx.filter = "saturate(1.4)"; }' in page
+        assert page.count("if (!objectUrl) {\n        lyricsFsBg.raw = true;") == 2
         # 팝오버에 다른 가사 후보 줄 CSS
         assert ".lyrics-alt-next {" in page and ".lyrics-alt-status {" in page
 
 
 def test_dashboard_16_2_fullscreen_lyrics_bg_layer_dim_blur_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     payload = _lyrics_playing_status_payload(position=1.2)
     payload["player"]["current"]["thumbnail"] = "https://i.ytimg.com/vi/abc/maxresdefault.jpg"
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.4", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     # 폴드 펼침 화면(900px) — .content .card 의 backdrop-filter 가 전체화면 패널에 남던 상황
@@ -12801,26 +12823,28 @@ def test_dashboard_16_2_fullscreen_lyrics_bg_layer_dim_blur_quickjs():
     assert ctx.eval("__el('ambient-lyrics').classList.contains('is-ready')") is True
     assert ctx.eval("String(__el('ambient-lyrics').style.backgroundImage)").find("blob:fs-bg-1") >= 0
 
-    # 2) 팝오버 · 진하기 슬라이더 0 → 100% 가 --lyrics-bg-dim (스크림 알파) 을 0.00 → 1.00 으로 바꾼다
+    # 2) 팝오버 · 진하기 슬라이더 0 → 100% — Bot UI 16.4 반전 매핑: 0% = 깊은 베일(1.00) · 100% = 원본 그대로(0.00)
     ctx.eval("__el('lyrics-fs-bg-btn').click()")
     assert ctx.eval("__el('lyrics-bg-pop').hidden") is False
     ctx.eval("var __dim = __el('lyrics-fs-dim-slider'); __dim.value = '0'; __dim.dispatchEvent({ type: 'input' });")
-    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.00"
+    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "1.00"
     assert ctx.eval("__text('lyrics-fs-dim-value')") == "0%"
     ctx.eval("var __dim = __el('lyrics-fs-dim-slider'); __dim.value = '100'; __dim.dispatchEvent({ type: 'input' });")
-    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "1.00"
+    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.00"
     assert ctx.eval("__text('lyrics-fs-dim-value')") == "100%"
     # 진하기를 움직여도 배경 이미지 레이어는 그대로 살아 있다
     assert ctx.eval("__el('ambient-lyrics').classList.contains('is-ready')") is True
 
-    # 3) 블러 슬라이더 0% → 새 프리블러 비트맵으로 다시 굽고(이전 블롭 회수) · 100% → 또 다시 굽는다
+    # 3) 블러 슬라이더 0% → 새 프리블러 비트맵으로 다시 굽고(이전 블롭 회수) · 100% → 또 다시 굽는다 (input 즉시 60ms 디바운스)
     ctx.eval("var __blur = __el('lyrics-fs-blur-slider'); __blur.value = '0'; __blur.dispatchEvent({ type: 'input' });")
     assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-blur')") == "0px"
     assert ctx.eval("__text('lyrics-fs-blur-value')") == "0%"
+    _run_short_timers(ctx, 100)
     assert ctx.eval("String(__el('ambient-lyrics').style.backgroundImage)").find("blob:fs-bg-2") >= 0
     assert ctx.eval("__el('ambient-lyrics').classList.contains('is-ready')") is True
     ctx.eval("var __blur = __el('lyrics-fs-blur-slider'); __blur.value = '100'; __blur.dispatchEvent({ type: 'input' });")
     assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-blur')") == "100px"
+    _run_short_timers(ctx, 100)
     assert ctx.eval("String(__el('ambient-lyrics').style.backgroundImage)").find("blob:fs-bg-3") >= 0
     revoked = json.loads(ctx.eval("JSON.stringify(window.__objURLs.revoked)"))
     assert "blob:fs-bg-1" in revoked and "blob:fs-bg-2" in revoked
@@ -12840,7 +12864,7 @@ def test_dashboard_16_2_fullscreen_lyrics_bg_layer_dim_blur_quickjs():
 
 
 # ---------------------------------------------------------------------------
-# Bot UI 16.3 — 원곡 일본어 가사 우선 · 팬커버 크레딧 제거 · 제목 겹침 강제 · 전체화면 가사 배경/헤더/스크롤바/정렬 · 모바일 여백 · 절전 무그리기
+# Bot UI 16.4 — 원곡 일본어 가사 우선 · 팬커버 크레딧 제거 · 제목 겹침 강제 · 전체화면 가사 배경/헤더/스크롤바/정렬 · 모바일 여백 · 절전 무그리기
 # ---------------------------------------------------------------------------
 def test_lyrics_16_3_japanese_original_title_priority_credit_filter_and_cover_downrank(monkeypatch):
     import asyncio
@@ -13024,7 +13048,7 @@ def test_dashboard_16_3_fullscreen_centering_scrollbar_header_mobile_spacing_and
     import esprima
 
     for auth in (False, True):
-        page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=auth, bot_name="리마인")
+        page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=auth, bot_name="리마인")
 
         # 1) 전체화면 패널 — .card:hover 의 scale/translateY 가 화면 밖으로 밀어 상단 헤더가 반쯤 잘리던 버그
         fs_rule = page.split("#lyrics-panel.lyrics-card.is-fullscreen {", 1)[1].split("}", 1)[0]
@@ -13095,12 +13119,12 @@ def test_dashboard_16_3_fullscreen_centering_scrollbar_header_mobile_spacing_and
 
 
 def test_dashboard_16_3_fullscreen_lite_bg_raw_idle_freeze_and_glass_zero_quickjs():
-    page = web_dashboard.render_dashboard_html("Bot UI 16.3", authenticated=True, bot_name="리마인")
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
     payload = _lyrics_playing_status_payload(position=1.2)
     payload["player"]["current"]["thumbnail"] = "https://i.ytimg.com/vi/abc/hq.jpg"
     mock = {
         "/api/status": payload,
-        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.3", "last_seen": None},
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.4", "last_seen": None},
         "/api/lyrics": _lyrics_synced_mock(),
     }
     thumb = "https://i.ytimg.com/vi/abc/hq.jpg"
@@ -13125,12 +13149,12 @@ def test_dashboard_16_3_fullscreen_lite_bg_raw_idle_freeze_and_glass_zero_quickj
     assert ctx.eval("__el('ambient-lyrics').classList.contains('is-ready')") is True
     assert ctx.eval("String(__el('ambient-lyrics').style.backgroundImage)").find(thumb) >= 0
     assert json.loads(ctx.eval("JSON.stringify(window.__objURLs.created)")) == []   # 캔버스 · objectURL 0
-    # 진하기 0% → 100% 가 스크림 알파(--lyrics-bg-dim)에 즉시 반영된다
+    # 진하기 0% → 100% 가 스크림 알파(--lyrics-bg-dim)에 즉시 반영된다 (Bot UI 16.4 반전: 0%=1.00 · 100%=0.00)
     ctx.eval("var __d = __el('lyrics-fs-dim-slider'); __d.value = '0'; __d.dispatchEvent({ type: 'input' });")
-    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.00"
+    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "1.00"
     assert ctx.eval("__el('ambient-lyrics').classList.contains('is-ready')") is True
     ctx.eval("var __d2 = __el('lyrics-fs-dim-slider'); __d2.value = '100'; __d2.dispatchEvent({ type: 'input' });")
-    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "1.00"
+    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.00"
     # 블러 슬라이더를 움직여도 lite 에서는 캔버스를 굽지 않는다
     ctx.eval("var __b = __el('lyrics-fs-blur-slider'); __b.value = '20'; __b.dispatchEvent({ type: 'input' });")
     assert json.loads(ctx.eval("JSON.stringify(window.__objURLs.created)")) == []
@@ -13196,3 +13220,367 @@ def test_dashboard_16_3_fullscreen_lite_bg_raw_idle_freeze_and_glass_zero_quickj
         "JSON.stringify(window.__timers.list.filter(function (t) { return t.interval; }).map(function (t) { return t.ms; }))"
     ))
     assert 1500 in intervals and 250 in intervals and 1000 in intervals
+
+
+# ---------------------------------------------------------------------------
+# Bot UI 16.4 — 가사 3소스 병렬 검색 · 아티스트 이름 곡명 오용 금지 · `+ 추가` 클릭 레이스 픽스
+#               · 진하기 반전 · 블러 티어/반지름 · 밝은 아트 적응형 잉크 · 가사 가독성
+# ---------------------------------------------------------------------------
+def test_lyrics_16_4_three_source_parallel_lookup_is_concurrent_and_keeps_ranking(monkeypatch):
+    import time as _time
+
+    web_dashboard.clear_lyrics_cache()
+
+    async def scenario():
+        # 1) 세 소스를 병렬로 부른다 — 각 소스가 0.25초 걸려도 합계 < 0.45초 (순차였다면 0.75초+)
+        started = []
+
+        async def slow_lrclib(title, artist, duration):
+            started.append("lrclib")
+            await asyncio.sleep(0.25)
+            return web_dashboard._empty_lyrics_result("lrclib")
+
+        async def slow_netease(title, artist, duration):
+            started.append("netease")
+            await asyncio.sleep(0.25)
+            return {
+                "ok": True, "found": True, "synced": True, "source": "netease", "duration": 257.0,
+                "lines": [{"time": 1.0, "text": "NETEASE"}], "plain": "NETEASE",
+            }
+
+        async def slow_qq(title, artist, duration):
+            started.append("qq")
+            await asyncio.sleep(0.25)
+            return {
+                "ok": True, "found": True, "synced": True, "source": "qq", "duration": 258.0,
+                "lines": [{"time": 1.0, "text": "QQ"}], "plain": "QQ",
+            }
+
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics", slow_lrclib)
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", slow_netease)
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", slow_qq)
+        t0 = _time.perf_counter()
+        picked = await web_dashboard._lookup_lyrics_candidates([("신의 뜻대로", "텐코 시부키")], 259)
+        elapsed = _time.perf_counter() - t0
+        assert elapsed < 0.45, elapsed
+        assert set(started) == {"lrclib", "netease", "qq"}
+        assert picked["source"] == "netease" and picked["duration"] == 257.0
+
+        async def tiny_empty(title, artist, duration):
+            return web_dashboard._empty_lyrics_result()
+
+        # 2) 같은 순위(±2.5초 싱크)면 소스 순서 — 공식 LRCLIB 가 NetEase · QQ 를 이긴다
+        async def lrclib_tie(title, artist, duration):
+            return {
+                "ok": True, "found": True, "synced": True, "source": "lrclib", "duration": 258.0,
+                "lines": [{"time": 1.0, "text": "LRCLIB"}], "plain": "LRCLIB",
+            }
+
+        async def netease_far(title, artist, duration):
+            return {
+                "ok": True, "found": True, "synced": True, "source": "netease", "duration": 245.0,
+                "lines": [{"time": 1.0, "text": "FAR"}], "plain": "FAR",
+            }
+
+        async def qq_plain_only(title, artist, duration):
+            return {
+                "ok": True, "found": True, "synced": False, "source": "qq", "duration": 259.0,
+                "lines": [], "plain": "PLAIN",
+            }
+
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics", lrclib_tie)
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", netease_far)
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", qq_plain_only)
+        picked_tie = await web_dashboard._lookup_lyrics_candidates([("A", "가수")], 259)
+        assert picked_tie["source"] == "lrclib" and picked_tie["lines"][0]["text"] == "LRCLIB"
+
+        # 3) `翻唱` 팬 커버(rank 1)는 같은 ±6초여도 공식 후보(rank 0)한테 밀린다
+        async def lrclib_cover(title, artist, duration):
+            return {
+                "ok": True, "found": True, "synced": True, "source": "lrclib", "duration": 258.0,
+                "lines": [{"time": 1.0, "text": "翻唱 커버"}], "plain": "翻唱 커버", "fan_cover": True,
+            }
+
+        async def qq_official(title, artist, duration):
+            return {
+                "ok": True, "found": True, "synced": True, "source": "qq", "duration": 262.0,
+                "lines": [{"time": 1.0, "text": "OFFICIAL"}], "plain": "OFFICIAL",
+            }
+
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics", lrclib_cover)
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", tiny_empty)
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", qq_official)
+        picked_cover = await web_dashboard._lookup_lyrics_candidates([("A", "가수")], 259)
+        assert picked_cover["source"] == "qq" and picked_cover["lines"][0]["text"] == "OFFICIAL"
+
+        # 4) 캐시 — 같은 곡을 두 번 물으면 세 소스를 다시 부르지 않는다
+        calls = {"n": 0}
+
+        async def counting(title, artist, duration):
+            calls["n"] += 1
+            return {
+                "ok": True, "found": True, "synced": True, "source": "lrclib", "duration": 259.0,
+                "lines": [{"time": 1.0, "text": "CACHE"}], "plain": "CACHE",
+            }
+
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics", counting)
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics_netease", tiny_empty)
+        monkeypatch.setattr(web_dashboard, "_lookup_lyrics_qq", tiny_empty)
+        web_dashboard.clear_lyrics_cache()
+        first = await web_dashboard.fetch_lyrics("캐시 곡", "가수", 259)
+        again = await web_dashboard.fetch_lyrics("캐시 곡", "가수", 259)
+        assert first["found"] and again["found"]
+        assert calls["n"] == 1
+        web_dashboard.clear_lyrics_cache()
+
+    asyncio.run(scenario())
+
+
+def test_lyrics_16_4_artist_name_is_never_a_standalone_title_candidate():
+    # 라이브 루트 코즈: `아일릿(ILLIT) - 체포하겠어` → ('ILLIT','') · ('아일릿','') 후보가 ILLIT 의 다른 곡 Cherish 를 불러 왔다
+    title = "아일릿(ILLIT) - 체포하겠어 (가사/Lyrics)"
+    cands = web_dashboard.build_lyrics_query_candidates(title, "웅키")
+    assert ("ILLIT", "") not in cands and ("아일릿", "") not in cands
+    assert all(t == "체포하겠어" for t, _ in cands), cands
+    assert ("체포하겠어", "아일릿(ILLIT)") in cands
+    assert ("체포하겠어", "아일릿") in cands
+    assert ("체포하겠어", "ILLIT") in cands
+    assert ("체포하겠어", "") in cands
+
+    # 일반형 `아티스트 - 곡명` — 아티스트 쪽 이름은 어떤 후보 제목에도 나오지 않는다
+    cands2 = web_dashboard.build_lyrics_query_candidates("ILLIT - Cherish (My Love) (Official Music Video)", "ILLIT")
+    assert all(t != "ILLIT" for t, _ in cands2)
+    assert ("Cherish (My Love)", "ILLIT") in cands2
+
+    # 괄호 안의 `Song - Composer` 는 아티스트-곡명 구분자로 보지 않는다 (15.5 회귀 방지)
+    assert web_dashboard.build_lyrics_query_candidates("Cover (Song - Composer) / Singer")[1] == ("Song", "Composer")
+
+    # 아티스트 없는 마지막 후보는 ±6초 이내 싱크만 믿는다 — 다른 가수 같은 제목 곡(이승환 '좋은날')을 거절
+    async def fake_lrclib(url, params):
+        if url == web_dashboard.LYRICS_API_SEARCH_URL and (params.get("track_name") == "좋은날" or params.get("q") == "아이유 좋은날"):
+            return [{
+                "trackName": "좋은날", "artistName": "이승환", "duration": 249.0,
+                "syncedLyrics": "[00:01.00] 다른 곡", "plainLyrics": "다른 곡",
+            }]
+        return [] if url == web_dashboard.LYRICS_API_SEARCH_URL else None
+
+    async def no_external(url, params=None):
+        return None
+
+    import pytest as _pytest
+
+    mp = _pytest.MonkeyPatch()
+    try:
+        mp.setattr(web_dashboard, "_lrclib_get_json", fake_lrclib)
+        mp.setattr(web_dashboard, "_netease_get_json", no_external)
+        mp.setattr(web_dashboard, "_qq_get_json", no_external)
+        web_dashboard.clear_lyrics_cache()
+        rejected = asyncio.run(web_dashboard.fetch_lyrics("아이유 - 좋은날", "아이유", 230))
+        assert rejected["found"] is False
+        web_dashboard.clear_lyrics_cache()
+    finally:
+        mp.undo()
+
+
+def test_dashboard_16_4_search_add_pointerdown_race_guard_quickjs():
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
+    # 1) 정적 보호 코드 — 패널 · 버튼 pointerdown/mousedown 에서 preventDefault + stopPropagation · 미룬 닫기(150ms)
+    assert "function markInsideSearchPointer()" in page
+    assert "function finishInsideSearchPointer()" in page
+    assert "function scheduleDeferredSearchClose()" in page
+    assert "searchCard.addEventListener(evName, function (ev) {" in page
+    assert "if (ev && ev.preventDefault) { ev.preventDefault(); }" in page
+    assert "if (ev && ev.stopPropagation) { ev.stopPropagation(); }" in page
+    assert "if (insideSearch && searchInsideClickPending) {" in page
+    assert "scheduleDeferredSearchClose();" in page
+    assert "}, 150);" in page
+
+    payload = _lyrics_playing_status_payload(position=1.2)
+    payload["user_voice_channel_id"] = "10"
+    mock = {
+        "/api/status": payload,
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.4", "last_seen": None},
+        "/api/lyrics": _lyrics_synced_mock(),
+        "/api/search": {
+            "ok": True,
+            "results": [{
+                "title": "체포하겠어", "uploader": "ILLIT", "duration_seconds": 190,
+                "duration_text": "3:10", "thumbnail": "",
+                "webpage_url": "https://www.youtube.com/watch?v=chepo123",
+            }],
+        },
+        "/api/action": {"ok": True, "action": "add", "message": "➕ 대기열에 추가했어요"},
+    }
+    ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
+    assert errors == [], f"boot threw: {errors}"
+    ctx.eval(
+        "window.__origFetch = fetch; window.__fetchBodies = [];"
+        "fetch = function (url, opts) {"
+        "  window.__fetchBodies.push({ url: String(url), body: (opts && opts.body) ? String(opts.body) : '' });"
+        "  return window.__origFetch(url, opts);"
+        "};"
+    )
+    # 검색 → 결과 패널 열림 + `+ 추가` 버튼
+    ctx.eval("__el('search-input').value = '체포하겠어';")
+    ctx.eval("__el('search-form').dispatchEvent({ type: 'submit', preventDefault: function () {} });")
+    _lyrics_run_pending(ctx)
+    assert ctx.eval("__el('search-results-card').hidden") is False
+    assert ctx.eval("document.querySelectorAll('.btn-add').length") == 1
+
+    # 2) `+ 추가` 안쪽 pointerdown 뒤 바깥 pointerdown 이 click 보다 먼저 와도 목록을 지우지 않는다
+    ctx.eval(
+        "var __addBtn = document.querySelectorAll('.btn-add')[0];"
+        "document.dispatchEvent({ type: 'pointerdown', target: __addBtn, preventDefault: function () {}, stopPropagation: function () {} });"
+        "document.dispatchEvent({ type: 'pointerdown', target: document.body, preventDefault: function () {}, stopPropagation: function () {} });"
+    )
+    assert ctx.eval("__el('search-results-card').hidden") is False
+    assert ctx.eval("__el('search-results-card').classList.contains('is-closing')") is False
+    assert ctx.eval("document.querySelectorAll('.btn-add').length") == 1
+
+    # 3) 그 뒤 click 이 오면 `/api/action` add 가 반드시 나간다 (추가가 빠지지 않는다)
+    ctx.eval("__addBtn.click();")
+    _lyrics_run_pending(ctx)
+    bodies = json.loads(ctx.eval("JSON.stringify(window.__fetchBodies || [])"))
+    add_calls = [
+        b for b in bodies
+        if b["url"].split("?")[0] == "/api/action" and '"action":"add"' in b["body"]
+    ]
+    assert add_calls, bodies
+    assert json.loads(add_calls[-1]["body"])["url"] == "https://www.youtube.com/watch?v=chepo123"
+    # 미뤄 둔 바깥 닫기는 click 처리 직후 바로 실행된다
+    assert ctx.eval("__el('search-results-card').classList.contains('is-closing')") is True
+
+    # 4) 안쪽 pointerdown 만 있고 click 이 없으면 150ms 뒤 미뤄 둔 닫기가 실행된다
+    ctx2, errors2 = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
+    assert errors2 == [], errors2
+    ctx2.eval("__el('search-input').value = '체포하겠어';")
+    ctx2.eval("__el('search-form').dispatchEvent({ type: 'submit', preventDefault: function () {} });")
+    _lyrics_run_pending(ctx2)
+    ctx2.eval(
+        "var __addBtn2 = document.querySelectorAll('.btn-add')[0];"
+        "document.dispatchEvent({ type: 'pointerdown', target: __addBtn2, preventDefault: function () {}, stopPropagation: function () {} });"
+        "document.dispatchEvent({ type: 'pointerdown', target: document.body, preventDefault: function () {}, stopPropagation: function () {} });"
+    )
+    assert ctx2.eval("__el('search-results-card').hidden") is False
+    _run_short_timers(ctx2, 200)
+    assert ctx2.eval("__el('search-results-card').classList.contains('is-closing')") is True
+    _run_short_timers(ctx2, 300)
+    assert ctx2.eval("__el('search-results-card').hidden") is True
+
+
+def test_dashboard_16_4_lyrics_bg_dim_inverted_blur_tiers_and_adaptive_ink_quickjs():
+    page = web_dashboard.render_dashboard_html("Bot UI 16.4", authenticated=True, bot_name="리마인")
+
+    # 1) 마크업 · 상수 — 진하기 기본 45%(스크림 0.55) · 블러 티어(240×135 → 160×90 → 120×68) · 반지름 4 + pct * 0.24
+    assert 'id="lyrics-fs-dim-slider" min="0" max="100" step="1" value="45" aria-label="가사 배경 진하기"' in page
+    assert 'id="lyrics-dim-slider" min="0" max="100" step="1" value="45" aria-label="가사 배경 진하기"' in page
+    assert "var LYRICS_DIM_DEFAULT = 45;" in page
+    assert "var LYRICS_FS_BG_TIERS = [" in page
+    assert "{ max: 49, w: 240, h: 135 }" in page and "{ max: 79, w: 160, h: 90 }" in page and "{ max: 100, w: 120, h: 68 }" in page
+    assert "function lyricsFsBgTierFor(pct) {" in page
+    assert "return 4 + v * 0.24;" in page
+    assert "function lyricsFsBitmapKey(source) {" in page
+    assert "function measureLyricsFsLuminance(canvas) {" in page
+    assert "function applyLyricsFsInk() {" in page
+    assert 'if (dark) { panel.setAttribute("data-lyrics-ink", "dark"); }' in page
+    assert 'else { panel.removeAttribute("data-lyrics-ink"); }' in page
+    # 2) 가독성 CSS — 다층 그림자 · 헤더 버튼 진한 알약 · 밝은 배경용 짙은 잉크 · 라이트 테마 보정
+    assert "text-shadow: 0 2px 16px rgba(0,0,0,0.72), 0 0 28px rgba(0,0,0,0.45);" in page
+    assert "background-color: rgba(12, 16, 24, 0.58);" in page
+    assert "border: 1px solid rgba(255,255,255,0.24);" in page
+    assert '#lyrics-panel.lyrics-card.is-fullscreen[data-lyrics-ink="dark"] .lyrics-line {' in page
+    assert '#lyrics-panel.lyrics-card.is-fullscreen[data-lyrics-ink="dark"] .lyrics-fs-title {' in page
+    assert "color: #0f172a;" in page
+    assert '[data-theme="light"] #lyrics-panel.lyrics-card.is-fullscreen .lyrics-tr-toggle,' in page
+
+    # 3) QuickJS — 진하기 반전 매핑 · 블러 티어/반지름 · 밝은 아트 적응형 잉크
+    payload = _lyrics_playing_status_payload(position=1.2)
+    payload["player"]["current"]["thumbnail"] = "https://i.ytimg.com/vi/abc/maxresdefault.jpg"
+    mock = {
+        "/api/status": payload,
+        "/api/changelog": {"ok": True, "entries": [], "latest_version": "16.4", "last_seen": None},
+        "/api/lyrics": _lyrics_synced_mock(),
+    }
+    ctx, errors = _run_dashboard_boot_in_quickjs(page, mock_responses=mock, inner_width=1400)
+    assert errors == [], f"boot threw: {errors}"
+    # 기본 진하기 45% → 스크림 알파 0.55
+    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.55"
+
+    # 캔버스 계측 — 밝은 그림(흰색 255)을 그리도록 getImageData 를 흉내낸다
+    ctx.eval(
+        "(function () {\n"
+        "  var origCreate = document.createElement;\n"
+        "  window.__canvasSizes = [];\n"
+        "  window.__canvasFilters = [];\n"
+        "  document.createElement = function (tag) {\n"
+        "    var el = origCreate(tag);\n"
+        "    if (String(tag).toLowerCase() === 'canvas') {\n"
+        "      var fake = {\n"
+        "        tagName: 'CANVAS', width: 0, height: 0,\n"
+        "        getContext: function () {\n"
+        "          var size = fake.width + 'x' + fake.height;\n"
+        "          return {\n"
+        "            filter: 'none',\n"
+        "            drawImage: function () { if (size !== '16x9') { window.__canvasFilters.push(this.filter); } },\n"
+        "            getImageData: function (x, y, w, h) {\n"
+        "              var data = new Uint8ClampedArray(w * h * 4);\n"
+        "              for (var i = 0; i < data.length; i += 4) { data[i] = 250; data[i+1] = 250; data[i+2] = 250; data[i+3] = 255; }\n"
+        "              return { data: data };\n"
+        "            }\n"
+        "          };\n"
+        "        },\n"
+        "        toBlob: function (cb) { window.__canvasSizes.push(fake.width + 'x' + fake.height); cb({ size: 1000, type: 'image/jpeg' }); },\n"
+        "        toDataURL: function () { return 'data:image/jpeg;base64,AAAA'; }\n"
+        "      };\n"
+        "      return fake;\n"
+        "    }\n"
+        "    return el;\n"
+        "  };\n"        "  window.__objURLs = { created: [], revoked: [] };\n"
+        "  URL.createObjectURL = function (blob) { var u = 'blob:ink-' + (window.__objURLs.created.length + 1); window.__objURLs.created.push(u); return u; };\n"
+        "  URL.revokeObjectURL = function (u) { window.__objURLs.revoked.push(String(u)); };\n"
+        "  var SyncImage = function () { var self = this; self.onload = null; self.onerror = null;\n"
+        "    self.naturalWidth = 1280; self.naturalHeight = 720; self._src = '';\n"
+        "    Object.defineProperty(self, 'src', { get: function () { return self._src; },\n"
+        "      set: function (v) { self._src = v; if (typeof self.onload === 'function') { self.onload(); } } }); };\n"
+        "  globalThis.Image = SyncImage; window.Image = SyncImage;\n"
+        "})();\n"
+    )
+    # 블러 52% 기본 → 160×90 캔버스 · blur(16.48px) saturate(1.4)
+    ctx.eval("__el('lyrics-fullscreen-btn').click()")
+    _run_short_timers(ctx, 100)
+    assert json.loads(ctx.eval("JSON.stringify(window.__canvasSizes)"))[-1] == "160x90"
+    assert json.loads(ctx.eval("JSON.stringify(window.__canvasFilters)"))[-1] == "blur(16.48px) saturate(1.4)"
+    assert ctx.eval("String(__el('ambient-lyrics').style.backgroundImage)").find("blob:ink-") >= 0
+    # 기본 진하기 45% (스크림 0.55 > 0.35) → 잉크는 밝은 아트라도 아직 흰색 유지
+    assert ctx.eval("__el('lyrics-panel').getAttribute('data-lyrics-ink')") is None
+    # 진하기 100% (스크림 0.00) + 밝은 아트 → 짙은 잉크로 뒤집힘
+    ctx.eval("var __d1 = __el('lyrics-fs-dim-slider'); __d1.value = '100'; __d1.dispatchEvent({ type: 'input' });")
+    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "0.00"
+    assert ctx.eval("__el('lyrics-panel').getAttribute('data-lyrics-ink')") == "dark"
+    # 진하기 64% (스크림 0.36 > 0.35) → 다시 흰색 · 65% (0.35) → 짙은 잉크
+    ctx.eval("var __d2 = __el('lyrics-fs-dim-slider'); __d2.value = '64'; __d2.dispatchEvent({ type: 'input' });")
+    assert ctx.eval("__el('lyrics-panel').getAttribute('data-lyrics-ink')") is None
+    ctx.eval("var __d3 = __el('lyrics-fs-dim-slider'); __d3.value = '65'; __d3.dispatchEvent({ type: 'input' });")
+    assert ctx.eval("__el('lyrics-panel').getAttribute('data-lyrics-ink')") == "dark"
+    # 진하기 0% → 스크림 1.00 (깊은 어둠) → 흰색
+    ctx.eval("var __d4 = __el('lyrics-fs-dim-slider'); __d4.value = '0'; __d4.dispatchEvent({ type: 'input' });")
+    assert ctx.eval("document.documentElement.style.getPropertyValue('--lyrics-bg-dim')") == "1.00"
+    assert ctx.eval("__el('lyrics-panel').getAttribute('data-lyrics-ink')") is None
+
+    # 블러 80% → 120×68 캔버스 · blur(23.20px) · 100% → blur(28.00px) · input 즉시(60ms 디바운스) 다시 굽는다
+    ctx.eval("var __b1 = __el('lyrics-fs-blur-slider'); __b1.value = '80'; __b1.dispatchEvent({ type: 'input' });")
+    _run_short_timers(ctx, 100)
+    assert json.loads(ctx.eval("JSON.stringify(window.__canvasSizes)"))[-1] == "120x68"
+    assert json.loads(ctx.eval("JSON.stringify(window.__canvasFilters)"))[-1] == "blur(23.20px) saturate(1.4)"
+    ctx.eval("var __b2 = __el('lyrics-fs-blur-slider'); __b2.value = '100'; __b2.dispatchEvent({ type: 'input' });")
+    _run_short_timers(ctx, 100)
+    assert json.loads(ctx.eval("JSON.stringify(window.__canvasFilters)"))[-1] == "blur(28.00px) saturate(1.4)"
+    # 30% → 240×135 캔버스 · blur(11.20px)
+    ctx.eval("var __b3 = __el('lyrics-fs-blur-slider'); __b3.value = '30'; __b3.dispatchEvent({ type: 'input' });")
+    _run_short_timers(ctx, 100)
+    assert json.loads(ctx.eval("JSON.stringify(window.__canvasSizes)"))[-1] == "240x135"
+    assert json.loads(ctx.eval("JSON.stringify(window.__canvasFilters)"))[-1] == "blur(11.20px) saturate(1.4)"
+    # 0% → 블러 없이 saturate(1.4)
+    ctx.eval("var __b4 = __el('lyrics-fs-blur-slider'); __b4.value = '0'; __b4.dispatchEvent({ type: 'input' });")
+    _run_short_timers(ctx, 100)
+    assert json.loads(ctx.eval("JSON.stringify(window.__canvasFilters)"))[-1] == "saturate(1.4)"
